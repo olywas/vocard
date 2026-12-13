@@ -1,5 +1,12 @@
 # Zmiany w tym forku
 
+## 1.1.6 · 13 grudnia 2026
+
+- SoundCloud dołącza do wspólnej wyszukiwarki i kolejki. Panel oznacza źródło utworu i pokazuje wyniki także wtedy, gdy jeden z serwisów odpowiada wolniej. Obsługiwane są publiczne linki oraz nagrania HLS AAC w segmentach MP4.
+- Po nieudanym zatrzymaniu bot zachowuje stan odtwarzanego utworu. Raport łączy rozpoczęcie odtwarzania, polecenia i zakończenie. Wskazuje błędy źródła i podejrzenie przedwczesnego końca.
+- Po błędzie źródła i zakończeniu utworu bot wyłącza powtarzanie i przechodzi do następnej pozycji bez stałego oczekiwania 10 sekund. Przy serii takich błędów kolejne próby następują w odstępach co najmniej 5 sekund.
+- Aktualizacja korzysta z istniejącego YAML-a. Bufory i ustawienia jakości pozostają bez zmian.
+
 ## 1.1.5 · 13 grudnia 2026
 
 - Efekty włączają się i wyłączają szybciej. Po zmianie filtra bot odświeża dźwięk od miejsca wskazanego przez Lavalink. Robi to tylko dla tego samego, przewijalnego nagrania. Radio i transmisje na żywo grają dalej bez przewijania.

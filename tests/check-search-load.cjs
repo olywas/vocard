@@ -59,7 +59,7 @@ test("auto-suggest sends only the settled GTA 6 query across ordinary typing pau
     query("gta 6")
     t.mock.timers.tick(850)
     t.diagnostic("Dashboard getTracks calls: " + JSON.stringify(requests.map(request => request.query)))
-    assert.deepEqual(requests.map(({ query, source }) => ({ query, source })), [{ query: "gta 6", source: "both" }])
+    assert.deepEqual(requests.map(({ query, source }) => ({ query, source })), [{ query: "gta 6", source: "all" }])
 })
 
 test("Enter and click send one query while the matching automatic search has partial results", t => {

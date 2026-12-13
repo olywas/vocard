@@ -127,6 +127,13 @@ def validate_track_source(
         raise _unavailable_source()
 
     source = SOURCE_ALIASES.get(source, source)
+    if source == "soundcloud":
+        # Lavaplayer stores a second URL after the format prefix. The public
+        # permalink alone doesn't establish where playback will connect.
+        if (_music_source(uri) == source and isinstance(identifier, str)
+                and re.fullmatch(r"[AUOM]:https://api(?:-v2)?\.soundcloud\.com(?::443)?/media/[^\s\\\x00-\x1f\x7f]+", identifier)):
+            return None
+        raise _unavailable_source()
     if _music_source(uri) == source and identifier:
         if not _http_host(identifier) or _music_source(identifier) == source:
             return

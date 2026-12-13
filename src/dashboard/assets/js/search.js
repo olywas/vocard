@@ -7,7 +7,7 @@ const SEARCH_SOURCES = new Map([
     ["youtube-music", { label: "YouTube Music", color: "youtube" }],
     ["ytmusic", { label: "YouTube Music", color: "youtube" }],
     ["spotify", { label: "Spotify", color: "spotify" }],
-    ["soundcloud", { label: "SoundCloud" }],
+    ["soundcloud", { label: "SoundCloud", color: "soundcloud" }],
     ["bandcamp", { label: "Bandcamp" }],
     ["deezer", { label: "Deezer" }],
     ["applemusic", { label: "Apple Music" }],
@@ -159,7 +159,7 @@ class DashboardSearch {
         this.request = { requestId, query, connection, bot: selectedBot };
         $("#search-loader").show();
         this.setMessage(localeTexts.search.loading);
-        this.player.send({ op: "getTracks", query, source: "both", requestId, callback: SEARCH_CALLBACK });
+        this.player.send({ op: "getTracks", query, source: "all", requestId, callback: SEARCH_CALLBACK });
         this.timeout = setTimeout(() => {
             this.cancelPending();
             this.setMessage(localeTexts.search.errors.SEARCH_TIMEOUT);

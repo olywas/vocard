@@ -30,7 +30,7 @@ EVENTS = frozenset('''
     AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
 '''.split())
 ERRORS = frozenset('''
-    AttributeError ClientConnectionError ClientConnectorError ClientConnectorDNSError
+    AttributeError CancelledError ClientConnectionError ClientConnectorError ClientConnectorDNSError
     ClientConnectorSSLError ClientOSError ClientPayloadError ClientResponseError
     ConnectionError ConnectionResetError ConnectionTimeoutError ContentTypeError
     IncompleteReadError InvalidState InvalidURL JSONDecodeError KeyError NodeException
@@ -39,15 +39,19 @@ ERRORS = frozenset('''
     ValueError WSServerHandshakeError PermissionError FileNotFoundError
 '''.split())
 ENUMS = {
-    'action': frozenset('play volume pause seek filter stop'.split()),
+    'action': frozenset('play volume pause seek filter stop skip back force_play disconnect'.split()),
     'component': frozenset('lavalink player voice discord ipc audio'.split()),
     'source': frozenset('http youtube youtubemusic spotify soundcloud other'.split()),
     'reason': ERRORS | frozenset('''
-        finished stopped replaced loadFailed cleanup stuck exception closed disconnected
+        finished stopped replaced loadFailed cleanup stuck exception unknown closed disconnected
         high_ping recovered BINARY PING PONG CLOSE CLOSING CLOSED ERROR CONTINUATION
     '''.split()),
     'stage': frozenset('player voice audio udp'.split()),
     'error': ERRORS,
+    'origin': frozenset({'user', 'automatic'}),
+    'outcome': frozenset({'requested', 'accepted', 'failed'}),
+    'severity': frozenset({'common', 'suspicious', 'fault'}),
+    'cause_category': frozenset('timeout network tls end_of_stream io interrupted source_unavailable unknown'.split()),
 }
 INT_FIELDS = {
     'volume': (0, 1000), 'filters': (0, 100), 'code': (0, 9999), 'status': (100, 599),
@@ -55,6 +59,7 @@ INT_FIELDS = {
     'deficit': (-1_000_000_000, 1_000_000_000), 'discord_ping_ms': (0, 86_400_000),
     'ping_max_ms': (0, 86_400_000), 'lag_ms': (0, 86_400_000),
     'duration_ms': (0, 86_400_000), 'gap_ms': (0, 86_400_000),
+    'position_ms': (0, 86_400_000), 'expected_end_ms': (0, 86_400_000), 'threshold_ms': (0, 86_400_000),
     'quiet_max_ms': (0, 86_400_000), 'sample_max_ms': (0, 86_400_000),
     'gaps': (0, 1_000_000_000), 'sndbuf_errors': (0, 1_000_000_000),
     'bursts': (0, 1_000_000_000), 'burst_max': (0, 1_000_000_000), 'sample_delays': (0, 1_000_000_000),
@@ -63,7 +68,7 @@ INT_FIELDS = {
     'memory_bytes': (0, 2**50),
 }
 FLOAT_FIELDS = frozenset({'jvm_load', 'system_load'})
-BOOL_FIELDS = frozenset({'paused', 'connected', 'live', 'restored', 'resumed'})
+BOOL_FIELDS = frozenset({'paused', 'connected', 'live', 'restored', 'resumed', 'early_end'})
 UNKNOWN_FIELDS = FLOAT_FIELDS | {
     'sent', 'nulled', 'deficit', 'discord_ping_ms', 'ping_max_ms', 'lag_ms',
     'memory_bytes', 'memory_pressure_ms', 'cpu_pressure_ms', 'throttled_count', 'throttled_ms', 'sndbuf_errors',
@@ -86,7 +91,7 @@ def _safe_value(key, value):
     elif key in BOOL_FIELDS and type(value) is bool:
         return value
     elif type(value) is str:
-        if ((key == 'id' and INCIDENT.fullmatch(value)) or
+        if ((key in ('id', 'playback') and INCIDENT.fullmatch(value)) or
                 (key == 'version' and VERSION.fullmatch(value)) or value in ENUMS.get(key, ())):
             return value
     if key in UNKNOWN_FIELDS and type(value) is str and value == 'unknown':

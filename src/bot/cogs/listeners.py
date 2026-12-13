@@ -112,7 +112,7 @@ class Listeners(commands.Cog):
                     await player.do_next()
 
                     if is_paused := data.get("is_paused"):
-                        await player.set_pause(is_paused, self.bot.user)
+                        await player.set_pause(is_paused)
 
                     if position := data.get("position"):
                         await player.seek(int(position), self.bot.user)
@@ -141,9 +141,12 @@ class Listeners(commands.Cog):
 
     @commands.Cog.listener()
     async def on_voicelink_track_exception(self, player: voicelink.Player, track, error: dict):
+        key = "player.errors.trackPlaybackFailure"
+        message = player.get_msg(key)
+        if message == "Not found!":
+            message = voicelink.LangHandler._get_lang("EN", key)
         try:
-            player._track_is_stuck = True
-            await player.context.send(f"{error['message']} The next song will begin in the next 5 seconds.", delete_after=10)
+            await player.context.send(f"{message} `AUDIO_TRACK_EVENT · {error['reference']}`", delete_after=10)
         except:
             pass
 
@@ -166,7 +169,7 @@ class Listeners(commands.Cog):
 
         if is_joined and player.settings.get("24/7", False):
             if player.is_paused and len([m for m in player.channel.members if not m.bot or not m.voice.self_deaf]) == 1:
-                await player.set_pause(False, member)
+                await player.set_pause(False)
 
         if not is_joined:
             if not player.is_paused and len([m for m in player.channel.members if not m.bot or not m.voice.self_deaf]) == 0:

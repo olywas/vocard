@@ -3,6 +3,18 @@ FROM mongo:8@sha256:cfdf8c0faa29e1c50bc05925ce0851a5f358c43fe0ae352f605e6c17b196
 FROM ghcr.io/lavalink-devs/lavalink:4.3.0@sha256:8fa81eeb4d7599536a4dfc2a4f1faab1b963280f63ae8c96805bc48672a85a8d AS audio
 FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python
 
+# Override only the SoundCloud reader in the pinned Spring Boot distribution.
+FROM eclipse-temurin:17-jdk-jammy@sha256:8fa8154a51eb54bcc7d2579576ed1003beeb81e1efd6b9b2e2bee92d3e42ece3 AS soundcloud
+WORKDIR /build
+COPY --from=audio /opt/Lavalink/Lavalink.jar .
+RUN jar xf Lavalink.jar BOOT-INF/lib && test -f BOOT-INF/lib/lavaplayer-2.2.7.jar
+COPY docker/soundcloud/ src/
+COPY tests/SoundCloudCheck.java .
+RUN javac --release 17 -cp 'BOOT-INF/lib/*' -d BOOT-INF/classes src/*.java && \
+    javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d check SoundCloudCheck.java && \
+    java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' com.sedmelluq.discord.lavaplayer.source.soundcloud.SoundCloudCheck && \
+    jar uf Lavalink.jar BOOT-INF/classes
+
 FROM python AS web
 WORKDIR /build
 COPY docker/dashboard_assets.py .
@@ -26,7 +38,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 COPY --from=mongo /usr/bin/mongod /usr/local/bin/mongod
 COPY --from=mongo /usr/share/doc/mongodb-org-server /usr/share/doc/mongodb-org-server/
 COPY --from=audio /opt/java/openjdk /opt/java/openjdk
-COPY --from=audio /opt/Lavalink/Lavalink.jar /opt/Lavalink/Lavalink.jar
+COPY --from=soundcloud /build/Lavalink.jar /opt/Lavalink/Lavalink.jar
 COPY --from=deps /opt /opt
 RUN install -d -o 568 -g 568 -m 0700 /config /opt/Lavalink/plugins \
     && java -version && ldd /usr/local/bin/mongod | grep -q libc.so

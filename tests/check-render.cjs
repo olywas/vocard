@@ -80,6 +80,8 @@ const spotifyTrack = new api.Track({ ...track, artworkUrl: undefined, sourceName
 const searchRow = api.searchTrackRow(spotifyTrack)
 assert.match(searchRow, /R&amp;B &lt;Live&gt;/)
 assert.match(searchRow, /data-source="spotify">Spotify/)
+const scTrack = new api.Track({ ...track, sourceName: "soundcloud" })
+assert.match(api.searchTrackRow(scTrack), /data-source="soundcloud">SoundCloud/)
 assert.match(searchRow, /src="\/static\/img\/notFound\.png"/)
 api.members.call({ users: { 1: { userId: "1", name: 'A "B" & Co', avatarUrl: "/static/img/notFound.png" } } })
 assert.match(appended.pop(), /src="\/static\/img\/notFound\.png" alt="A &quot;B&quot; &amp; Co"/)
@@ -159,9 +161,9 @@ submitSearch()
 setSearchInput("https://open.spotify.com/track/1testTrack")
 submitSearch()
 assert.deepEqual(searchRequests.map(({ query, source }) => ({ query, source })), [
-    { query: "Daft Punk", source: "both" },
-    { query: "Faithless", source: "both" },
-    { query: "https://open.spotify.com/track/1testTrack", source: "both" },
+    { query: "Daft Punk", source: "all" },
+    { query: "Faithless", source: "all" },
+    { query: "https://open.spotify.com/track/1testTrack", source: "all" },
 ])
 setSearchInput("")
 

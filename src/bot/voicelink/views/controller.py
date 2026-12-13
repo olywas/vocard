@@ -138,7 +138,7 @@ class Back(ControlButton):
             await self.player.do_next()
         else:
             self.player.queue.backto(2)
-            await self.player.stop()
+            await self.player.stop(action="back")
 
         await self.send(interaction, "player.controls.back.success", interaction.user)
 
@@ -195,7 +195,7 @@ class Skip(ControlButton):
 
         if self.player.queue._repeat.mode == voicelink.LoopType.TRACK:
             await self.player.set_repeat(voicelink.LoopType.OFF)
-        await self.player.stop()
+        await self.player.stop(action="skip")
 
 class Stop(ControlButton):
     def __init__(self, **kwargs):
@@ -213,7 +213,7 @@ class Stop(ControlButton):
                     return await self.send(interaction, "player.controls.leave.vote", interaction.user, len(self.player.stop_votes), required)
 
         await self.send(interaction, "player.controls.leave.success", interaction.user)
-        await self.player.teardown()
+        await self.player.teardown(origin="user")
 
 class AddFav(ControlButton):
     def __init__(self, **kwargs):
@@ -420,7 +420,7 @@ class Tracks(ControlSelect):
         await interaction.response.defer()
 
         self.player.queue.skipto(int(self.values[0].split(". ")[0]))
-        await self.player.stop()
+        await self.player.stop(action="skip")
 
         if self.player.settings.get("controller_msg", True):
             await self.send(interaction, "player.controls.skip.success", interaction.user)

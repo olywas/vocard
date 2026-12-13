@@ -68,6 +68,23 @@ from .radio import playback_id, STATIONS
 
 RELEASE = os.getenv("VOCARD_RELEASE", "dev")
 VOICE_PING_WARNING_MS = 250
+EARLY_END_MARGIN_MS = 10_000
+FAILURE_ADVANCE_INTERVAL = 5.0
+AUDIO_REPORT_SOURCES = ("http", "youtube", "youtubemusic", "spotify", "soundcloud")
+TRACK_EXCEPTION_CAUSES = {
+    "java.net.SocketTimeoutException": "timeout",
+    "java.net.http.HttpTimeoutException": "timeout",
+    "java.util.concurrent.TimeoutException": "timeout",
+    "java.net.ConnectException": "network",
+    "java.net.SocketException": "network",
+    "java.net.UnknownHostException": "network",
+    "javax.net.ssl.SSLException": "tls",
+    "javax.net.ssl.SSLHandshakeException": "tls",
+    "java.io.EOFException": "end_of_stream",
+    "java.io.IOException": "io",
+    "java.lang.InterruptedException": "interrupted",
+}
+CONTENT_UNAVAILABLE = "This content isn’t available."
 
 if TYPE_CHECKING:
     from .ipc import IPCClient
@@ -173,6 +190,7 @@ class Player(VoiceProtocol):
         self._next_lock = asyncio.Lock()
         self._play_lock = asyncio.Lock()
         self._playback_id: Optional[str] = None
+        self._playback_end_ms: Optional[int] = None
         self._pending_next = False
         self._voice_lock = asyncio.Lock()
         self._last_voice = None
@@ -183,7 +201,8 @@ class Player(VoiceProtocol):
         self._ping: float = 0.0
         self._peak_ping: Optional[int] = None
         self._last_ping_update: float = 0
-        self._track_is_stuck = False
+        self._track_failed = False
+        self._retry_after = 0.0
 
         self._last_position: float = 0
         self._last_update: float = 0
@@ -368,14 +387,23 @@ class Player(VoiceProtocol):
         if method == RequestMethod.PATCH and "track" not in data:
             if "volume" in data:
                 self._logger.info("AUDIO_CONTROL version=%s component=player action=volume volume=%s", RELEASE, data["volume"])
-            elif "paused" in data:
-                self._logger.info("AUDIO_CONTROL version=%s component=player action=pause paused=%s", RELEASE, data["paused"])
             elif "filters" in data:
                 self._logger.info("AUDIO_CONTROL version=%s component=player action=filter filters=%s", RELEASE, len(data["filters"]))
             elif "position" in data:
                 self._logger.info("AUDIO_CONTROL version=%s component=player action=seek", RELEASE)
-            elif "encodedTrack" in data and data["encodedTrack"] is None:
-                self._logger.info("AUDIO_CONTROL version=%s component=player action=stop", RELEASE)
+        return response
+
+    async def _send_playback_control(self, action, origin, data):
+        paused = data.get("paused")
+        control = (uuid4().hex, RELEASE, self._playback_id, action, origin, paused if type(paused) is bool else None)
+        message = "AUDIO_CONTROL id=%s version=%s component=player playback=%s action=%s origin=%s paused=%s"
+        self._logger.info(message + " outcome=requested", *control)
+        try:
+            response = await self.send(method=RequestMethod.PATCH, data=data)
+        except (Exception, asyncio.CancelledError) as error:
+            self._logger.warning(message + " outcome=failed error=%s", *control, type(error).__name__)
+            raise
+        self._logger.info(message + " outcome=accepted", *control)
         return response
 
     async def _update_state(self, data: dict) -> None:
@@ -477,20 +505,27 @@ class Player(VoiceProtocol):
         if event_type == "WebSocketClosedEvent":
             self._logger.warning("AUDIO_VOICE_STATE id=%s version=%s component=voice reason=closed code=%s",
                                  uuid4().hex, RELEASE, data.get("code"))
-        elif event_type in ("TrackStuckEvent", "TrackExceptionEvent"):
-            self._logger.warning("AUDIO_TRACK_EVENT id=%s version=%s component=player reason=%s",
-                                 uuid4().hex, RELEASE, "stuck" if event_type == "TrackStuckEvent" else "exception")
         event: VoicelinkEvent = getattr(events, event_type)(data, self)
 
-        if isinstance(event, TrackEndEvent) and event.reason != "replaced":
-            self._logger.info("AUDIO_TRACK_EVENT version=%s component=player reason=%s", RELEASE, event.reason)
-            self._current = None
-            self._playback_id = None
-            sync_cadence(self._node)
+        if isinstance(event, TrackEndEvent):
+            self._log_track_event(event.reason, data)
+            if event.reason != "replaced":
+                self._track_failed = event.reason == "loadFailed" or (self._track_failed and event.reason == "finished")
+                self._current = None
+                self._playback_id = None
+                self._playback_end_ms = None
+                sync_cadence(self._node)
+        elif isinstance(event, events.TrackStuckEvent):
+            self._log_track_event("stuck", data)
+        elif isinstance(event, TrackExceptionEvent):
+            # The decoder can fail while buffered audio is still playing.
+            # Wait for the matching end, even if Discord message delivery lags.
+            self._track_failed = True
+            self._log_track_event("exception", data, exception=event.exception)
 
         if isinstance(event, TrackExceptionEvent) and self._current and self._current.source == "http":
             await self._radio_failure(self._current, "stream")
-        if isinstance(event, TrackExceptionEvent) and event.exception.get("message") == "This content isn’t available.":
+        if isinstance(event, TrackExceptionEvent) and event.exception.get("message") == CONTENT_UNAVAILABLE:
             if self._node.yt_ratelimit:
                 await self._node.yt_ratelimit.flag_active_token()
 
@@ -500,6 +535,44 @@ class Player(VoiceProtocol):
             self._ending_track = self._current
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) dispatched event {event_type}.")
+
+    def _log_track_event(self, reason, data, *, exception=None):
+        track = data.get("track") or {}
+        info = track.get("info") or {}
+        if not isinstance(info, dict):
+            info = {}
+        position = info.get("position")
+        duration = info.get("length")
+        live = info.get("isStream")
+        source = info.get("sourceName")
+        threshold = data.get("thresholdMs")
+        expected_end = early_end = severity = category = None
+        if live is False and type(duration) is int and duration > 0:
+            expected_end = min(self._playback_end_ms or duration, duration)
+            if reason == "finished" and type(position) is int and position >= 0:
+                # The event reports a source position. Allow for metadata and frame timing differences.
+                early_end = expected_end - position >= EARLY_END_MARGIN_MS
+        if exception is not None:
+            severity = exception.get("severity")
+            cause = exception.get("cause")
+            cause_class = cause.partition(":")[0] if isinstance(cause, str) else ""
+            category = TRACK_EXCEPTION_CAUSES.get(cause_class, "unknown")
+            if exception.get("message") == CONTENT_UNAVAILABLE:
+                category = "source_unavailable"
+
+        if reason not in ("finished", "stopped", "replaced", "loadFailed", "cleanup", "stuck", "exception"):
+            reason = "unknown"
+        level = logging.WARNING if early_end or reason in {"exception", "stuck", "loadFailed"} else logging.INFO
+        reference = exception["reference"] if exception is not None else uuid4().hex
+        self._logger.log(
+            level, "AUDIO_TRACK_EVENT id=%s version=%s component=player playback=%s reason=%s source=%s live=%s "
+            "position_ms=%s expected_end_ms=%s early_end=%s threshold_ms=%s severity=%s cause_category=%s",
+            reference, RELEASE, self._playback_id, reason,
+            source if source in AUDIO_REPORT_SOURCES else "other", live if type(live) is bool else None,
+            position if type(position) is int else None, expected_end, early_end,
+            threshold if type(threshold) is int else None,
+            severity if severity in ("common", "suspicious", "fault") else None, category,
+        )
 
     async def _radio_failure(self, track, stage):
         reference = uuid4().hex
@@ -534,9 +607,21 @@ class Player(VoiceProtocol):
         if self._paused:
             self._paused = False
 
-        if self._track_is_stuck:
-            await asyncio.sleep(10)
-            self._track_is_stuck = False
+        if self._track_failed:
+            self._track_failed = False
+            if self.queue._repeat.mode != LoopType.OFF:
+                await self.set_repeat(LoopType.OFF)
+            # Advance immediately on the first failure. Limit a bad playlist
+            # to one subsequent recovery attempt per interval.
+            delay = self._retry_after - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+                if self._current or not self.channel:
+                    return
+                if not self._node._available:
+                    self._pending_next = True
+                    return
+            self._retry_after = time.monotonic() + FAILURE_ADVANCE_INTERVAL
 
         if not self.guild.me.voice:
             await self.connect(timeout=0.0, reconnect=True)
@@ -569,6 +654,8 @@ class Player(VoiceProtocol):
                 if track.source == "http":
                     await self._radio_failure(track, type(e).__name__)
                 else:
+                    if self.queue._repeat.mode != LoopType.OFF:
+                        await self.set_repeat(LoopType.OFF)
                     self._logger.error(f"Something went wrong while playing music in {self.guild.name}({self.guild.id})", exc_info=e)
                     await asyncio.sleep(5)
                 continue
@@ -647,8 +734,10 @@ class Player(VoiceProtocol):
 
         return False
 
-    async def teardown(self):
+    async def teardown(self, *, origin="automatic"):
         """Cleans up the player and associated resources."""
+        self._logger.info("AUDIO_CONTROL id=%s version=%s component=player playback=%s action=disconnect "
+                          "origin=%s outcome=requested", uuid4().hex, RELEASE, self._playback_id, origin)
         self._ipc_connection = False
         try:
             await self.send_ws({"op": "playerClose"})
@@ -710,11 +799,15 @@ class Player(VoiceProtocol):
         if self.channel:
             self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been connected to {self.channel.name}({self.channel.id}).")
 
-    async def stop(self):
+    async def stop(self, *, action="stop"):
         """Stops the currently playing track."""
-        self._current = None
-        sync_cadence(self._node)
-        await self.send(method=RequestMethod.PATCH, data={'encodedTrack': None})
+        playback = self._playback_id
+        async with self._play_lock:
+            if self._playback_id != playback:
+                return
+            await self._send_playback_control(action, "user", {"encodedTrack": None})
+            self._current = None
+            sync_cadence(self._node)
 
     async def disconnect(self, *, force: bool = False):
         """Disconnects the player from voice."""
@@ -766,18 +859,21 @@ class Player(VoiceProtocol):
         if restore_state:
             data.update(paused=self._paused, filters=self.filters.get_all_payloads())
 
-        if end or track.end_time:
-            data["endTime"] = str(end or track.end_time)
+        end_position = int(end or track.end_time or 0)
+        if end_position:
+            data["endTime"] = str(end_position)
 
         async with self._play_lock:
             await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
             self._current = track
             self._playback_id = playback
+            self._playback_end_ms = end_position
+            self._track_failed = False
             self._last_position, self._last_update = start_position, time.time() * 1000
             sync_cadence(self._node)
-        source = track.source if track.source in {"http", "youtube", "youtubemusic", "spotify", "soundcloud"} else "other"
-        self._logger.info("AUDIO_PLAYBACK_START version=%s component=player source=%s live=%s volume=%s restored=%s",
-                          RELEASE, source, track.is_stream, self.volume, restore_state)
+        source = track.source if track.source in AUDIO_REPORT_SOURCES else "other"
+        self._logger.info("AUDIO_PLAYBACK_START version=%s component=player playback=%s source=%s live=%s volume=%s restored=%s",
+                          RELEASE, playback, source, track.is_stream, self.volume, restore_state)
         if self._node.yt_ratelimit:
             await self._node.yt_ratelimit.handle_request()
 
@@ -892,7 +988,7 @@ class Player(VoiceProtocol):
     async def set_pause(self, pause: bool, requester: Member = None) -> bool:
         """Sets the pause state of the currently playing track."""
 
-        response = await self.send(method=RequestMethod.PATCH, data={"paused": pause})
+        response = await self._send_playback_control("pause", "user" if requester is not None else "automatic", {"paused": pause})
         state = response.get("state") if isinstance(response, dict) else None
         confirmed_position = state.get("position") if isinstance(state, dict) else None
         position = confirmed_position if type(confirmed_position) is int and confirmed_position >= 0 else self.position

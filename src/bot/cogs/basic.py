@@ -355,7 +355,7 @@ class Basic(commands.Cog):
             if player.queue._repeat.mode == voicelink.LoopType.TRACK:
                 await player.set_repeat(voicelink.LoopType.OFF)
 
-            await player.stop() if player.is_playing else await player.do_next()
+            await player.stop(action="force_play") if player.is_playing else await player.do_next()
 
     @commands.hybrid_command(name="pause", aliases=get_aliases("pause"))
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
@@ -433,7 +433,7 @@ class Basic(commands.Cog):
         if player.queue._repeat.mode == voicelink.LoopType.TRACK:
             await player.set_repeat(voicelink.LoopType.OFF)
 
-        await player.stop()
+        await player.stop(action="skip")
 
     @commands.hybrid_command(name="back", aliases=get_aliases("back"))
     @app_commands.describe(index="Enter a index that you want to skip back to.")
@@ -460,7 +460,7 @@ class Basic(commands.Cog):
             await player.do_next()
         else:
             player.queue.backto(index + 1)
-            await player.stop()
+            await player.stop(action="back")
 
         await send_localized_message(ctx, "player.controls.back.success", ctx.author)
         if player.queue._repeat.mode == voicelink.LoopType.TRACK:
@@ -611,7 +611,7 @@ class Basic(commands.Cog):
                     return await send_localized_message(ctx, "player.controls.leave.vote", ctx.author, len(player.stop_votes), required)
 
         await send_localized_message(ctx, "player.controls.leave.success", ctx.author)
-        await player.teardown()
+        await player.teardown(origin="user")
 
     @commands.hybrid_command(name="nowplaying", aliases=get_aliases("nowplaying"))
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)

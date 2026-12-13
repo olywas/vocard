@@ -13,6 +13,11 @@
 !docker/run.py
 !docker/cipher.py
 !docker/dashboard_assets.py
+!docker/soundcloud/
+!docker/soundcloud/**
+!tests/
+tests/*
+!tests/SoundCloudCheck.java
 src/dashboard/static/vendor/
 !docs/
 !docs/development.md

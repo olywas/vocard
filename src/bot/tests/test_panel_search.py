@@ -13,6 +13,8 @@ from aiohttp import WSMsgType
 from voicelink.ipc.methods import METHODS, PlayerMethod, getTracks, process_methods, searchAndPlay
 
 from voicelink.panel_search import panel_search
+from voicelink.audio_sources import validate_track_source
+from voicelink.exceptions import VoicelinkException
 
 
 SEARCH_DATA = {
@@ -24,6 +26,68 @@ ARTIST_DATA = {**SEARCH_DATA, 'callback': 'current-artist', 'source': 'spotify',
 
 
 class PanelSearchTests(unittest.IsolatedAsyncioTestCase):
+    def test_soundcloud_requires_a_trusted_lookup_for_encoded_tracks(self):
+        track = {'sourceName': 'soundcloud', 'uri': 'https://soundcloud.com/artist/song'}
+        for prefix in ('A', 'U', 'O', 'M'):
+            lookup = f'{prefix}:https://api-v2.soundcloud.com/media/track'
+            validate_track_source({**track, 'identifier': lookup}, 'track')
+        for lookup in ('A:https://example.org/song', 'A:https://me@api-v2.soundcloud.com/media/1',
+                       'O:http://api-v2.soundcloud.com/media/1', 'U:https://api-v2.soundcloud.com:81/media/1',
+                       'A:https://api-v2.soundcloud.com:bad/media/1', 'A:https://api-v2.soundcloud.com/other',
+                       'X:https://api-v2.soundcloud.com/media/1', '123'):
+            with self.subTest(lookup=lookup), self.assertRaisesRegex(VoicelinkException, 'AUDIO_SOURCE_NOT_ALLOWED'):
+                validate_track_source({**track, 'identifier': lookup}, 'track')
+
+    async def test_all_catalogs_start_together_and_share_the_same_result_list(self):
+        started = set()
+        ready = asyncio.Event()
+
+        async def load(query):
+            name, _, _ = query.partition(':')
+            started.add(name)
+            if len(started) == 3:
+                ready.set()
+            await asyncio.wait_for(ready.wait(), .3)
+            return [f'{name}{i}' for i in range(12)]
+
+        send = AsyncMock()
+        result = await panel_search({**SEARCH_DATA, 'source': 'all'}, load, True, send_partial=send)
+        self.assertEqual(result['tracks'], [
+            f'{name}{i}' for i in range(10) for name in ('ytsearch', 'spsearch', 'scsearch')
+        ])
+        self.assertEqual(result['errors'], {})
+        send.assert_not_awaited()
+
+    async def test_soundcloud_partial_results_without_spotify_and_after_failure(self):
+        for configured in (False, True):
+            async def load(query):
+                if query.startswith('scsearch:'):
+                    return ['sc']
+                if query.startswith('spsearch:'):
+                    raise TimeoutError
+                await asyncio.sleep(.07)
+                return ['yt']
+
+            send = AsyncMock()
+            with patch('voicelink.panel_search.PARTIAL_RESULT_DELAY', .005):
+                result = await panel_search({**SEARCH_DATA, 'source': 'all'}, load, configured, send_partial=send)
+            send.assert_awaited_once()
+            self.assertEqual(send.await_args.args[0]['tracks'], ['sc'])
+            self.assertEqual(result['tracks'], ['yt', 'sc'])
+            self.assertEqual(result['errors']['spotify'], 'SEARCH_TIMEOUT' if configured else 'SEARCH_SPOTIFY_UNCONFIGURED')
+
+    async def test_soundcloud_fault_keeps_the_other_sources(self):
+        async def load(query):
+            if query.startswith('scsearch:'):
+                raise RuntimeError('private link')
+            return [query.split(':')[0]]
+
+        result = await panel_search({**SEARCH_DATA, 'source': 'all'}, load, True)
+        self.assertEqual(result['tracks'], ['ytsearch', 'spsearch'])
+        self.assertEqual(result['errors'], {'soundcloud': 'SEARCH_SOURCE_FAILED'})
+        self.assertRegex(result['errorIds']['soundcloud'], r'^[0-9a-f]{32}$')
+        self.assertNotIn('private', str(result))
+
     async def test_both_start_concurrently_and_interleave_at_most_ten_from_each(self):
         started = set()
         ready = asyncio.Event()
@@ -144,6 +208,11 @@ class PanelSearchTests(unittest.IsolatedAsyncioTestCase):
             ('youtube', 'A song', 'ytsearch:A song'),
             ('youtube-music', 'A song', 'ytmsearch:A song'),
             ('spotify', 'A song', 'spsearch:A song'),
+            ('soundcloud', 'A song', 'scsearch:A song'),
+            ('all', 'scsearch:Demo', 'scsearch:Demo'),
+            ('all', 'soundcloud.com/artist/track', 'https://soundcloud.com/artist/track'),
+            ('all', 'on.soundcloud.com/link', 'https://on.soundcloud.com/link'),
+            ('all', 'https://soundcloud.com/artist/sets/songs', 'https://soundcloud.com/artist/sets/songs'),
             ('both', 'ytmsearch:A song', 'ytmsearch:A song'),
             ('both', 'https://youtu.be/FGBhQbmPwH8', 'https://youtu.be/FGBhQbmPwH8'),
             ('both', 'www.youtube.com/watch?v=FGBhQbmPwH8', 'https://www.youtube.com/watch?v=FGBhQbmPwH8'),

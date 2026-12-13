@@ -21,4 +21,6 @@ Oddzielne procesy i narzędzia podlegają własnym licencjom. Identyfikatory obr
 - Przy pierwszym starcie aplikacja pobiera plik wykonywalny [kikkia/yt-cipher](https://github.com/kikkia/yt-cipher/tree/7f1b4df8720bbc36cc30117bef0abe2cf74b4403) z publicznego obrazu autora w GHCR. [Instalator](docker/cipher.py) sprawdza rozmiar i sumy SHA-256. Obraz forka nie redystrybuuje tego pliku.
 - Obraz korzysta z [Pythona](https://www.python.org/), [Debiana](https://www.debian.org/), [nginx](https://nginx.org/) i [Tini](https://github.com/krallin/tini). Informacje o pakietach systemowych znajdziesz w `/usr/share/doc`, o środowisku Java w `/opt/java/openjdk/legal`.
 
-Projekt społecznościowy. Nazwy Discord, YouTube i Spotify należą do ich właścicieli.
+W [docker/soundcloud](docker/soundcloud) znajdują się zmodyfikowane klasy czytnika [Lavaplayer 2.2.7](https://github.com/lavalink-devs/lavaplayer/tree/2.2.7/main/src/main/java/com/sedmelluq/discord/lavaplayer/source/soundcloud) oraz dekoder segmentów AAC. Zachowano [licencję Apache 2.0](docker/soundcloud/LICENSE). Przy obsłudze playlist i fragmentów MP4 wykorzystano wskazówki z [dyskusji i przykładu Michaltyk2 w zgłoszeniu 204](https://github.com/lavalink-devs/lavaplayer/issues/204#issuecomment-6726610271).
+
+Projekt społecznościowy. Nazwy Discord, YouTube, SoundCloud i Spotify należą do ich właścicieli.

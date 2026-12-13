@@ -16,7 +16,8 @@
             "noPlaySource": "Nie można znaleźć żadnych odtwarzalnych źródeł!",
             "noPlayer": "Nie znaleziono żadnego odtwarzacza na tym serwerze.",
             "noTrackPlaying": "Aktualnie nic nie jest odtwarzane",
-            "noTrackFound": "Nie znaleziono utworu! Podaj poprawny adres URL."
+            "noTrackFound": "Nie znaleziono utworu! Podaj poprawny adres URL.",
+            "trackPlaybackFailure": "Wystąpił błąd podczas odtwarzania. Spróbuj odtworzyć utwór ponownie lub wybierz inne nagranie."
         },
         "dropdown": {
             "trackSelect": "Wybierz pozycję do której pominąć ...",

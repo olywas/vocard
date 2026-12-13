@@ -765,7 +765,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         from voicelink.radio import STATIONS, station_track
         player = self.make_timed_player()
         player._current = None
-        player._track_is_stuck = False
+        player._track_failed = False
         player.guild.me = SimpleNamespace(voice=True)
         player.queue = Queue(30, False, player.get_msg)
         player.invoke_controller = AsyncMock()
@@ -824,7 +824,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
                 player._is_connected = connected
                 player.guild.me = SimpleNamespace(voice=True)
                 player.queue = SimpleNamespace(get=Mock(return_value=track), _position=2)
-                player._track_is_stuck = False
+                player._track_failed = False
                 player.invoke_controller = AsyncMock()
                 player.update_voice_status = AsyncMock()
 

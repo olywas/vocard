@@ -9,6 +9,8 @@ from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .audio_sources import MUSIC_HOSTS
+
 
 SEARCH_TIMEOUT_SECONDS = 8
 PARTIAL_RESULT_DELAY = 0.3
@@ -19,11 +21,11 @@ ARTIST_TIMEOUT_SECONDS = 4
 ARTIST_CACHE_LIMIT = 64
 ARTIST_CACHE_TTL_SECONDS = 600
 SPOTIFY_TRACK_URI = re.compile(r'https://open\.spotify\.com/track/[A-Za-z0-9]{22}')
-PREFIXES = {'youtube': 'ytsearch', 'youtube-music': 'ytmsearch', 'spotify': 'spsearch'}
-PREFIX_SOURCES = {prefix: source for source, prefix in PREFIXES.items()} | {'scsearch': 'link', 'sprec': 'spotify'}
+PREFIXES = {'youtube': 'ytsearch', 'youtube-music': 'ytmsearch', 'spotify': 'spsearch', 'soundcloud': 'scsearch'}
+PREFIX_SOURCES = {prefix: source for source, prefix in PREFIXES.items()} | {'sprec': 'spotify'}
 SPOTIFY_HOSTS = {'open.spotify.com', 'www.open.spotify.com', 'spotify.link'}
 YOUTUBE_HOSTS = {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'}
-BARE_LINK_HOSTS = SPOTIFY_HOSTS | YOUTUBE_HOSTS | {'music.youtube.com'}
+BARE_LINK_HOSTS = SPOTIFY_HOSTS | YOUTUBE_HOSTS | MUSIC_HOSTS['soundcloud'] | {'music.youtube.com'}
 LOGGER = logging.getLogger(__name__)
 _ARTIST_CACHE = OrderedDict()
 
@@ -92,10 +94,14 @@ def _queries(query, source):
             return [('youtube', query)]
         if host == 'music.youtube.com':
             return [('youtube-music', query)]
+        if host in MUSIC_HOSTS['soundcloud']:
+            return [('soundcloud', query)]
         return [('link', query)]
     if source in tuple(PREFIXES):
         return [(source, f'{PREFIXES[source]}:{query}')]
-    return [(name, f'{PREFIXES[name]}:{query}') for name in ('youtube', 'spotify')]
+    # Keep older clients' two-source requests and explicit links unchanged.
+    catalogs = ('youtube', 'spotify', 'soundcloud') if source == 'all' else ('youtube', 'spotify')
+    return [(name, f'{PREFIXES[name]}:{query}') for name in catalogs]
 
 
 async def _load_source(source, query, load, spotify_enabled):
@@ -118,16 +124,20 @@ async def _load_source(source, query, load, spotify_enabled):
     return tracks, None, None
 
 
+def _interleave(sources):
+    return [track for group in zip_longest(*sources) for track in group if track is not None]
+
+
 async def _load_with_partial(loads, response, send_partial):
     tasks = [asyncio.create_task(load) for load in loads]
     try:
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        if pending:
-            tracks, _, _ = next(iter(done)).result()
-            if tracks:
-                _, pending = await asyncio.wait(pending, timeout=PARTIAL_RESULT_DELAY)
-                if pending:
-                    await send_partial({**response, 'partial': True, 'tracks': tracks[:RESULTS_PER_SOURCE], 'errors': {}})
+        # A disabled catalog or an early error must not block other partial results.
+        done, pending = await asyncio.wait(tasks, timeout=PARTIAL_RESULT_DELAY)
+        while pending:
+            ready = [task.result()[0][:RESULTS_PER_SOURCE] for task in tasks if task in done]
+            if any(ready):
+                await send_partial({**response, 'partial': True, 'tracks': _interleave(ready), 'errors': {}})
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
         return await asyncio.gather(*tasks)
     finally:
         for task in tasks:
@@ -156,7 +166,7 @@ async def panel_search(data, load, spotify_enabled, *, send_partial=None) -> dic
     loads = [
         _load_source(source, identifier, load, spotify_enabled) for source, identifier in requests
     ]
-    if send_partial is not None and spotify_enabled and len(requests) == 2:
+    if send_partial is not None and len(requests) > 1:
         results = await _load_with_partial(loads, response, send_partial)
     else:
         results = await asyncio.gather(*loads)
@@ -170,5 +180,5 @@ async def panel_search(data, load, spotify_enabled, *, send_partial=None) -> dic
         sources.append(tracks[:RESULTS_PER_SOURCE] if len(requests) > 1 else tracks)
     if error_ids:
         response['errorIds'] = error_ids
-    response['tracks'] = [track for group in zip_longest(*sources) for track in group if track is not None]
+    response['tracks'] = _interleave(sources)
     return response

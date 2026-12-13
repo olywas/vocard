@@ -26,6 +26,7 @@ from __future__ import annotations
 from .pool import NodePool
 from discord.ext.commands import Bot
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from .player import Player
@@ -113,11 +114,7 @@ class TrackExceptionEvent(VoicelinkEvent):
     def __init__(self, data: dict, player: Player):
         self.player: Player = player
         self.track = self.player._ending_track
-        self.exception: dict = data.get("exception", {
-            "severity": "",
-            "message": "",
-            "cause": ""
-        })
+        self.exception = dict(data.get("exception") or {}, reference=uuid4().hex)
 
         # on_voicelink_track_exception(player, track, error)
         self.handler_args = self.player, self.track, self.exception

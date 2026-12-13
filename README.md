@@ -8,6 +8,7 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 |---|---|
 | YouTube i YouTube Music | Wpisz tytuł, wykonawcę lub link. W podstawowej konfiguracji nie potrzebujesz klucza YouTube Data API. |
 | Spotify | Po dodaniu kluczy panel automatycznie przeszukuje też Spotify. Możesz wkleić link. Bot pobiera metadane i szuka nagrania na YouTube. |
+| SoundCloud | Wpisz tytuł lub wklej publiczny link do utworu lub playlisty. Bot pobiera dźwięk z SoundCloud. Nie musisz dodawać klucza. |
 | Radio internetowe | W zakładce **Radio** wybierz jedną z 16 polskich stacji lub FIP. Możesz też wkleić dopuszczony adres strumienia. |
 
 ## Instalacja na TrueNAS
@@ -62,6 +63,10 @@ Sesja panelu trwa maksymalnie godzinę. Panel ponownie sprawdza członkostwo co 
 
 ## Muzyka w panelu
 
+Wspólne pole przeszukuje równolegle YouTube, SoundCloud i skonfigurowane Spotify. Wyniki pojawiają się w miarę odpowiedzi serwisów. Sprawdź oznaczenie źródła i wybierz nagranie. Link do konkretnego nagrania trafia tylko do właściwego serwisu. Dostępność nagrań może zależeć od kraju i ograniczeń wydawcy.
+
+Gdy źródło zgłosi błąd, bot pozwala wybrzmieć dźwiękowi z bufora. Po zakończeniu takiego utworu wyłącza powtarzanie i przechodzi do następnego. Przy kolejnych błędach w krótkim odstępie ogranicza częstotliwość prób.
+
 - **Odkrywaj** pokazuje pierwsze 50 dostępnych utworów z [listy YouTube Music dla Polski](https://www.youtube.com/playlist?list=PL4fGSI1pDJn68fmsRw9f6g-NzU5UA45v1). [Ranking](https://support.google.com/youtubemusic/answer/9014376?hl=pl) uwzględnia też zagraniczne nagrania popularne w Polsce. Bot przechowuje wyniki przez godzinę.
 - **Główna** pokazuje utwory z ostatnich 25 odtworzeń zleconych przez Ciebie i rekomendacje. Gdy pobieranie się nie uda, możesz ponowić próbę bez odświeżania strony.
 - **Wyszukiwarka** uruchamia się po wpisaniu co najmniej trzech znaków i 0,8 sekundy przerwy. Naciśnij Enter lub kliknij lupę, żeby od razu wyszukać także krótszą nazwę.
@@ -108,6 +113,7 @@ Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techni
 
 - W `AUDIO_UDP_WINDOW` pole `bursts` podaje liczbę pomiarów obejmujących co najmniej trzy wysłane datagramy w czasie do 20 ms, a `burst_max` największą taką grupę. Również inny ruch UDP może utworzyć grupę. `sample_delays` zlicza odstępy między odczytami wynoszące co najmniej 40 ms. Takich odstępów nie zaliczamy do grup.
 - `AUDIO_CONTROL` i `AUDIO_PLAYBACK_START` wskazują zmianę ustawień lub początek odtwarzania. `AUDIO_NODE_DISCONNECTED` i `AUDIO_NODE_RECOVERED` dotyczą połączenia bota z Lavalinkiem. [Wznowienie sesji](https://lavalink.dev/api/index.html#resuming) pozwala zachować odtwarzacz przez maksymalnie 60 sekund po zerwaniu tego połączenia.
+- Od 1.1.6 porównuj zdarzenia z tym samym losowym polem `playback`. Przy zatrzymaniu lub pauzie `origin=user` oznacza polecenie użytkownika, a `outcome=accepted` potwierdzenie przez odtwarzacz. W `AUDIO_TRACK_EVENT` szukaj też `reason=exception` i `cause_category`. Flaga `early_end=true` oznacza zakończenie co najmniej 10 s przed spodziewanym końcem według dostępnej pozycji. To wskazówka diagnostyczna. Sam wpis `finished` nie gwarantuje pełnego odsłuchu.
 - `AUDIO_PLAYBACK_STATS` podaje co około minutę liczbę ramek, obciążenie i ping połączenia głosowego w ms, w tym najwyższy zaobserwowany wynik. `unknown` oznacza brak pomiaru. `AUDIO_VOICE_PING` sygnalizuje ping co najmniej 250 ms. Sam ping nie mierzy strat dźwięku.
 - `AUDIO_FRAME_GAP` z identyfikatorem `id` oznacza przynajmniej jedną pustą ramkę (`nulled`) lub niedobór co najmniej pięciu ramek w minucie (`deficit`). To sygnał do sprawdzenia źródła, obciążenia i pauz JVM. [Liczniki Lavalinka](https://lavalink.dev/api/websocket#frame-stats) nie potwierdzają dostarczenia pakietów do słuchaczy. Przy prawidłowych licznikach porównaj ten sam kanał z innym źródłem.
 

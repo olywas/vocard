@@ -232,7 +232,7 @@ async def skipTo(player: Player, member: Member, data: Dict) -> None:
 
     if player.queue._repeat.mode == LoopType.TRACK:
         await player.set_repeat(LoopType.OFF)
-    await player.stop()
+    await player.stop(action="skip")
 
 async def backTo(player: Player, member: Member, data: Dict) -> None:
     if not player.is_privileged(member):
@@ -253,7 +253,7 @@ async def backTo(player: Player, member: Member, data: Dict) -> None:
         await player.do_next()
     else:
         player.queue.backto(index + 1)
-        await player.stop()
+        await player.stop(action="back")
 
 @require_permission()
 async def moveTrack(player: Player, member: Member, data: Dict) -> None:
@@ -289,7 +289,7 @@ async def addTracks(player: Player, member: Member, data: Dict) -> None:
         if player.is_playing:
             if tracks[0].source == "http" and player.queue._repeat.mode == LoopType.TRACK:
                 await player.set_repeat(LoopType.OFF, member)
-            return await player.stop()
+            return await player.stop(action="force_play")
 
     elif _type == "addNext":
         await player.add_track(tracks, at_front=True)
