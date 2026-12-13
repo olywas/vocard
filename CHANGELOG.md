@@ -4,6 +4,7 @@
 
 - [YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml) jawnie ustawia UID i GID `568`, zgodnie z domyślnym użytkownikiem obrazu.
 - Uproszczony YAML zawiera puste pola Discorda i opcjonalne pola Spotify. Instrukcje uzupełniania pól są w [README](README.md).
+- Start i kontrola gotowości akceptują istniejący plik wewnętrznych haseł w trybie `0700`, jeśli należy do użytkownika procesu. Zalecany tryb to `0600`. Pliki z uprawnieniami dla grupy lub innych użytkowników są odrzucane.
 
 ## 1.0.2 · 13 grudnia 2026
 

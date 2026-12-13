@@ -82,6 +82,6 @@ Przy błędzie `502` sprawdź z sieci reverse proxy, czy odpowiada `http://192.1
 
 ## Typowe problemy z uruchomieniem
 
-- **`RUNTIME_SECRETS_PERMISSIONS`** — zatrzymaj aplikację. Na NAS-ie sprawdź, czy plik montowany jako `/config/.runtime-secrets.json` jest zwykłym plikiem, należy do UID `568` i ma tryb `600`. Jeśli typ pliku i właściciel się zgadzają, a tryb jest inny, ustaw go tylko dla tego pliku. Dla katalogu z przykładu użyj `chmod 600 /mnt/POOL/vocard/.runtime-secrets.json`, podstawiając rzeczywistą pełną ścieżkę z własnego YAML-a. Uruchom aplikację ponownie.
+- **`RUNTIME_SECRETS_PERMISSIONS`** — sprawdź, czy katalog danych na NAS-ie jest prywatny i dostępny dla UID `568`. Plik montowany jako `/config/.runtime-secrets.json` musi być zwykłym plikiem należącym do UID `568`, bez dostępu dla grupy i innych użytkowników. Zalecany tryb to `0600`. Aplikacja akceptuje także `0700`.
 - **`PrivilegedIntentsRequired`** — w ustawieniach aplikacji Discord przejdź do **Bot → Privileged Gateway Intents**. Włącz **Server Members Intent** i **Message Content Intent**, zapisz zmiany i uruchom Vocard ponownie. [Dokumentacja Discorda](https://docs.discord.com/developers/events/gateway#privileged-intents).
 - **Discord `50001` przy synchronizacji komend** — sprawdź, czy bot jest zainstalowany na właściwym serwerze przez **Guild Install** z zakresami `bot` i `applications.commands`. Porównaj ID tego serwera z `VOCARD_GUILD_ID` w Apps lub `vocard.env`. [Dokumentacja komend Discorda](https://docs.discord.com/developers/interactions/application-commands).

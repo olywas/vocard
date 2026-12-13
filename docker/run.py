@@ -120,6 +120,18 @@ def lock_config(config):
         yield
 
 
+def require_private_secrets_file(descriptor):
+    info = os.fstat(descriptor)
+    uid = os.geteuid()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
+            or stat.S_IMODE(info.st_mode) not in (0o600, 0o700)):
+        raise RuntimeFailure(
+            "RUNTIME_SECRETS_PERMISSIONS",
+            f"Use a regular secrets file owned by UID {uid} with mode 0600 or 0700. "
+            "Check the permissions reported by the /config filesystem.",
+        )
+
+
 def load_secrets(config, *, create=False):
     path = config / ".runtime-secrets.json"
     try:
@@ -129,8 +141,9 @@ def load_secrets(config, *, create=False):
             db = config / "db"
             if not create or (db.exists() and any(db.iterdir())):
                 raise RuntimeFailure("RUNTIME_SECRETS_MISSING", "Restore /config/.runtime-secrets.json from its matching backup.")
-            values = {name: secrets.token_hex(32) for name in SECRET_NAMES}
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=config) as file:
+                require_private_secrets_file(file.fileno())
+                values = {name: secrets.token_hex(32) for name in SECRET_NAMES}
                 json.dump(values, file)
                 file.flush()
                 os.fsync(file.fileno())
@@ -143,9 +156,7 @@ def load_secrets(config, *, create=False):
             return values
 
         with os.fdopen(descriptor, encoding="utf-8") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-                raise RuntimeFailure("RUNTIME_SECRETS_PERMISSIONS", "Restore a regular secrets file with permissions 0600.")
+            require_private_secrets_file(file.fileno())
             values = json.loads(file.read(4096))
     except OSError as error:
         raise RuntimeFailure("RUNTIME_SECRETS_IO", "Check access to /config and its secrets file.") from error

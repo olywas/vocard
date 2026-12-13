@@ -3,6 +3,7 @@ import io
 import os
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -111,6 +112,114 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(len(set(first.values())), 5)
         self.assertTrue(all(len(value) == 64 for value in first.values()))
         self.assertEqual(stat.S_IMODE((self.config / ".runtime-secrets.json").stat().st_mode), 0o600)
+
+    def test_restart_reuses_credentials_with_owner_only_execute_bit(self):
+        first = self.runtime.load_secrets(self.config, create=True)
+        path = self.config / ".runtime-secrets.json"
+        path.chmod(0o700)
+        original = path.read_bytes()
+        (self.config / "db").mkdir()
+        (self.config / "db" / "WiredTiger").touch()
+
+        with self.runtime.lock_config(self.config):
+            self.assertEqual(self.runtime.load_secrets(self.config, create=True), first)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+
+    def test_health_reads_credentials_with_owner_only_execute_bit(self):
+        passwords = self.runtime.load_secrets(self.config, create=True)
+        (self.config / ".runtime-secrets.json").chmod(0o700)
+        with (patch.object(self.runtime, "CONFIG", self.config),
+              patch.object(self.runtime, "mongo_ready", return_value=True) as mongo_ready,
+              patch.object(self.runtime, "tcp_ready", return_value=True),
+              patch.object(self.runtime, "http_ready", return_value=True)):
+            self.assertEqual(self.runtime.main(["health"]), 0)
+        mongo_ready.assert_called_once_with(passwords["mongo_app"])
+
+    def test_refuses_secrets_with_modes_outside_the_two_private_modes(self):
+        path = self.config / ".runtime-secrets.json"
+        data = b"invalid-secret-fixture"
+        path.write_bytes(data)
+        for mode in (0o770, 0o660, 0o644, 0o755, 0o400, 0o4600):
+            with self.subTest(mode=oct(mode)):
+                path.chmod(mode)
+                with self.assertRaises(self.runtime.RuntimeFailure) as result:
+                    self.runtime.load_secrets(self.config, create=True)
+                self.assertEqual(result.exception.code, "RUNTIME_SECRETS_PERMISSIONS")
+                self.assertNotIn(data.decode(), str(result.exception))
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+
+    def test_refuses_secrets_owned_by_another_user(self):
+        path = self.config / ".runtime-secrets.json"
+        path.write_text("invalid-secret-fixture", encoding="utf-8")
+        path.chmod(0o600)
+        with (patch.object(os, "geteuid", return_value=path.stat().st_uid + 1),
+              self.assertRaises(self.runtime.RuntimeFailure) as result):
+            self.runtime.load_secrets(self.config)
+        self.assertEqual(result.exception.code, "RUNTIME_SECRETS_PERMISSIONS")
+
+    def test_checks_a_new_file_before_writing_credentials(self):
+        make_tempfile = tempfile.NamedTemporaryFile
+        set_mode = os.fchmod
+
+        def wide_tempfile(*args, **kwargs):
+            file = make_tempfile(*args, **kwargs)
+            set_mode(file.fileno(), 0o770)
+            return file
+
+        with (patch.object(tempfile, "NamedTemporaryFile", side_effect=wide_tempfile),
+              patch.object(os, "fchmod", wraps=set_mode) as chmod,
+              patch.object(self.runtime.json, "dump", wraps=self.runtime.json.dump) as dump,
+              self.assertRaises(self.runtime.RuntimeFailure) as result):
+            self.runtime.load_secrets(self.config, create=True)
+        self.assertEqual(result.exception.code, "RUNTIME_SECRETS_PERMISSIONS")
+        chmod.assert_not_called()
+        dump.assert_not_called()
+        self.assertEqual(list(self.config.iterdir()), [])
+
+    def test_creates_credentials_when_filesystem_reports_0700(self):
+        make_tempfile = tempfile.NamedTemporaryFile
+        set_mode = os.fchmod
+
+        def private_tempfile(*args, **kwargs):
+            file = make_tempfile(*args, **kwargs)
+            set_mode(file.fileno(), 0o700)
+            return file
+
+        with patch.object(tempfile, "NamedTemporaryFile", side_effect=private_tempfile):
+            passwords = self.runtime.load_secrets(self.config, create=True)
+        path = self.config / ".runtime-secrets.json"
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+        self.assertEqual(self.runtime.load_secrets(self.config), passwords)
+
+    def test_refuses_symbolic_link_to_other_credentials(self):
+        target = self.config / "other.json"
+        target.write_text("invalid-secret-fixture", encoding="utf-8")
+        target.chmod(0o600)
+        path = self.config / ".runtime-secrets.json"
+        path.symlink_to(target)
+        with self.assertRaises(self.runtime.RuntimeFailure) as result:
+            self.runtime.load_secrets(self.config, create=True)
+        self.assertEqual(result.exception.code, "RUNTIME_SECRETS_IO")
+        self.assertTrue(path.is_symlink())
+
+    def test_health_rejects_fifo_without_waiting_for_a_writer(self):
+        os.mkfifo(self.config / ".runtime-secrets.json", mode=0o600)
+        script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import run
+run.CONFIG = Path(sys.argv[2])
+sys.exit(run.main(["health"]))
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(RUNTIME_PATH.parent), str(self.config)],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("RUNTIME_SECRETS_PERMISSIONS", result.stderr)
 
     def test_refuses_to_replace_missing_credentials_for_existing_database(self):
         (self.config / "db").mkdir()
