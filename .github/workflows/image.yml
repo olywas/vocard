@@ -1,9 +1,9 @@
-name: Test and publish Vocard Opus beta
+name: Test and publish Vocard
 
 on:
   pull_request:
   push:
-    branches: [codex/opus-1.6.1-beta]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -35,6 +35,7 @@ jobs:
           node tests/release.cjs
           node tests/check-render.cjs
           node tests/check-session.cjs
+          node --test tests/check-search-load.cjs
       - name: Build once for Linux amd64
         run: |
           docker build --platform linux/amd64 --tag vocard:check \
@@ -42,35 +43,19 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
       - name: Test the image with synthetic credentials
         run: sh tests/verify.sh vocard:check
-      - name: Publish only the tested beta
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/opus-1.6.1-beta'
+      - name: Publish the tested image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          version=1.1.9-beta.1
-          # A published prerelease freezes its version, even on a manual rerun.
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref')
-          if grep -Fqx "refs/tags/v$version" <<< "$existing"; then
-            echo "Version $version has already been released. Bump the beta number before publishing."
-            exit 1
-          fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          if result=$(docker buildx imagetools inspect "$image:$version" 2>&1); then
-            echo "Image $image:$version already exists. Refusing to overwrite it."
-            exit 1
-          elif ! grep -Eq '(: not found$|manifest unknown)' <<< "$result"; then
-            echo "Unable to verify that the version tag is free."
-            exit 1
-          fi
           docker tag vocard:check "$image:$GITHUB_SHA"
           docker push "$image:$GITHUB_SHA"
           # A rerun of an old workflow must never replace a newer release.
-          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           if [ "$current" = "$GITHUB_SHA" ]; then
-            docker tag vocard:check "$image:$version"
-            docker push "$image:$version"
-            docker tag vocard:check "$image:beta"
-            docker push "$image:beta"
+            docker tag vocard:check "$image:latest"
+            docker push "$image:latest"
           fi

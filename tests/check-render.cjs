@@ -3,6 +3,9 @@ const fs = require("node:fs")
 const vm = require("node:vm")
 
 const dashboardTemplate = fs.readFileSync("src/dashboard/templates/index.html", "utf8")
+const importActions = dashboardTemplate.match(/<div class="footer spotify-import-actions">([\s\S]*?)<\/div>/)
+assert.deepEqual(Array.from(importActions[1].matchAll(/id="spotify-import-([^"]+)"/g), match => match[1]),
+    ["queue-all", "queue-selected", "save", "cancel"])
 const startupScript = dashboardTemplate.match(/<script[^>]+id="dashboard-startup"[^>]*>([\s\S]*?)<\/script>/)
 assert.ok(startupScript, "startup recovery must run independently of the application bundle")
 for (const ready of [true, false]) {
@@ -39,13 +42,17 @@ for (const ready of [true, false]) {
     }
 }
 
-const source = ["utils", "search", "library", "action", "objects", "transformer", "websocket"].map(name =>
+const source = ["utils", "spotify-import", "search", "library", "action", "objects", "transformer", "websocket"].map(name =>
     fs.readFileSync(`src/dashboard/assets/js/${name}.js`, "utf8")
 ).join("\n")
 const appended = []
-const localeTexts = { effects: { tags: {} }, resultsFoundCount: "Results" }
+const localeTexts = {
+    effects: { tags: {} }, resultsFoundCount: "Results",
+    ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
+}
 const view = {
     append: html => appended.push(html),
+    html: () => "",
     ready() {}, empty() {}, text() {}, fadeIn() {}, fadeOut() {}, animate() {},
 }
 const track = {
@@ -60,9 +67,10 @@ const context = {
     $: () => view,
 }
 const api = vm.runInNewContext(source + `
-    ({ buildTrackRowHtml, buildTrackCardHtml, buildPlaylistCardHtml, buildQueueTrackHtml, buildLyricHtml,
+    ({ buildTrackRowHtml, buildTrackCardHtml, buildPlaylistCardHtml, buildPlaylistHtml, buildQueueTrackHtml, buildLyricHtml,
         DashboardSearch, searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait,
-        getTracks: methods.getTracks, initPlayerState: Player.prototype.init, decode,
+        getTracks: methods.getTracks, updatePlaylist: methods.updatePlaylist, rateLimited: methods.rateLimited,
+        initPlayerState: Player.prototype.init, decode,
         updateTime: Player.prototype.updateTime, trackUpdate: methods.trackUpdate, updatePause: methods.updatePause,
         initBot: methods.initBot, closeBot: methods.closeConnection, Player, Socket,
         selectBot: Player.prototype.updateSelectedBot, DashboardLibrary })`, context)
@@ -72,6 +80,56 @@ for (const html of [api.buildTrackRowHtml(1, track), api.buildTrackCardHtml(trac
     assert.match(html, /O&#39;Connor &amp; Sons/)
     assert.match(html, /src="https:\/\/media\.example\.test\/cover\.png\?w=18&amp;h=32"/)
 }
+const selectableTrack = api.buildTrackRowHtml(4, track, true)
+assert.match(selectableTrack, /type="checkbox" class="playlist-track-choice" value="3"/)
+assert.match(selectableTrack, /aria-label="R&amp;B &lt;Live&gt; &quot;Remix&quot; · O&#39;Connor &amp; Sons"/)
+assert.doesNotMatch(api.buildTrackRowHtml(4, track), /playlist-track-choice/)
+
+const previousQuery = context.$
+const limitNotices = []
+const previousChangePage = context.changePage
+context.changePage = () => { throw Error("A dashboard rate limit must stay on the current page") }
+api.rateLimited({ tm: { showToast: (...args) => limitNotices.push(args) } }, { reference: "e".repeat(32) })
+assert.deepEqual(limitNotices, [["error", `Too many requests in the dashboard. Try again in a few seconds. (IPC_REQUEST_RATE_LIMITED · ${"e".repeat(32)})`]])
+context.changePage = previousChangePage
+let fieldError
+const legacyToasts = []
+localeTexts.spotifyImport = { errors: { SPOTIFY_IMPORT_FAILED: "Could not add playlist. Try again.", SPOTIFY_IMPORT_RATE_LIMIT: "Try again later." } }
+context.$ = selector => {
+    if (selector === ".section.footer") return view
+    assert.match(selector, /playlistUrl/)
+    return {
+        is: () => true,
+        addClass: () => ({ find: () => ({ text: message => { fieldError = message } }) }),
+    }
+}
+api.updatePlaylist({ tm: { showToast: (...args) => legacyToasts.push(args) } }, {
+    status: "spotifyError", code: "SPOTIFY_IMPORT_RATE_LIMIT", reference: "b".repeat(32),
+})
+assert.equal(fieldError, `Try again later. (SPOTIFY_IMPORT_RATE_LIMIT · ${"b".repeat(32)})`)
+assert.equal(legacyToasts.length, 0)
+localeTexts.playlist = { type: { link: "link" } }
+const loadingPage = api.buildPlaylistHtml("203", {
+    type: "link", name: "Legacy playlist", uri: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+}, "user-playlist")
+assert.match(loadingPage, /class="[^"]*playlist-more"/)
+assert.match(loadingPage, /class="center playlist-loading"/)
+const loadStatus = { hidden: true }
+let loadingRemoved = false
+const previousDocument = context.document
+context.document = {
+    getElementById: id => id === "playlist-page-203" && {
+        querySelector: selector => selector === ".playlist-operation-status" ? loadStatus : { remove() { loadingRemoved = true } },
+    },
+}
+api.updatePlaylist({ tm: { showToast: (...args) => legacyToasts.push(args) } }, {
+    status: "spotifyError", playlistId: "203", code: "SPOTIFY_IMPORT_RATE_LIMIT",
+})
+assert.equal(loadingRemoved, true)
+assert.equal(loadStatus.hidden, false)
+assert.match(loadStatus.textContent, /SPOTIFY_IMPORT_RATE_LIMIT/)
+context.document = previousDocument
+context.$ = previousQuery
 const playlist = api.buildPlaylistCardHtml({ id: 4, title: "A < B", imageUrl: "ftp://media.example.test/cover.png" })
 assert.match(playlist, /A &lt; B/)
 assert.match(playlist, /src="\/static\/img\/notFound\.png"/)

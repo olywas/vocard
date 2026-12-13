@@ -176,12 +176,13 @@ def load_secrets(config, *, create=False):
 def child_environments(values, passwords):
     common = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
     common.update(HOME="/tmp", TMPDIR="/tmp")
-    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": "1.1.9-beta.1"}
+    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": "1.1.9"}
+    spotify = {key: values[key] for key in SPOTIFY}
     discord_ids = {"CLIENT_ID": values["VOCARD_CLIENT_ID"], "VOCARD_GUILD_ID": values["VOCARD_GUILD_ID"]}
     return {
         "mongo": common,
         "cipher": common | {"HOST": LOOPBACK, "PORT": "8001", "XDG_CACHE_HOME": "/tmp/.cache"},
-        "lavalink": common | {"LAVALINK_SERVER_PASSWORD": passwords["audio"]} | {key: values[key] for key in SPOTIFY},
+        "lavalink": common | {"LAVALINK_SERVER_PASSWORD": passwords["audio"]} | spotify,
         "dashboard": python | discord_ids | {
             "HOST": LOOPBACK,
             "PORT": "8000",
@@ -191,7 +192,7 @@ def child_environments(values, passwords):
             "PASSWORD": passwords["ipc"],
             "REDIRECT_URL": f"https://{values['VOCARD_DOMAIN']}/callback",
         },
-        "bot": python | discord_ids | {
+        "bot": python | discord_ids | spotify | {
             "PYTHONPATH": "/opt/bot-deps",
             "TOKEN": values["VOCARD_TOKEN"],
             "VOCARD_DOMAIN": values["VOCARD_DOMAIN"],

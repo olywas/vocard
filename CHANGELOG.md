@@ -1,5 +1,12 @@
 # Zmiany w tym forku
 
+## 1.1.9 · 13 grudnia 2026
+
+- Stabilny obraz `latest` korzysta z libopus 1.6.1 sprawdzonego w becie. Dotychczasowy profil dźwięku i katalog `/config` pozostają bez zmian.
+- Wklej link do playlisty Spotify w wyszukiwarce i wybierz, czy dodać do kolejki całość, zaznaczone utwory lub zapisać playlistę online. Zaznaczanie działa też w zapisanej playliście.
+- Formularz „Utwórz playlistę” korzysta z tego samego odczytu Spotify. Zapisane listy Spotify odświeżają się co około 24 godziny. W menu playlisty jest także „Synchronizuj teraz”. Błąd odczytu zachowuje ostatnią udaną kopię.
+- Panel przyznaje każdemu użytkownikowi 500 punktów i odnawia 5 na sekundę. Wyczerpanie punktów nie przenosi użytkownika na osobną stronę. Polecenia po utworach Spotify korzystają z dopasowania w YouTube.
+
 ## 1.1.9-beta.1 · 13 grudnia 2026
 
 - Oddzielny obraz `ghcr.io/olywas/vocard:1.1.9-beta.1` używa [libopus 1.6.1](https://opus-codec.org/downloads/) do kodowania i dekodowania. Pozostałe formaty korzystają z oryginalnej biblioteki Lavaplayer.

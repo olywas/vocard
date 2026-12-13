@@ -50,10 +50,15 @@ class DashboardSearch {
         this.request = null;
         this.debounce = null;
         this.timeout = null;
+        this.spotify = new DashboardSpotifyImport(this);
 
         const { input, submit, close } = this.elements;
         input.addEventListener("input", () => {
             const query = input.value.trim();
+            if (this.spotify.intercept(query)) {
+                this.query = query;
+                return;
+            }
             if (query === this.query) return;
             this.query = query;
             this.clear();
@@ -137,6 +142,7 @@ class DashboardSearch {
             this.dismiss();
             return;
         }
+        if (this.spotify.intercept(query)) return;
 
         $(".search-result").css("display", "flex");
         const { request } = this;
@@ -198,6 +204,11 @@ class DashboardSearch {
         const messages = partial ? [localeTexts.search.loading] : [];
         for (const [source, code] of Object.entries(data.errors ?? {})) {
             if (source === "spotify" && code === "SEARCH_SPOTIFY_UNCONFIGURED" && count > 0) continue;
+            const reference = data.errorIds?.[source];
+            if (source === "query" && code === IPC_RATE_LIMIT_CODE) {
+                messages.push(ipcRateLimitMessage(reference));
+                continue;
+            }
             const errors = localeTexts.search.errors;
             if (source === "query" && code === "SEARCH_INVALID_QUERY") {
                 messages.push(errors.SEARCH_INVALID_QUERY);
@@ -206,7 +217,6 @@ class DashboardSearch {
             const label = source === "link" ? localeTexts.search.link : SEARCH_SOURCES.get(source)?.label;
             if (!label) continue;
             const text = Object.hasOwn(errors, code) ? errors[code] : errors.SEARCH_SOURCE_FAILED;
-            const reference = data.errorIds?.[source];
             const message = formatString(localeTexts.search.sourceError, label, text);
             messages.push(typeof reference === "string" && /^[a-f0-9]{32}$/.test(reference)
                 ? `${message} (${code} · ${reference})`

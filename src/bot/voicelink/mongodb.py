@@ -458,7 +458,12 @@ class MongoDBHandler:
                         except Exception as e:
                             raise ConnectionError(f"Failed to create user: {str(e)}")
 
-                    cls._users_buffer[user_id] = user
+                    if user_id in cls._users_buffer:
+                        cache = cls._users_buffer[user_id]
+                        cache.clear()
+                        cache.update(user)
+                    else:
+                        cls._users_buffer[user_id] = user
                     cls._last_access[user_id] = time.time()
 
                 user = cls._users_buffer[user_id]
@@ -472,6 +477,47 @@ class MongoDBHandler:
 
         except Exception as e:
             raise ConnectionError(f"Failed to retrieve user data: {str(e)}")
+
+    @classmethod
+    async def compare_and_set_playlist(
+        cls, user_id: int, expected: Dict[str, Any] | None, playlist_id: str, playlist: Dict[str, Any],
+    ) -> bool:
+        """Replace one playlist only if the expected playlist collection still matches MongoDB."""
+        return await cls.compare_and_set_playlist_entries(user_id, expected, {playlist_id: playlist})
+
+    @classmethod
+    async def compare_and_set_playlist_entries(
+        cls, user_id: int, expected: Dict[str, Any] | None, entries: Dict[str, Dict[str, Any]],
+        *, inbox_change: tuple[list, list] | None = None,
+    ) -> bool:
+        """Update playlist entries and, for invitations, the inbox in the same write."""
+        for playlist_id in entries:
+            if not (isinstance(playlist_id, str) and playlist_id.isascii()
+                    and playlist_id.isdecimal() and len(playlist_id) <= 20):
+                raise ValueError("Invalid playlist ID")
+        match = {"_id": user_id, "playlist": {"$exists": False} if expected is None else {"$eq": expected}}
+        fields = {f"playlist.{playlist_id}": entry for playlist_id, entry in entries.items()}
+        if inbox_change is not None:
+            starting_inbox, inbox = inbox_change
+            match["inbox"] = {"$eq": starting_inbox}
+            fields["inbox"] = inbox
+        async with cls._lock:
+            try:
+                updated = await cls._users_db.find_one_and_update(match, {"$set": fields}, return_document=ReturnDocument.AFTER)
+                user = updated if updated is not None else await cls._users_db.find_one({"_id": user_id})
+            except (Exception, asyncio.CancelledError):
+                cls._users_buffer.pop(user_id, None)
+                raise
+
+            if user is None:
+                cls._users_buffer.pop(user_id, None)
+            else:
+                # Existing writers may hold a reference to this cache entry.
+                cache = cls._users_buffer.setdefault(user_id, {})
+                cache.clear()
+                cache.update(user)
+                cls._last_access[user_id] = time.time()
+            return updated is not None
 
     @classmethod
     async def update_user(

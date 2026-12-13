@@ -23,16 +23,52 @@ SOFTWARE.
 
 from __future__ import annotations
 
+import re
 from typing import Optional, List, TYPE_CHECKING
 from discord import Member
 
+from .audio_sources import validate_track_source
 from .enums import SearchType, TrackRecType
 from .config import Config
+from .exceptions import TrackLoadError, VoicelinkException
+from .panel_search import MAX_QUERY_LENGTH, RESULTS_PER_SOURCE
 from .utils import extract_domain, format_ms
 from .transformer import encode, decode
 
 if TYPE_CHECKING:
     from .pool import Node
+
+
+YOUTUBE_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+def _search_metadata(value: str) -> str:
+    if not isinstance(value, str) or not value.isprintable():
+        return ""
+    text = value.strip()
+    if len(text) > MAX_QUERY_LENGTH or text.casefold() == "unknown":
+        return ""
+    return text
+
+
+def _match_text(value: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", _search_metadata(value).casefold()))
+
+
+async def _load_tracks(node: Node, query: str) -> List[Track]:
+    tracks = await node.get_tracks(query=query, requester=node.bot.user)
+    return tracks.tracks if isinstance(tracks, Playlist) else tracks or []
+
+
+def _is_youtube_video(track: Track) -> bool:
+    if (track.source not in ("youtube", "youtube_music") or track.is_stream
+            or not isinstance(track.identifier, str) or not YOUTUBE_VIDEO_ID.fullmatch(track.identifier)):
+        return False
+    try:
+        validate_track_source(track.info, track.track_id)
+    except VoicelinkException:
+        return False
+    return True
 
 
 class Track:
@@ -115,16 +151,56 @@ class Track:
         rec_type = TrackRecType.from_platform(self.source)
         if not rec_type:
             return []
+        if rec_type is TrackRecType.SPOTIFY:
+            return await self._get_spotify_recommendations(node)
 
-        query = rec_type.format(track_id=self.identifier)
-        tracks = await node.get_tracks(query=query, requester=node.bot.user)
-        if not tracks:
+        return await _load_tracks(node, rec_type.format(track_id=self.identifier))
+
+    async def _get_spotify_recommendations(self, node: Node) -> List[Track]:
+        # Spotify's radio endpoint denies access. Match the seed using the YouTube catalog.
+        author = _search_metadata(self.author)
+        artist_words = _match_text(author)
+        if not artist_words or author.startswith("//"):
             return []
+        title = _search_metadata(self.title)
+        title_words = _match_text(title)
 
-        if isinstance(tracks, Playlist):
-            tracks = tracks.tracks
+        def matches_seed(track):
+            if not title_words or f" {title_words} " not in f" {_match_text(track.title)} ":
+                return False
+            return (f" {artist_words} " in f" {_match_text(track.author)} "
+                    or f" {artist_words} " in f" {_match_text(track.title)} ")
 
-        return tracks
+        def distinct_videos(tracks, exclude):
+            results = []
+            for track in tracks:
+                if not _is_youtube_video(track) or track.identifier in exclude or matches_seed(track):
+                    continue
+                exclude.add(track.identifier)
+                results.append(track)
+                if len(results) >= RESULTS_PER_SOURCE:
+                    break
+            return results
+
+        term = f"{author} {title}"
+        exclude = set()
+        if title_words and len(term) <= MAX_QUERY_LENGTH:
+            matches = await _load_tracks(node, f"{SearchType.YOUTUBE.value}:{term}")
+            video = next((track for track in matches if _is_youtube_video(track) and matches_seed(track)), None)
+            if video:
+                exclude.add(video.identifier)
+                query = TrackRecType.YOUTUBE.format(track_id=video.identifier)
+                try:
+                    results = distinct_videos(await _load_tracks(node, query), exclude)
+                except TrackLoadError as error:
+                    if error.status == 429:
+                        raise
+                else:
+                    if results:
+                        return results
+
+        tracks = await _load_tracks(node, f"{SearchType.YOUTUBE.value}:{author}")
+        return distinct_videos(tracks, exclude)
 
     @property
     def track_id(self) -> str:

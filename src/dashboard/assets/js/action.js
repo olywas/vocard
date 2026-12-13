@@ -32,7 +32,7 @@ function backToLastPage() {
 }
 
 function closeAllModals() {
-    const $modals = $(document).find(".modal-background")
+    const $modals = $(document).find(".modal-background:not(dialog)")
 
     $modals.each(function () {
         const $modal = $(this)
@@ -108,7 +108,7 @@ function changePage(page, stack = false, removeAfterPop = true) {
         $backMainBtn.fadeOut(350, () => {
             $headerBtn.fadeIn(400)
         })
-    } else if (["bot-not-found", "rate-limited"].includes(page)) {
+    } else if (page === "bot-not-found") {
         $backMainBtn.fadeOut(300)
         $headerBtn.fadeOut(350)
     } else {
@@ -145,6 +145,8 @@ function changePage(page, stack = false, removeAfterPop = true) {
 function buildPlaylistHtml(dataId, playlist, type) {
     let totalTime = 0
     let decodedTracks = [] // Store the decoded tracks
+    const selectable = type === "user-playlist"
+    const spotifyOnline = selectable && isSpotifyOnlinePlaylist(playlist)
 
     // Decode all tracks once and calculate totalTime
     if (playlist?.tracks) {
@@ -177,12 +179,12 @@ function buildPlaylistHtml(dataId, playlist, type) {
     // Helper: Generate track rows HTML
     const buildTrackRows = () => {
         if (!playlist?.tracks) {
-            return `<div class="center"><div class="loader"></div></div>`
+            return `<div class="center playlist-loading"><div class="loader"></div></div>`
         }
 
         return decodedTracks
             .map((track, i) => {
-                return buildTrackRowHtml(i + 1, track)
+                return buildTrackRowHtml(i + 1, track, selectable)
             })
             .join("")
     }
@@ -203,10 +205,12 @@ function buildPlaylistHtml(dataId, playlist, type) {
                         </div>
                     </div>
                     ${
-                        playlist?.tracks
+                        playlist?.tracks || spotifyOnline
                             ? `<div class="actions">
-                                <span class="material-symbols-outlined filled clickable large playlist-play">play_circle</span>
-                                <span class="material-symbols-outlined clickable middle playlist-more">more_horiz</span>
+                                ${playlist?.tracks ? '<span class="material-symbols-outlined filled clickable large playlist-play">play_circle</span>' : ""}
+                                ${spotifyOnline
+                                    ? `<button type="button" class="material-symbols-outlined clickable middle playlist-more" aria-label="${escapeHtml(localeTexts.spotifyImport.playlistActions)}">more_horiz</button>`
+                                    : '<span class="material-symbols-outlined clickable middle playlist-more">more_horiz</span>'}
                             </div>`
                             : ""
                     }
@@ -214,6 +218,8 @@ function buildPlaylistHtml(dataId, playlist, type) {
             </div>
 
             <div class="section">
+                ${selectable && decodedTracks.length ? `<button type="button" class="spotify-action playlist-add-selected" disabled>${escapeHtml(localeTexts.spotifyImport.addSelected)}</button>` : ""}
+                ${selectable ? '<p class="library-status playlist-operation-status" role="status" hidden></p>' : ""}
                 <div class="track-rows">${buildTrackRows()}</div>
             </div>
             ${getFooterHtml()}
@@ -221,9 +227,10 @@ function buildPlaylistHtml(dataId, playlist, type) {
     `)
 }
 
-function buildTrackRowHtml(index, track) {
+function buildTrackRowHtml(index, track, selectable = false) {
     return `<div class="track-row" data-id="${escapeHtml(track.trackId)}">
         <div class="left">
+            ${selectable ? `<input type="checkbox" class="playlist-track-choice" value="${index - 1}" aria-label="${escapeHtml(`${track.title} · ${track.author}`)}">` : ""}
             <span>${escapeHtml(index)}</span>
             <img src="${escapeHtml(imageUrl(track.artworkUrl, "/static/img/notFound.png"))}" alt="">
             <div class="track-info">
@@ -688,6 +695,11 @@ $(document).ready(function () {
         }
     })
 
+    $(document).on("change", ".playlist-track-choice", function () {
+        const playlist = $(this).closest(".sections")
+        playlist.find(".playlist-add-selected").prop("disabled", !playlist.find(".playlist-track-choice:checked").length)
+    })
+
     $(document).on("input propertychange change", ".settings-row [data-id]", function () {
         const dataId = $(this).attr("data-id")
         const pageContainerId = $(this).closest(".sections").attr("id")
@@ -878,14 +890,13 @@ $(document).ready(function () {
                 let playlistPage = $(document).find(`#${pageId}`)
                 if (playlistPage.length > 0) {
                     $(`#${pageId}`).replaceWith(buildPlaylistHtml(dataId, playlist, "user-playlist"))
-                    return changePage(pageId, true, false)
+                } else {
+                    $(".main-container").append(buildPlaylistHtml(dataId, playlist, "user-playlist"))
                 }
-
-                $(".main-container").append(buildPlaylistHtml(dataId, playlist, "user-playlist"))
                 changePage(pageId, true, false)
 
-                if (playlist.tracks == undefined) {
-                    player.send({ op: "getPlaylist", playlistId: dataId })
+                if (playlist.tracks == undefined || ["link", "share"].includes(playlist.type)) {
+                    player.send({ op: "getPlaylist", playlistId: String(dataId) })
                 }
             }
             return
@@ -979,8 +990,19 @@ $(document).ready(function () {
         if ($playlistContainer.length) {
             const playlistType = $playlistContainer.data("type")
             const selectedPlaylistId = $playlistContainer.data("id")
+            const ownPlaylist = player.playlists[selectedPlaylistId]
+
+            if ($target.is(".playlist-track-choice")) return
+
+            if ($target.is(".playlist-add-selected")) {
+                const indices = $playlistContainer.find(".playlist-track-choice:checked").map(function () {
+                    return Number(this.value)
+                }).get()
+                return player.search.spotify.queuePlaylist(selectedPlaylistId, indices)
+            }
 
             if ($target.hasClass("playlist-play")) {
+                if (playlistType === "user-playlist") return player.search.spotify.queuePlaylist(selectedPlaylistId)
                 const tracks = $playlistContainer
                     .find(".track-row")
                     .map(function () {
@@ -995,6 +1017,9 @@ $(document).ready(function () {
             }
 
             if ($target.hasClass("playlist-more")) {
+                if (isSpotifyOnlinePlaylist(ownPlaylist)) {
+                    return buildContextMenu(e, ["playlistSync", "playlistShuffle", "playlistRemove"], { selectedPlaylistId })
+                }
                 return playlistType === "playlist"
                     ? buildContextMenu(e, ["playlistShuffle"], {
                           selectedPlaylistId,
@@ -1011,7 +1036,7 @@ $(document).ready(function () {
                 }
 
                 if ($target.is("span")) {
-                    if (playlistType == "playlist" || ["link", "share"].includes(player.playlists[options.selectedPlaylistId]?.type)) {
+                    if (playlistType == "playlist" || ["link", "share"].includes(ownPlaylist?.type)) {
                         return buildContextMenu(e, ["playNow", "playNext", "AddToQueue", "getRecommendation", "getLyrics", "playlistAddTrack", "copyLink"], options)
                     } else {
                         return buildContextMenu(
@@ -1276,6 +1301,7 @@ $(document).ready(function () {
 
         const $modal = $target.closest(".modal-background")
         if ($modal.length) {
+            if ($modal.is("dialog")) return
             if (!$target.closest(".modal-container").length || $target.hasClass("close")) {
                 return closeAllModals()
             }
@@ -1494,6 +1520,8 @@ $(document).ready(function () {
                     }
                 }
                 break
+            case "context-playlist-sync":
+                return player.search.spotify.sync(options.selectedplaylistid)
             case "context-get-recommendation":
                 buildTrackPage(options.selectedtrackid)
                 break
@@ -1691,6 +1719,10 @@ $(document).ready(function () {
             getRecommendation: createActionElement("thumb_up", localeTexts.context.recommendation, "context-get-recommendation"),
             getLyrics: createActionElement("lyrics", localeTexts.context.getLyrics, "context-get-lyrics"),
             playlistShuffle: createActionElement("shuffle", localeTexts.context.playShuffle, "context-playlist-play-shuffle"),
+            playlistSync: `<button type="button" class="row" id="context-playlist-sync">
+                <span class="material-symbols-outlined filled" aria-hidden="true">sync</span>
+                ${escapeHtml(localeTexts.spotifyImport.sync)}
+            </button>`,
             playlistRemoveTrack: createActionElement("do_not_disturb_on", localeTexts.context.removeTrack, "context-playlist-remove-track", false, true),
             playlistRemove: createActionElement("playlist_remove", localeTexts.playlist.delete.title, "context-playlist-remove"),
             playlistRename: createActionElement("bookmark", localeTexts.playlist.rename.title, "context-playlist-rename"),
@@ -1755,6 +1787,8 @@ $(document).ready(function () {
 
         // Create the context menu container dynamically
         const contextMenu = $(`<div class="context-menu"></div>`).html(contextMenuHtml)
+        const syncButton = contextMenu.find("#context-playlist-sync")
+        if (syncButton.length) contextMenu.addClass("playlist-context-menu")
 
         // Append it to the body
         $("body").append(contextMenu)
@@ -1764,6 +1798,11 @@ $(document).ready(function () {
 
         let x = e.pageX,
             y = e.pageY
+        if (syncButton.length) {
+            const anchor = e.target.getBoundingClientRect()
+            x = anchor.right - cmWidth
+            y = anchor.bottom + cmHeight <= winHeight ? anchor.bottom : anchor.top - cmHeight
+        }
 
         // Handle sub-menu positioning
         const subMenu = contextMenu.find(".row .sub-menu")
@@ -1778,8 +1817,8 @@ $(document).ready(function () {
         }
 
         // Adjust position to stay within the viewport
-        x = x > winWidth - cmWidth ? winWidth - cmWidth : x
-        y = y > winHeight - cmHeight ? winHeight - cmHeight : y
+        x = Math.max(0, Math.min(x, winWidth - cmWidth))
+        y = Math.max(0, Math.min(y, winHeight - cmHeight))
 
         // Apply position and options
         contextMenu.css({
@@ -1794,6 +1833,17 @@ $(document).ready(function () {
             Object.entries(options).forEach(([key, value]) => {
                 contextMenu.attr(`data-${key}`, value)
             })
+        }
+
+        if (syncButton.length) {
+            contextMenu.on("keydown", event => {
+                if (event.key === "Escape") {
+                    removeContextMenu()
+                    e.target.focus({ preventScroll: true })
+                }
+            })
+            if (e.originalEvent?.detail === 0) syncButton[0].focus({ preventScroll: true })
+            return
         }
 
         // Attach scroll event listener to remove the menu on any scrollable container

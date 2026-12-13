@@ -137,7 +137,21 @@ class DataWriter:
             self.write_utf(utf_string)
 
     def write_utf(self, utf_string: str):
-        utf = utf_string.encode('utf8')
+        self._write_utf_bytes(utf_string.encode('utf8'))
+
+    def write_utfm(self, value: str):
+        utf = bytearray()
+        utf16 = value.encode('utf-16-be', 'surrogatepass')
+        for (unit,) in struct.iter_unpack('>H', utf16):
+            if 0 < unit < 0x80:
+                utf.append(unit)
+            elif unit < 0x800:
+                utf.extend((0xc0 | (unit >> 6), 0x80 | (unit & 0x3f)))
+            else:
+                utf.extend((0xe0 | (unit >> 12), 0x80 | ((unit >> 6) & 0x3f), 0x80 | (unit & 0x3f)))
+        self._write_utf_bytes(utf)
+
+    def _write_utf_bytes(self, utf: bytes | bytearray):
         byte_len = len(utf)
 
         if byte_len > 65535:
@@ -249,8 +263,8 @@ def _read_track_common(reader: DataReader) -> Tuple[str, str, int, str, bool, Op
     return (title, author, length, identifier, is_stream, uri)
 
 def _write_track_common(track: Dict[str, Any], writer: DataWriter):
-    writer.write_utf(track['title'])
-    writer.write_utf(track['author'])
+    writer.write_utfm(track['title'])
+    writer.write_utfm(track['author'])
     writer.write_long(track['length'])
     writer.write_utf(track['identifier'])
     writer.write_boolean(track['isStream'])

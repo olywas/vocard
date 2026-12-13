@@ -188,7 +188,7 @@ async def _process_playlist(ctx: commands.Context, playlist_data: dict, playlist
         emoji = '❤️'
 
     # Handle link playlist
-    if playlist_type == 'link':
+    if playlist_type == 'link' and 'tracks' not in playlist_data:
         tracks = await search_playlist(playlist_data['uri'], requester=ctx.author)
         if not tracks:
             return None
@@ -216,7 +216,7 @@ async def _process_playlist(ctx: commands.Context, playlist_data: dict, playlist
                 await MongoDBHandler.update_user(ctx.author.id, {"$unset": {f"playlist.{playlist_id}": 1}})
             return None
 
-        if shared_playlist['type'] == 'link':
+        if shared_playlist['type'] == 'link' and 'tracks' not in shared_playlist:
             tracks = await search_playlist(shared_playlist['uri'], requester=ctx.author)
             if not tracks:
                 return None
@@ -311,7 +311,7 @@ class Playlists(commands.Cog, name="playlist"):
         if not player:
             player = await voicelink.connect_channel(ctx)
 
-        if result['playlist']['type'] == 'link':
+        if result['playlist']['type'] == 'link' and 'tracks' not in result['playlist']:
             tracks = await search_playlist(result['playlist']['uri'], ctx.author, time_needed=False)
         else:
             if not result['playlist']['tracks']:
@@ -376,13 +376,14 @@ class Playlists(commands.Cog, name="playlist"):
             return await send_localized_message(ctx, 'playlist.errors.nameOverLimit', ephemeral=True)
 
         max_p, _, _ = Config().get_playlist_config()
-        user = await check_playlist(ctx, full=True)
+        snapshot = (await MongoDBHandler.get_user(ctx.author.id, force_refresh=True)).get("playlist")
+        playlists = snapshot or {}
 
-        if len(user) >= max_p:
+        if len(playlists) >= max_p or not (playlist_id := assign_playlist_id(playlists)):
             return await send_localized_message(ctx, 'playlist.errors.limitReached', max_p, ephemeral=True)
 
-        for data in user:
-            if user[data]['name'].lower() == name.lower():
+        for entry in playlists.values():
+            if entry['name'].lower() == name.lower():
                 return await send_localized_message(ctx, 'playlist.errors.exists', name, ephemeral=True)
         if link:
             tracks = await voicelink.NodePool.get_node().get_tracks(link, requester=ctx.author)
@@ -390,7 +391,8 @@ class Playlists(commands.Cog, name="playlist"):
                 return await send_localized_message(ctx, "playlist.errors.invalidUrl", ephemeral=True)
 
         data = {'uri': link, 'perms': {'read': []}, 'name': name, 'type': 'link'} if link else {'tracks': [], 'perms': {'read': [], 'write': [], 'remove': []}, 'name': name, 'type': 'playlist'}
-        await MongoDBHandler.update_user(ctx.author.id, {"$set": {f"playlist.{assign_playlist_id([data for data in user])}": data}})
+        if not await MongoDBHandler.compare_and_set_playlist(ctx.author.id, snapshot, playlist_id, data):
+            return await send_localized_message(ctx, 'common.errors.unknown', ephemeral=True)
         await send_localized_message(ctx, "playlist.actions.created", name)
 
     @playlist.command(name="delete", aliases=get_aliases("delete"))
@@ -550,34 +552,47 @@ class Playlists(commands.Cog, name="playlist"):
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
     async def inbox(self, ctx: commands.Context) -> None:
         "Show your playlist invitation."
-        user = await MongoDBHandler.get_user(ctx.author.id)
+        user = await MongoDBHandler.get_user(ctx.author.id, force_refresh=True)
         max_p, _, _ = Config().get_playlist_config()
 
         if not user['inbox']:
             return await send_localized_message(ctx, "playlist.inbox.noMessages", ephemeral=True)
 
-        inbox = user['inbox'].copy()
-        view = InboxView(ctx.author, user['inbox'])
+        inbox = user['inbox']
+        view = InboxView(ctx.author, inbox.copy())
         view.response = await dispatch_message(ctx, view.build_embed(), view=view, ephemeral=True)
         await view.wait()
 
-        if inbox == user['inbox']:
+        if inbox == view.inbox:
             return
 
-        update_data, dId = {}, {dId for dId in user["playlist"]}
-        for data in view.new_playlist[:(max_p - len(user['playlist']))]:
-            addId = assign_playlist_id(dId)
-            await MongoDBHandler.update_user(data['sender'], {"$push": {f"playlist.{data['referId']}.perms.read": ctx.author.id}})
-            update_data[f'playlist.{addId}'] = {
-                'user': data['sender'], 'referId': data['referId'],
-                'name': f"Share{time.strftime('%M%S', time.gmtime(int(data['time'])))}",
-                'type': 'share'
+        snapshot = user.get("playlist")
+        occupied = set(snapshot or {})
+        entries = {}
+        accepted = []
+        for mail in view.new_playlist:
+            if len(occupied) >= max_p or not (playlist_id := assign_playlist_id(occupied)):
+                break
+            owner_playlists = await MongoDBHandler.get_user(mail['sender'], d_type="playlist")
+            if mail['referId'] not in owner_playlists:
+                continue
+            entries[playlist_id] = {
+                'user': mail['sender'], 'referId': mail['referId'],
+                'name': f"Share{time.strftime('%M%S', time.gmtime(int(mail['time'])))}",
+                'type': 'share',
             }
-            update_data["inbox"] = view.inbox
-            dId.add(addId)
+            occupied.add(playlist_id)
+            accepted.append(mail)
 
-        if update_data:
-            await MongoDBHandler.update_user(ctx.author.id, {"$set": update_data})
+        remaining = [mail for mail in inbox if mail in view.inbox or (mail in view.new_playlist and mail not in accepted)]
+        if remaining == inbox:
+            return
+        if not await MongoDBHandler.compare_and_set_playlist_entries(
+            ctx.author.id, snapshot, entries, inbox_change=(inbox, remaining),
+        ):
+            return await send_localized_message(ctx, 'common.errors.unknown', ephemeral=True)
+        for mail in accepted:
+            await MongoDBHandler.update_user(mail['sender'], {"$push": {f"playlist.{mail['referId']}.perms.read": ctx.author.id}})
 
     @playlist.command(name="add", aliases=get_aliases("add"))
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
@@ -671,7 +686,7 @@ class Playlists(commands.Cog, name="playlist"):
         if not result['playlist']:
             return await send_localized_message(ctx, 'playlist.errors.notFound', name, ephemeral=True)
 
-        if result['playlist']['type'] == 'link':
+        if result['playlist']['type'] == 'link' and 'tracks' not in result['playlist']:
             tracks = await search_playlist(result['playlist']['uri'], ctx.author, time_needed=False)
         else:
             if not result['playlist']['tracks']:
@@ -715,13 +730,14 @@ class Playlists(commands.Cog, name="playlist"):
             return await send_localized_message(ctx, 'playlist.errors.nameOverLimit', ephemeral=True)
 
         max_p, _, _ = Config().get_playlist_config()
-        user = await check_playlist(ctx, full=True)
+        snapshot = (await MongoDBHandler.get_user(ctx.author.id, force_refresh=True)).get("playlist")
+        playlists = snapshot or {}
 
-        if len(user) >= max_p:
+        if len(playlists) >= max_p or not (playlist_id := assign_playlist_id(playlists)):
             return await send_localized_message(ctx, 'playlist.errors.limitReached', max_p, ephemeral=True)
 
-        for data in user:
-            if user[data]['name'].lower() == name.lower():
+        for entry in playlists.values():
+            if entry['name'].lower() == name.lower():
                 return await send_localized_message(ctx, 'playlist.errors.exists', name, ephemeral=True)
 
         try:
@@ -730,8 +746,9 @@ class Playlists(commands.Cog, name="playlist"):
             track_ids = track_ids.decode().split(",")
 
             data = {'tracks': track_ids, 'perms': {'read': [], 'write': [], 'remove': []}, 'name': name, 'type': 'playlist'}
-            await MongoDBHandler.update_user(ctx.author.id, {"$set": {f"playlist.{assign_playlist_id([data for data in user])}": data}})
-            await send_localized_message(ctx, 'playlist.actions.create', name)
+            if not await MongoDBHandler.compare_and_set_playlist(ctx.author.id, snapshot, playlist_id, data):
+                return await send_localized_message(ctx, 'common.errors.unknown', ephemeral=True)
+            await send_localized_message(ctx, 'playlist.actions.created', name)
 
         except Exception as e:
             logger.error("Decode Error", exc_info=e)

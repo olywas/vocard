@@ -73,6 +73,7 @@
                     IPC_INIT_FAILED: {{ _('The bot could not start the session. The panel will retry automatically.') | tojson }},
                     IPC_INIT_TIMEOUT: {{ _('The bot has not replied yet. The panel will retry automatically.') | tojson }},
                 },
+                ipcRateLimited: {{ _('Too many requests in the dashboard. Try again in a few seconds.') | tojson }},
                 search: {
                     results: {{ _('Search results') | tojson }},
                     loading: {{ _('Searching for tracks…') | tojson }},
@@ -86,6 +87,34 @@
                         SEARCH_SOURCE_FAILED: {{ _('Search is unavailable. Try again later.') | tojson }},
                         SEARCH_TIMEOUT: {{ _('The search took too long. Try again.') | tojson }},
                         SEARCH_RATE_LIMIT: {{ _('Too many requests (HTTP 429). Try again later.') | tojson }},
+                    },
+                },
+                spotifyImport: {
+                    previewLoading: {{ _('Loading Spotify playlist…') | tojson }},
+                    previewReady: {{ _('Available tracks: {0}. Skipped: {1}.') | tojson }},
+                    loading: {{ _('Importing Spotify playlist…') | tojson }},
+                    queueLoading: {{ _('Adding tracks to the queue…') | tojson }},
+                    syncLoading: {{ _('Synchronizing playlist…') | tojson }},
+                    success: {{ _('Tracks added: {0}. Skipped: {1}.') | tojson }},
+                    syncSuccess: {{ _('Tracks after synchronization: {0}. Skipped: {1}.') | tojson }},
+                    sync: {{ _('Synchronize now') | tojson }},
+                    playlistActions: {{ _('Playlist actions') | tojson }},
+                    addSelected: {{ _('Add selected') | tojson }},
+                    errors: {
+                        SPOTIFY_IMPORT_INVALID: {{ _('Paste a valid Spotify playlist link.') | tojson }},
+                        SPOTIFY_IMPORT_UNCONFIGURED: {{ _('Spotify playlist import is unavailable on this installation.') | tojson }},
+                        SPOTIFY_IMPORT_UNAVAILABLE: {{ _('The playlist or player is unavailable. Check access and the queue before trying again.') | tojson }},
+                        SPOTIFY_IMPORT_RATE_LIMIT: {{ _('Spotify is temporarily limiting requests. Try again later.') | tojson }},
+                        SPOTIFY_IMPORT_TOO_LARGE: {{ _('The playlist has too many tracks to import.') | tojson }},
+                        SPOTIFY_IMPORT_CHANGED: {{ _('The playlist changed. Reload it and select the tracks again.') | tojson }},
+                        SPOTIFY_IMPORT_EMPTY: {{ _('The Spotify playlist has no available tracks.') | tojson }},
+                        SPOTIFY_IMPORT_TIMEOUT: {{ _('The operation took too long. Check the playlist or queue before trying again.') | tojson }},
+                        SPOTIFY_IMPORT_FAILED: {{ _('The Spotify playlist operation failed. Try again later.') | tojson }},
+                        SPOTIFY_IMPORT_BUSY: {{ _('Another playlist operation is in progress. Try again when it finishes.') | tojson }},
+                        SPOTIFY_IMPORT_DESTINATION: {{ _('The destination is unavailable. Check your voice channel or saved playlist.') | tojson }},
+                        SPOTIFY_IMPORT_MAX_PLAYLISTS: {{ _('The saved playlist limit has been reached. Remove a playlist and try again.') | tojson }},
+                        SPOTIFY_IMPORT_CONFLICT: {{ _('You already have a saved playlist with this link or name.') | tojson }},
+                        SPOTIFY_IMPORT_EXPIRED: {{ _('The Spotify preview has expired. Open the link again to refresh it.') | tojson }},
                     },
                 },
                 songs: {{ _('Songs') | tojson }},
@@ -262,6 +291,7 @@
         </script>
 
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/utils.min.js', v=asset_version) }}"></script>
+        <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/spotify-import.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/search.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/library.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/websocket.min.js', v=asset_version) }}"></script>
@@ -278,6 +308,33 @@
     </head>
 
     <body>
+        <template id="spotify-import-template">
+            <dialog id="spotify-import-dialog" class="modal-background" aria-labelledby="spotify-import-title" aria-describedby="spotify-import-description">
+                <div class="modal-container">
+                    <div class="header">
+                        <div class="top">
+                            <div class="icon-background" aria-hidden="true">
+                                <span class="material-symbols-outlined icon filled">playlist_add</span>
+                            </div>
+                            <button id="spotify-import-close" class="material-symbols-outlined close clickable" type="button" aria-label="{{ _('Close') }}" autofocus>close</button>
+                        </div>
+                        <h2 class="title" id="spotify-import-title">{{ _('Spotify playlist') }}</h2>
+                        <p class="description" id="spotify-import-description">{{ _('Add tracks to the queue or save the Spotify playlist to your playlists.') }}</p>
+                    </div>
+                    <div class="section">
+                        <p id="spotify-import-state" role="status"></p>
+                        <button id="spotify-import-retry" class="spotify-action" type="button" hidden>{{ _('Try again') }}</button>
+                        <div id="spotify-import-tracks" class="spotify-import-tracks" role="group" aria-label="{{ _('Songs') }}"></div>
+                    </div>
+                    <div class="footer spotify-import-actions">
+                        <button id="spotify-import-queue-all" class="btn submit" type="button" disabled>{{ _('Add all to queue') }}</button>
+                        <button id="spotify-import-queue-selected" class="btn" type="button" disabled>{{ _('Add selected') }}</button>
+                        <button id="spotify-import-save" class="btn" type="button" disabled>{{ _('Add to playlists') }}</button>
+                        <button id="spotify-import-cancel" class="btn close" type="button">{{ _('Cancel') }}</button>
+                    </div>
+                </div>
+            </dialog>
+        </template>
         <div id="screen-loader" data-reference="{{ dashboard_reference }}">
             <div class="loader"></div>
             <div class="startup-error" role="alert" hidden>
@@ -360,21 +417,6 @@
                         <h3>{{ _("Lyrics Not Found") }}</h3>
                         <p>{{ _("Sorry, but I'm unable to search for the lyrics of this song. Please try searching online.") }}</p>
                     </div>
-                </div>
-                <div class="sections error-container" id="rate-limited">
-                    <img src="{{ url_for('static', filename='img/rate-limited.svg') }}" alt />
-                    <div class="message">
-                        <h3>{{ _("Temporary Access Limit Reached") }}</h3>
-                        <p>
-                            {{ _("It appears you've been quite active and have reached the limit for requests. Don't worry, this is only temporary. You'll be
-                            able to continue your activities after a short break.") }}
-                        </p>
-                    </div>
-                    <a href=".">
-                        <div class="reload-btn">
-                            <p>{{ _("Reload Page") }}</p>
-                        </div>
-                    </a>
                 </div>
                 <div class="sections" id="main-page">
                     <div class="section">

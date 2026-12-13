@@ -492,7 +492,12 @@ class PanelIpcTests(unittest.IsolatedAsyncioTestCase):
                 enqueue({'op': 'closeConnection', 'userId': '123'})
                 self.assertEqual(await asyncio.wait_for(events.get(), 0.3), ('cancelled', '123'))
                 self.assertEqual(await asyncio.wait_for(events.get(), 0.3), ('closeConnection', '123'))
-                client.send.assert_awaited_once_with({'op': 'rateLimited', 'userId': '124'})
+                client.send.assert_awaited_once()
+                busy = client.send.await_args.args[0]
+                self.assertEqual((busy['op'], busy['userId'], busy['requestId']), ('getTracks', '124', 8))
+                self.assertEqual(busy['callback'], 'search-result-tracks')
+                self.assertEqual(busy['errors'], {'query': 'IPC_REQUEST_RATE_LIMITED'})
+                self.assertRegex(busy['errorIds']['query'], r'^[0-9a-f]{32}$')
                 enqueue({**SEARCH_DATA, 'userId': '124', 'requestId': 9})
                 self.assertEqual(await asyncio.wait_for(events.get(), 0.3), ('getTracks', '124'))
             finally:

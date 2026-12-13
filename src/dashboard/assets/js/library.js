@@ -82,6 +82,7 @@ class DashboardLibrary {
     }
 
     status(element, message = "", retry, error) {
+        if (error?.code === IPC_RATE_LIMIT_CODE) message = localeTexts.ipcRateLimited;
         element.replaceChildren();
         element.hidden = !message;
         if (!message) return;
@@ -90,7 +91,7 @@ class DashboardLibrary {
         element.append(label);
         if (error && /^[A-Z_]{3,48}$/.test(error.code)) {
             const code = document.createElement("code");
-            code.textContent = error.code + (/^[a-f0-9]{32}$/.test(error.reference) ? " · " + error.reference : "");
+            code.textContent = errorReference(error.code, error.reference);
             element.append(code);
         }
         if (retry) {

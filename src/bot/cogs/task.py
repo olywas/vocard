@@ -24,8 +24,10 @@ SOFTWARE.
 import voicelink
 import discord
 import function as func
+import os
 
 from voicelink.config import Config
+from voicelink.spotify_sync import sync_due_playlists
 from discord.ext import commands, tasks
 
 class Task(commands.Cog):
@@ -33,6 +35,8 @@ class Task(commands.Cog):
         self.bot = bot
         self.activity_update.start()
         self.cache_cleaner.start()
+        if os.getenv('SPOTIFY_CLIENT_ID') and os.getenv('SPOTIFY_CLIENT_SECRET'):
+            self.spotify_refresh.start()
 
         self.current_act = 0
         self.placeholder = voicelink.BotPlaceholder(bot)
@@ -40,6 +44,12 @@ class Task(commands.Cog):
     def cog_unload(self):
         self.activity_update.cancel()
         self.cache_cleaner.cancel()
+        self.spotify_refresh.cancel()
+
+    @tasks.loop(minutes=15)
+    async def spotify_refresh(self):
+        await self.bot.wait_until_ready()
+        await sync_due_playlists(self.bot)
 
     @tasks.loop(seconds=Config().timer_settings.get("bot_activity_update", 600))
     async def activity_update(self):

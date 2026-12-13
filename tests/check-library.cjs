@@ -10,7 +10,7 @@ const context = {
     clearTimeout(id) { timers.delete(id) },
     decode(id) { if (id === "broken") throw Error("invalid"); return { uri: id.split("-")[0], trackId: id } },
 }
-const librarySource = fs.readFileSync("src/dashboard/assets/js/library.js", "utf8")
+const librarySource = ["utils", "library"].map(name => fs.readFileSync(`src/dashboard/assets/js/${name}.js`, "utf8")).join("\n")
 const { DashboardLibrary, MusicRequests, uniqueSongs, libraryPage } = vm.runInNewContext(
     librarySource + "\n;({DashboardLibrary, MusicRequests, uniqueSongs, libraryPage})", context)
 
@@ -134,7 +134,10 @@ function recommendations(history) {
         document,
         $(selector) { return { is: () => selector.includes("#main-page"), length: 1 } },
         changePage() {},
-        localeTexts: { library: { retry: "retry", loading: "loading", recommendationsFailed: "failed", noRecommendations: "empty" } },
+        localeTexts: {
+            ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
+            library: { retry: "retry", loading: "loading", recommendationsFailed: "failed", noRecommendations: "empty" },
+        },
         maxRecommendationTracks: 150,
         setTimeout(callback) { timers.set(++timerId, callback); return timerId },
         clearTimeout(id) { timers.delete(id) },
@@ -278,6 +281,16 @@ test("errors stop automatic home requests and retry the failed seed", () => {
     panel.reply(failedRequest, ["late"])
     panel.reply(retryRequest, ["similar"])
     assert.deepEqual(panel.results(), ["similar"])
+})
+
+test("the dashboard limit preserves the recommendation retry and includes the reference", () => {
+    const panel = recommendations(["sp", "yt"])
+    const reference = "d".repeat(32)
+    panel.reply(panel.sent.at(-1), [], { code: "IPC_REQUEST_RATE_LIMITED", reference })
+    assert.equal(panel.status().children[0].textContent, "Too many requests in the dashboard. Try again in a few seconds.")
+    assert.equal(panel.status().children[1].textContent, `IPC_REQUEST_RATE_LIMITED · ${reference}`)
+    panel.retry()
+    assert.deepEqual(panel.seeds(), ["yt", "yt"])
 })
 
 test("a separate track page uses its selected song and stays independent of home", () => {

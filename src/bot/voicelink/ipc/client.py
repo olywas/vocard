@@ -1,19 +1,27 @@
 import asyncio
 import logging
+from collections import OrderedDict
 from contextlib import suppress
+from time import monotonic
 
 import aiohttp
 from discord.ext import commands
 
 from voicelink.config import Config
 from voicelink.panel_search import empty_artist_reply
-from .methods import ipc_user_id, panel_error, panel_read_kind, panel_reply, process_methods
+from .methods import (
+    ipc_user_id, panel_error, panel_read_kind, panel_reply, panel_search_limit, process_methods,
+    spotify_error, spotify_request_id, spotify_request_kind,
+)
 
 
 MAX_PANEL_SEARCHES = 4
 MAX_ARTIST_LOOKUPS = 2
 MAX_HOME_READS = 4
 MAX_PROFILE_READS = 4
+MAX_SPOTIFY_REQUESTS = 4
+MAX_COMPLETED_SPOTIFY_REQUESTS = 512
+SPOTIFY_REQUEST_RETENTION = 600
 
 
 class IPCClient:
@@ -34,6 +42,8 @@ class IPCClient:
         self._websocket_url = f"{'wss' if secure else 'ws'}://{host}:{port}/ws_bot"
         self._websocket: aiohttp.ClientWebSocketResponse | None = None
         self._task: asyncio.Task | None = None
+        self._spotify_requests = {}
+        self._completed_spotify_requests = OrderedDict()
         self._headers = {
             "Authorization": password,
             "User-Id": str(bot.user.id),
@@ -60,6 +70,9 @@ class IPCClient:
                 if isinstance(payload, dict):
                     op = payload.get("op")
                     callback = payload.get("callback")
+                    if (spotify_kind := spotify_request_kind(payload)) and (user_id := ipc_user_id(payload)) is not None:
+                        await self._start_spotify_request(payload, user_id, spotify_kind)
+                        continue
                     if (kind := panel_read_kind(payload)) and (user_id := ipc_user_id(payload)) is not None:
                         if kind == "initUser":
                             profile_reads = {key: task for key, task in profile_reads.items() if not task.done()}
@@ -100,7 +113,7 @@ class IPCClient:
                             await asyncio.gather(previous, return_exceptions=True)
                         if is_panel_search:
                             if len(searches) >= MAX_PANEL_SEARCHES:
-                                await self.send({"op": "rateLimited", "userId": str(user_id)})
+                                await self.send(panel_search_limit(payload, "pending_searches", self._logger))
                             else:
                                 searches[user_id] = asyncio.create_task(self._run_background_request(payload))
                             continue
@@ -117,6 +130,39 @@ class IPCClient:
             await process_methods(self, self._bot, payload)
         except Exception as error:
             self._logger.error("IPC_BACKGROUND_TASK_FAILED version=%s op=%s error=%s", Config().version, payload["op"], type(error).__name__)
+
+    async def _start_spotify_request(self, payload: dict, user_id: int, kind: str) -> None:
+        request_id = spotify_request_id(payload)
+        if request_id is None and kind not in ("createPlaylist", "getPlaylist"):
+            await self.send(spotify_error(payload, "SPOTIFY_IMPORT_INVALID", "request_id"))
+            return
+        # A slow linked playlist must not block opening another list or saving.
+        key = (user_id, str(payload.get("playlistId")) if kind == "getPlaylist" else None)
+        previous = self._spotify_requests.get(key)
+        now = monotonic()
+        completed = self._completed_spotify_requests
+        while completed and next(iter(completed.values())) <= now:
+            completed.popitem(last=False)
+        if request_id is not None and ((user_id, request_id) in completed or (previous and previous[0] == request_id)):
+            return
+        if previous or len(self._spotify_requests) >= MAX_SPOTIFY_REQUESTS:
+            await self.send(spotify_error(payload, "SPOTIFY_IMPORT_BUSY", "pending_spotify_request"))
+            return
+        # A confirmed operation may already have reached MongoDB or the queue
+        # when the socket closes. Let it finish across reconnects.
+        task = asyncio.create_task(self._finish_spotify_request(payload, key, request_id))
+        self._spotify_requests[key] = (request_id, task)
+
+    async def _finish_spotify_request(self, payload: dict, key: tuple[int, str | None], request_id: int | None) -> None:
+        try:
+            await self._run_background_request(payload)
+        finally:
+            self._spotify_requests.pop(key, None)
+            if request_id is not None:
+                completed = self._completed_spotify_requests
+                completed[(key[0], request_id)] = monotonic() + SPOTIFY_REQUEST_RETENTION
+                if len(completed) > MAX_COMPLETED_SPOTIFY_REQUESTS:
+                    completed.popitem(last=False)
 
     async def send(self, data: dict) -> None:
         if not self.is_connected:
@@ -158,6 +204,8 @@ class IPCClient:
             with suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+        if self._spotify_requests:
+            await asyncio.gather(*(task for _, task in self._spotify_requests.values()), return_exceptions=True)
 
     @property
     def is_connected(self) -> bool:

@@ -12,19 +12,28 @@ W czystej kopii repozytorium z Dockerem, Compose, Node.js i powłoką POSIX uruc
 node tests/release.cjs
 node tests/check-render.cjs
 node tests/check-session.cjs
-docker build --platform linux/amd64 -t vocard:beta .
-sh tests/verify.sh vocard:beta
+node --test tests/check-search-load.cjs
+docker build --platform linux/amd64 -t vocard:latest .
+sh tests/verify.sh vocard:latest
 ```
 
 Ostatni test uruchamia kontener i wolumen jednorazowy. Używa rzeczywistych usług i wyszukiwania. Odpowiedzi Discorda, użytkowników na kanale i start dźwięku symuluje za pomocą skryptów zamontowanych wyłącznie na czas testu. Wymaga dostępu do GHCR, repozytoriów pluginów i YouTube. Nie używa prywatnych kont.
 
 Po wdrożeniu sprawdź zewnętrzne HTTPS, OAuth, odmowę dla osoby spoza serwera, wspólną kolejkę i słyszalny dźwięk na dwóch kontach. Sprawdź również logowanie po odtworzeniu kontenera i kopię zapasową.
 
+## Playlisty i limity
+
+Test w `tests/check-room.py` zastępuje odpowiedzi HTTP Spotify. Wysyła podgląd przekraczający 128 KiB, a potem przez dwa gniazda sprawdza izolację, zapis w MongoDB, zmianę listy, odświeżenie na żądanie, automat i dodawanie zaznaczonych utworów. W środowisku testowym bez sekretów nie sprawdzisz uprawnień rzeczywistej aplikacji Spotify.
+
+Opcjonalną parę kluczy Spotify dostają Lavalink i proces bota. Panel wysyła adres do bota i otrzymuje podgląd z krótkotrwałym identyfikatorem. Przy zatwierdzeniu przesyła identyfikator oraz opcjonalne indeksy. Zapis korzysta z dotychczasowych playlist online. Co 15 minut bot sprawdza, czy od ostatniej synchronizacji minęły 24 godziny. Nie pobiera ponownie każdej listy przy każdym otwarciu.
+
+Lokalny budżet IPC wynosi 500 punktów na użytkownika i odnawia się o 5 punktów na sekundę. Wyszukiwanie i rekomendacje kosztują po 5. Kod `IPC_REQUEST_RATE_LIMITED` wskazuje na limit lokalny, `SPOTIFY_IMPORT_RATE_LIMIT` na odpowiedź HTTP 429 podczas importu. Limity równoległych operacji pozostają niezależne.
+
 ## Publikacja
 
-[GitHub Actions](../.github/workflows/image.yml) buduje obraz i wykonuje testy. Pull request nie publikuje obrazu. Na gałęzi `codex/opus-1.6.1-beta` publikacja używa tagu SHA, a bieżący commit dostaje także `1.1.9-beta.1` i `beta`. Stabilny obraz `latest` pozostaje na osobnej gałęzi `main`. Publikacja korzysta z tymczasowego tokenu GitHub Actions, bez kluczy administratora serwera Discord.
+[GitHub Actions](../.github/workflows/image.yml) buduje obraz i wykonuje testy. Pull request nie publikuje obrazu. Po pomyślnym przebiegu na `main` do GitHub Container Registry trafia obraz z tagiem SHA, a bieżący commit dostaje także `latest`. Publikacja korzysta z tymczasowego tokenu GitHub Actions, bez kluczy administratora serwera Discord.
 
-### Próba z libopus 1.6.1
+### Kodowanie z libopus 1.6.1
 
 Etap `opus-build` weryfikuje sumę źródeł Xiph i łączy bibliotekę statycznie z modułem JNI. Etap `patched` podmienia w JAR powiązania Opus, zachowując oryginalny connector dla pozostałych formatów. [Test](../tests/OpusCheck.java) sprawdza stereo 48 kHz, granice buforów i wersję biblioteki w dwóch kolejnościach ładowania modułów. Przy aktualizacji Lavaplayer sprawdź zgodność klas w `docker/opus` i telemetrii z nowym interfejsem.
 

@@ -171,6 +171,71 @@ async def check_prefetch_plugin(client, node):
         assert (await response.json())["code"] == "PREFETCH_PLAYER_UNAVAILABLE"
 
 
+async def check_spotify(bot, sockets):
+    """Use actual panel sockets, Mongo and queue. Replace only Spotify HTTP responses."""
+    from unittest.mock import patch
+    from voicelink import MongoDBHandler, spotify_playlist, spotify_sync
+
+    playlist_id = "1234567890123456789012"
+    url = f"https://open.spotify.com/playlist/{playlist_id}"
+    size = 403
+
+    async def fixture(_session, _method, endpoint, **kwargs):
+        if endpoint == spotify_playlist.TOKEN_URL:
+            return {"access_token": "fixture-only"}
+        if endpoint.endswith(playlist_id):
+            return {"name": "Muzyka 🎧", "snapshot_id": str(size), "items": {"total": size}}
+        assert endpoint.endswith(f"/{playlist_id}/items")
+        offset = kwargs["params"]["offset"]
+        end = min(offset + kwargs["params"]["limit"], size)
+        entries = [{"item": {
+            "id": f"{i:022d}", "name": f"Piosenka {i} 🎧", "type": "track", "duration_ms": 200000,
+            "artists": [{"name": "Testowy wykonawca z pełną nazwą zespołu i orkiestrą symfoniczną"}],
+            "album": {"images": [{"url": "https://i.scdn.co/image/" + "a" * 40}]},
+        }} for i in range(offset, end)]
+        return {"items": entries, "offset": offset, "total": size,
+                "next": f"{endpoint}?offset={end}" if end < size else None}
+
+    first, second = sockets
+    async def request(ws, kind, number, **fields):
+        await ws.send_json({"op": "updatePlaylist", "type": kind, "requestId": number, **fields})
+        reply = await receive(ws, "updatePlaylist")
+        assert reply.get("requestId") == number, (kind, reply.get("status"), reply.get("code"))
+        return reply
+
+    with patch.dict(os.environ, SPOTIFY_CLIENT_ID="fixture", SPOTIFY_CLIENT_SECRET="fixture"), \
+            patch.object(spotify_playlist, "_request_json", fixture):
+        preview = await request(first, "previewSpotify", 101, query=url)
+        assert preview["status"] == "spotifyPreview" and len(preview["tracks"]) == size
+        assert sum(map(len, preview["tracks"])) > 128 * 1024
+        wrong = await request(second, "importSpotify", 102, previewId=preview["previewId"], playlistId="new")
+        assert wrong.get("code") == "SPOTIFY_IMPORT_EXPIRED"
+        saved = await request(first, "importSpotify", 103, previewId=preview["previewId"], playlistId="new")
+        assert saved["status"] == "spotifyImported" and saved["data"]["tracks"] == preview["tracks"]
+        local_id = saved["playlistId"]
+        size += 1
+        updated = await request(first, "syncSpotify", 104, playlistId=local_id)
+        assert updated.get("count") == size, (updated.get("status"), updated.get("code"))
+        assert updated["data"]["tracks"][:-1] == preview["tracks"]
+        uid = int(LISTENERS["test-only"])
+        size += 1
+        await MongoDBHandler._users_db.update_one({"_id": uid}, {"$set": {f"playlist.{local_id}.syncedAt": 1}})
+        await spotify_sync.sync_due_playlists(bot)
+        refreshed = await receive(first, "updatePlaylist")
+        assert refreshed["status"] == "spotifySynced" and refreshed["count"] == size
+        await first.send_json({"op": "addTracks", "type": "queuePlaylist", "requestId": 105,
+                               "playlistId": local_id, "syncedAt": refreshed["data"]["syncedAt"],
+                               "indices": [size - 1, 0]})
+        expected = [preview["tracks"][0], refreshed["data"]["tracks"][-1]]
+        for socket in sockets:
+            assert (await receive(socket, "addTrack"))["tracks"] == expected
+        queued = await receive(first, "updatePlaylist")
+        assert queued["status"] == "spotifyImported" and queued["count"] == 2
+        created = await request(second, "createPlaylist", 106, playlistName="Online", playlistUrl=url)
+        assert created["status"] == "created" and created["data"]["tracks"] == refreshed["data"]["tracks"]
+        print("OK: playlist preview, isolation, save, manual and daily sync, online form, selected tracks on 2 sockets.")
+
+
 async def run():
     config = main.bot_config
     assert str(config.guild_id) == GUILD and str(config.client_id) == BOT
@@ -233,6 +298,7 @@ async def run():
         assert player.current.track_id == first and player.queue._position == 1
         queued = player.queue._queue[-1]
         assert queued.track_id == station and queued.is_stream and queued.title == "RMF FM"
+        await check_spotify(bot, sockets)
         print("OK: 2 sessions, nginx, audio report access, Discord fixture, WebSocket, IPC, actual searches, chart, home, radio, queue and requesters.")
         # Let the external runner check the listener addresses and restart behavior.
         await asyncio.sleep(240)

@@ -1,4 +1,14 @@
 const HTML_ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const IPC_RATE_LIMIT_CODE = "IPC_REQUEST_RATE_LIMITED";
+
+function errorReference(code, reference) {
+    return typeof reference === "string" && /^[a-f0-9]{32}$/.test(reference)
+        ? `${code} · ${reference}` : code;
+}
+
+function ipcRateLimitMessage(reference) {
+    return `${localeTexts.ipcRateLimited} (${errorReference(IPC_RATE_LIMIT_CODE, reference)})`;
+}
 
 // Preferences must not prevent startup in privacy mode.
 const preferences = {

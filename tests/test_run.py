@@ -104,13 +104,17 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(env["dashboard"]["CLIENT_SECRET_ID"], "oauth-test-secret")
         self.assertEqual(env["dashboard"]["REDIRECT_URL"], "https://music.example.test/callback")
         self.assertEqual(env["dashboard"]["PYTHONPATH"], "/opt/dashboard-deps")
-        self.assertEqual(env["lavalink"]["SPOTIFY_CLIENT_SECRET"], "spotify-secret")
         for name, child_env in env.items():
             with self.subTest(child=name):
+                if name in ("bot", "lavalink"):
+                    self.assertEqual(child_env["SPOTIFY_CLIENT_ID"], "spotify-id")
+                    self.assertEqual(child_env["SPOTIFY_CLIENT_SECRET"], "spotify-secret")
+                else:
+                    self.assertNotIn("spotify-id", child_env.values())
+                    self.assertNotIn("spotify-secret", child_env.values())
                 self.assertNotIn("root-secret", "\n".join(child_env.values()))
                 self.assertNotIn("PRIVATE_VARIABLE", child_env)
-                for owner, value in (("bot", "discord-test-token"), ("dashboard", "oauth-test-secret"),
-                                     ("lavalink", "spotify-secret")):
+                for owner, value in (("bot", "discord-test-token"), ("dashboard", "oauth-test-secret")):
                     if name != owner:
                         self.assertNotIn(value, child_env.values())
 

@@ -1131,6 +1131,89 @@ dialog {
 		backdrop-filter: blur(0.1875rem);
 	}
 }
+
+#spotify-import-dialog {
+	margin: 0;
+	max-width: none;
+	max-height: none;
+	border: 0;
+	padding: 0.75rem;
+	background: transparent;
+	inset: 0;
+	overflow: hidden;
+	&:not([open]) { display: none; }
+	&::backdrop { backdrop-filter: none; }
+	.modal-container {
+		width: 45rem;
+		max-width: 100%;
+		max-height: 100%;
+		display: flex;
+		flex-direction: column;
+		overflow-wrap: anywhere;
+	}
+	.header .close { border: 0; background: transparent; }
+	.section { min-height: 0; }
+	.spotify-import-actions {
+		flex-wrap: wrap;
+		gap: 0.5rem;
+		.btn { width: auto; background-color: var(--bg-light); }
+		.btn.submit { background-color: var(--active-text); }
+		#spotify-import-cancel { margin-left: auto; }
+	}
+}
+
+.spotify-import-tracks {
+	overflow: auto;
+	overscroll-behavior: contain;
+	&:empty { display: none; }
+}
+
+.spotify-import-track {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	min-height: 2.75rem;
+	padding: 0.5rem;
+	border-radius: 0.5rem;
+	cursor: pointer;
+	&:hover, &:focus-within { background: var(--bg-light); }
+}
+
+.spotify-import-track input, .playlist-track-choice { accent-color: var(--primary); cursor: pointer; }
+
+.spotify-action {
+	align-self: flex-start;
+	border: 0;
+	border-radius: 0.5rem;
+	background: var(--bg-light);
+	padding: 0.625rem 0.875rem;
+	cursor: pointer;
+}
+
+.spotify-action:disabled, #spotify-import-dialog .btn:disabled { opacity: 0.5; cursor: default; }
+.playlist-more[type="button"] { padding: 0; background: transparent; border: 0; }
+.context-menu.playlist-context-menu { position: fixed; max-width: calc(100vw - 1rem); }
+.context-menu #context-playlist-sync { border: 0; background: transparent; font-size: 0.875rem; }
+.context-menu #context-playlist-sync:hover, .context-menu #context-playlist-sync:focus-visible { background: var(--bg); }
+
+.main-container [data-type="user-playlist"] .track-header {
+	gap: 0.75rem;
+	.left { flex: 1 1 auto; min-width: 0; }
+	.actions { flex-shrink: 0; }
+}
+
+@media (max-width: 480px) {
+	.main-container [data-type="user-playlist"] .track-header {
+		flex-wrap: wrap;
+		.actions { margin-left: auto; }
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	#spotify-import-dialog, #spotify-import-dialog .modal-container { animation: none; }
+	#spotify-import-dialog { background: rgba(0, 0, 0, 0.7); }
+}
+
 .modal-background {
 	position: fixed;
 	display: flex;

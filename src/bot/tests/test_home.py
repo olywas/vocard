@@ -11,7 +11,7 @@ from discord import NotFound
 
 from voicelink import Config, IPCClient, MongoDBHandler, NodePool, Track
 from voicelink.exceptions import TrackLoadError
-from voicelink.ipc.methods import RATELIMIT_COUNTER, process_methods
+from voicelink.ipc.methods import RATELIMIT_COUNTER, IPC_CAPACITY, accept_panel_request, process_methods
 from voicelink.transformer import encode
 
 
@@ -135,9 +135,39 @@ class HomeTests(unittest.IsolatedAsyncioTestCase):
     async def test_limits_keep_the_waiting_region_and_request_id(self):
         for payload in (PROFILE, RECOMMENDATION, CHART):
             with self.subTest(op=payload["op"]):
-                with patch.dict(RATELIMIT_COUNTER, {int(USER): {"time": asyncio.get_running_loop().time(), "count": 100}}):
+                with patch.dict(RATELIMIT_COUNTER, {int(USER): (asyncio.get_running_loop().time(), 0)}):
                     result = await self.dispatch(payload)
                 self.assert_response_error(result, payload, "IPC_REQUEST_RATE_LIMITED")
+
+    def test_limit_is_individual_and_recovers_while_busy(self):
+        user = int(USER)
+        self.assertEqual(IPC_CAPACITY, 500)
+        for _ in range(100):
+            self.assertTrue(accept_panel_request(user, 5, now=2.0))
+        self.assertFalse(accept_panel_request(user, 5, now=2.0))
+        self.assertTrue(accept_panel_request(user + 1, 5, now=2.0))
+        self.assertTrue(accept_panel_request(user, 0, now=2.0))
+        self.assertFalse(accept_panel_request(user, 5, now=2.75))
+        self.assertTrue(accept_panel_request(user, 5, now=3.0))
+        self.assertFalse(accept_panel_request(user, 1, now=3.0))
+        self.assertTrue(accept_panel_request(user, 1, now=3.25))
+        self.assertTrue(accept_panel_request(user, 5, now=303))
+        self.assertNotIn(user + 1, RATELIMIT_COUNTER)
+
+    async def test_rate_limit_reports_the_panel_source_not_spotify(self):
+        base = {'userId': USER, 'requestId': 89}
+        with patch.dict(RATELIMIT_COUNTER, {int(USER): (asyncio.get_running_loop().time(), 0)}):
+            search = await self.dispatch({**base, 'op': 'getTracks', 'callback': 'search-result-tracks', 'source': 'all'})
+            self.assertEqual(search['errors'], {'query': 'IPC_REQUEST_RATE_LIMITED'})
+            self.assertEqual(search['callback'], 'search-result-tracks')
+            self.assertEqual(search['requestId'], 89)
+            self.assertEqual(UUID(hex=search['errorIds']['query']).version, 4)
+            preview = await self.dispatch({**base, 'op': 'updatePlaylist', 'type': 'previewSpotify'})
+            self.assertEqual(preview['code'], 'IPC_REQUEST_RATE_LIMITED')
+            control = await self.dispatch({**base, 'op': 'updateVolume'})
+            self.assertEqual(control['op'], 'rateLimited')
+            self.assertEqual(control['code'], 'IPC_REQUEST_RATE_LIMITED')
+            self.assertEqual(UUID(hex=control['reference']).version, 4)
 
     async def test_profile_delivers_history_if_an_inbox_sender_no_longer_exists(self):
         record = {

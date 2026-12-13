@@ -1,13 +1,5 @@
 # Vocard · muzyka na Discordzie
 
-> **Beta z libopus 1.6.1** · W istniejącym YAML-u można zmienić tylko obraz na `image: ghcr.io/olywas/vocard:1.1.9-beta.1` i ponownie wdrożyć aplikację. Tag `beta` śledzi wydania testowe. Powrót do [wydania stabilnego](https://github.com/olywas/vocard/tree/main) odbywa się przez `image: ghcr.io/olywas/vocard:latest` i ponowne wdrożenie z tym samym katalogiem `/config`. Porównuj te same fragmenty przy tej samej głośności i efektach. Wersję sprawdzisz w ustawieniach użytkownika.
-
-Dokładny obraz porównawczy [1.1.8](https://github.com/olywas/vocard/releases/tag/v1.1.8) można wskazać również po zmianie tagu `latest`. Przed wymianą kontenera pobierz raport diagnostyczny, bo próbki są przechowywane w jego katalogu tymczasowym.
-
-```yaml
-image: ghcr.io/olywas/vocard@sha256:b8e25be857a38b06488c95466bb9f9066b2866dfa68d30dfd7cf1a25c1889134
-```
-
 Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkownicy logują się własnym kontem Discord, wyszukują muzykę i dodają ją do kolejki na kanale głosowym. Dźwięk słychać na Discordzie.
 
 **[YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml)** · [Wzór vocard.env](deploy/docker/vocard.env.example) · [Co zmieniono](CHANGELOG.md) · [Budowanie i testy](docs/development.md) · [Licencje](NOTICE.md)
@@ -78,6 +70,20 @@ Gdy źródło zgłosi błąd, bot pozwala wybrzmieć dźwiękowi z bufora. Po za
 - **Odkrywaj** pokazuje pierwsze 50 dostępnych utworów z [listy YouTube Music dla Polski](https://www.youtube.com/playlist?list=PL4fGSI1pDJn68fmsRw9f6g-NzU5UA45v1). [Ranking](https://support.google.com/youtubemusic/answer/9014376?hl=pl) uwzględnia też zagraniczne nagrania popularne w Polsce. Bot przechowuje wyniki przez godzinę.
 - **Główna** pokazuje utwory z ostatnich 25 odtworzeń zleconych przez Ciebie i rekomendacje. Gdy pobieranie się nie uda, możesz ponowić próbę bez odświeżania strony.
 - **Wyszukiwarka** uruchamia się po wpisaniu co najmniej trzech znaków i 0,8 sekundy przerwy. Naciśnij Enter lub kliknij lupę, żeby od razu wyszukać także krótszą nazwę.
+
+### Playlisty Spotify
+
+Wklej w **Szukaj** pełny adres `https://open.spotify.com/playlist/…` lub URI `spotify:playlist:…`. Samo wklejenie otwiera podgląd. Wybierz jedną z trzech akcji.
+
+1. **Dodaj całość do kolejki** dodaje dostępne utwory na Twoim kanale głosowym.
+2. **Dodaj zaznaczone** dodaje tylko wybrane pozycje w kolejności z listy. Zaznaczanie działa też po otwarciu playlisty z lewego menu.
+3. **Dodaj do playlist** zapisuje playlistę online na Twoim koncie w panelu. Możesz też wybrać **Utwórz playlistę → Online** i podać własną nazwę.
+
+Bot sprawdza aktualizacje co około 24 godziny. W otwartej playliście wybierz **⋯ → Synchronizuj teraz**, żeby odświeżyć ją od razu. Synchronizacja kopiuje bieżącą zawartość ze Spotify wraz z kolejnością i usunięciami. Zachowuje lokalną nazwę i nie zmienia odtwarzanej kolejki. Przy błędzie albo pustym wyniku pozostaje ostatnia udana kopia.
+
+Podgląd obejmuje do 1000 dostępnych utworów i jest ważny przez 10 minut. Zapisana lista mieści do 500 utworów. Do kolejki obowiązuje także pozostałe miejsce oraz ustawienia powtórzeń serwera. Panel podaje liczbę pominiętych pozycji, m.in. plików lokalnych i podcastów.
+
+Potrzebne są oba klucze Spotify opisane poniżej. Najlepiej użyć publicznej playlisty utworzonej przez użytkownika. Spotify może odmówić odczytu list prywatnych i redakcyjnych. [Zasady dostępności pozycji w API](https://developer.spotify.com/personal/documentation/web-api/reference/get-playlists-items). Bot korzysta z metadanych utworów, a dźwięk wyszukuje na YouTube.
 
 ## Co można ustawić w przeglądarce?
 

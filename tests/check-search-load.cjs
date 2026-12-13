@@ -5,6 +5,8 @@ const { test } = require("node:test")
 const vm = require("node:vm")
 
 const source = fs.readFileSync(path.join(__dirname, "../src/dashboard/assets/js/search.js"), "utf8")
+const spotifySource = fs.readFileSync(path.join(__dirname, "../src/dashboard/assets/js/spotify-import.js"), "utf8")
+const utilsSource = fs.readFileSync(path.join(__dirname, "../src/dashboard/assets/js/utils.js"), "utf8")
 
 function dashboard(t) {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
@@ -12,42 +14,115 @@ function dashboard(t) {
     const input = Object.assign(new EventTarget(), { value: "", focus() {} })
     const submit = new EventTarget()
     const rows = []
+    const toasts = []
+    const dialogs = []
+    const refreshedPlaylists = []
+    const displayedTrackIds = ["encoded+first", "później/", "third=="]
+    let activeMenuItem = true
+    let playlistPage = {
+        style: { display: "block" }, scrollTop: 16, querySelector: () => ({}),
+        querySelectorAll: () => displayedTrackIds.map(id => ({ dataset: { id } })),
+        set outerHTML(html) { playlistPage = { style: {}, html, querySelector: () => ({}) } },
+    }
+    function element() {
+        return Object.assign(new EventTarget(), {
+            children: [], textContent: "", hidden: false, disabled: false,
+            append(...children) { this.children.push(...children) },
+            replaceChildren() { this.children.length = 0 },
+            querySelectorAll() { return this.children.map(row => row.children[0]).filter(input => input.checked) },
+            click() { if (!this.disabled) this.dispatchEvent(new Event("click")) },
+        })
+    }
+    const dialogTemplate = { content: { firstElementChild: { cloneNode() {
+        const fields = Object.fromEntries(["title", "state", "tracks", "retry", "close", "cancel", "save", "queue-all",
+            "queue-selected"].map(name => [name, element()]))
+        return Object.assign(element(), {
+            fields,
+            querySelector: selector => fields[selector.slice("#spotify-import-".length)],
+            showModal() { this.open = true },
+            close() { this.open = false },
+            remove() { dialogs.splice(dialogs.indexOf(this), 1) },
+            cancelWithEscape() { this.dispatchEvent(new Event("cancel", { cancelable: true })) },
+        })
+    } } } }
     const elements = {
         "search-query": input, "search-submit": submit, "search-close": new EventTarget(),
         "search-message": {}, "result-count": {}, "add-all-tracks-btn": {},
+        "spotify-import-template": dialogTemplate,
         "search-result-tracks": {
             replaceChildren() { rows.length = 0 },
             insertAdjacentHTML(position, html) { rows.push(html) },
         },
     }
     const view = { show() {}, hide() {}, css() {} }
-    const player = { socket: { socket: { readyState: 1 } }, selectedBot: { id: "bot-a" }, send: data => requests.push(data) }
+    const player = {
+        socket: { socket: { readyState: 1 } }, selectedBot: { id: "bot-a" }, userId: "123",
+        playlists: {
+            "203": { type: "link", uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", name: "<Saved>", syncedAt: 1_800_000_000 },
+            "204": { type: "link", name: "Linked" },
+            "200": { type: "playlist", name: "Favourite", tracks: ["third==", "encoded+first", "później/"] },
+        },
+        tm: { showToast: (...args) => toasts.push(args) },
+        send: data => requests.push(data),
+        updatePlaylistSelector() { refreshedPlaylists.push(Object.keys(this.playlists)); activeMenuItem = false },
+        updateCurrentQueuePos() {},
+    }
     const query = value => {
         input.value = value
         input.dispatchEvent(new Event("input"))
     }
     const enter = () => input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }))
-    const DashboardSearch = vm.runInNewContext(source + "\nDashboardSearch", {
-        document: Object.assign(new EventTarget(), { getElementById: id => elements[id] }),
+    const DashboardSearch = vm.runInNewContext([utilsSource, spotifySource, source, "DashboardSearch"].join("\n"), {
+        document: Object.assign(new EventTarget(), {
+            getElementById: id => {
+                if (id === "playlist-page-203" || id === "playlist-page-200") return playlistPage
+                if (id === "menu-playlist-page-203") return { classList: { add: () => { activeMenuItem = true } } }
+                return elements[id]
+            },
+            querySelector: () => activeMenuItem ? { id: "menu-playlist-page-203" } : null,
+            createElement: element,
+            body: { append: dialog => dialogs.push(dialog) },
+        }),
         WebSocket: { OPEN: 1 },
+        TextEncoder,
         $: () => view,
+        crypto: require("node:crypto").webcrypto,
         setTimeout: (...args) => setTimeout(...args),
         clearTimeout: id => clearTimeout(id),
         performance: { now: () => Date.now() },
         localeTexts: {
-            search: { results: "Results", loading: "Searching", empty: "No tracks", errors: { SEARCH_TIMEOUT: "Retry" } },
+            ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
+            search: { results: "Results", loading: "Searching", empty: "No tracks", sourceError: "{0}: {1}", errors: { SEARCH_TIMEOUT: "Retry" } },
+            spotifyImport: {
+                success: "Imported {0}; skipped {1}.", loading: "Importing…", previewLoading: "Loading preview…",
+                queueLoading: "Adding tracks to the queue…",
+                previewReady: "Available {0}; skipped {1}.", syncLoading: "Synchronizing…", syncSuccess: "Synchronized {0}; skipped {1}.",
+                errors: {
+                    SPOTIFY_IMPORT_TIMEOUT: "Import did not finish in time.",
+                    SPOTIFY_IMPORT_UNAVAILABLE: "Check the destination before retrying.",
+                    SPOTIFY_IMPORT_FAILED: "Could not import the playlist.",
+                    SPOTIFY_IMPORT_RATE_LIMIT: "Try again later.",
+                },
+            },
             resultsFoundCount: "Found",
         },
         decode: title => ({ title, author: "Artist", source: "youtube", length: 60_000 }),
-        escapeHtml: value => value,
-        formatString: (template, ...values) => values.join(": "),
-        imageUrl: (url, fallback) => url || fallback,
-        msToReadableTime: () => "1:00",
+        buildPlaylistHtml: (_id, playlist) => playlist.name,
     })
     const search = new DashboardSearch(player)
     const result = (data = {}, requestId = requests.at(-1).requestId) =>
         search.receive({ requestId, tracks: [], errors: {}, ...data })
-    return { player, requests, query, enter, submit: () => submit.dispatchEvent(new Event("click")), rows, result }
+    return {
+        player, requests, query, enter, submit: () => submit.dispatchEvent(new Event("click")), rows, result,
+        dialogs, search, toasts, refreshedPlaylists, playlistPage: () => playlistPage, activeMenu: () => activeMenuItem,
+        searchMessage: () => elements["search-message"].textContent,
+        preview(name = "<Spotify playlist>") {
+            search.spotify.receive({
+                status: "spotifyPreview", userId: player.userId, requestId: requests.at(-1).requestId,
+                previewId: "a".repeat(32), name, tracks: ["First", "Second", "Third", "Fourth"], skipped: 2,
+            })
+        },
+    }
 }
 
 test("auto-suggest sends only the settled GTA 6 query across ordinary typing pauses", t => {
@@ -133,4 +208,238 @@ test("a failed, empty, or timed-out result can be retried immediately", t => {
     t.mock.timers.tick(25_000)
     enter()
     assert.equal(requests.length, 4)
+})
+
+const spotifyId = "37i9dQZF1DXcBWIGoYBM5M"
+const spotifyLink = `https://open.spotify.com/playlist/${spotifyId}`
+
+test("search reports the dashboard limit code and reference and can be retried", t => {
+    const { query, enter, result, requests, searchMessage } = dashboard(t)
+    const reference = "c".repeat(32)
+    query("Piano")
+    enter()
+    result({ errors: { query: "IPC_REQUEST_RATE_LIMITED", youtube: "SEARCH_TIMEOUT" }, errorIds: { query: reference } })
+    assert.equal(searchMessage(), `Too many requests in the dashboard. Try again in a few seconds. (IPC_REQUEST_RATE_LIMITED · ${reference})\nYouTube: Retry`)
+    enter()
+    assert.equal(requests.length, 2)
+})
+
+test("Spotify preview shows the dashboard limit separately from the Spotify API limit", t => {
+    const { query, requests, dialogs, player, search } = dashboard(t)
+    query(spotifyLink)
+    search.spotify.receive({
+        status: "spotifyError", code: "IPC_REQUEST_RATE_LIMITED", userId: player.userId,
+        requestId: requests[0].requestId, reference: "c".repeat(32),
+    })
+    assert.equal(dialogs[0].fields.state.textContent,
+        `Too many requests in the dashboard. Try again in a few seconds. (IPC_REQUEST_RATE_LIMITED · ${"c".repeat(32)})`)
+    assert.equal(dialogs[0].fields.retry.hidden, false)
+})
+
+test("recognized Spotify playlists request only a canonical preview before a choice", t => {
+    const { dialogs, requests, query, enter } = dashboard(t)
+    const links = [spotifyLink, `https://open.spotify.com/intl-pl/embed/playlist/${spotifyId}?si=x`,
+        `https://open.spotify.com/embed/playlist/${spotifyId}`, `spotify:playlist:${spotifyId}`,
+        `https://www.open.spotify.com/playlist/${spotifyId}`, `open.spotify.com/playlist/${spotifyId}`,
+        `https://open.spotify.com/user/old%20name/playlist/${spotifyId}`]
+    for (const [index, link] of links.entries()) {
+        query(link)
+        assert.equal(dialogs.length, 1)
+        enter()
+        t.mock.timers.tick(850)
+        assert.equal(requests.length, index + 1)
+        assert.equal(requests[index].op, "updatePlaylist")
+        assert.equal(requests[index].type, "previewSpotify")
+        assert.equal(requests[index].query, spotifyLink)
+        dialogs[0].cancelWithEscape()
+        assert.equal(dialogs.length, 0)
+        t.mock.timers.tick(850)
+        assert.equal(requests.length, index + 1)
+    }
+})
+
+test("Spotify-like links outside the playlist format still use the ordinary search", t => {
+    const { dialogs, requests, query, enter } = dashboard(t)
+    for (const link of [`https://open.spotify.com.example/playlist/${spotifyId}`,
+        `https://open.spotify.com/playlist/${spotifyId}/extra`, "spotify:playlist:tooShort", "GTA 6"]) {
+        query(link)
+        enter()
+        assert.equal(dialogs.length, 0)
+        assert.equal(requests.at(-1).query, link)
+        assert.equal(requests.at(-1).op, "getTracks")
+    }
+})
+
+test("the close button and cancel discard late previews and never import", t => {
+    const { dialogs, requests, query, enter, search } = dashboard(t)
+    query(spotifyLink)
+    for (const action of ["close", "cancel"]) {
+        const dialog = dialogs[0]
+        dialog.fields[action].click()
+        search.spotify.receive({
+            status: "spotifyPreview", userId: "123", requestId: requests.at(-1).requestId,
+            name: "Late", previewId: "a".repeat(32), tracks: ["Late track"],
+        })
+        assert.equal(dialogs.length, 0)
+        assert.equal(dialog.fields.tracks.children.length, 0)
+        if (action === "close") enter()
+    }
+    assert.deepEqual(requests.map(request => request.type), ["previewSpotify", "previewSpotify"])
+})
+
+test("the preview exposes plain-text metadata and only sends the selected track indices", t => {
+    const { dialogs, requests, query, preview } = dashboard(t)
+    query(`https://open.spotify.com/intl-pl/embed/playlist/${spotifyId}?si=tracking`)
+    assert.equal(dialogs.length, 1)
+    const dialog = dialogs[0]
+    dialog.fields.save.click()
+    assert.equal(requests.length, 1)
+    preview()
+    assert.equal(dialog.fields.title.textContent, "<Spotify playlist>")
+    assert.equal(dialog.fields.state.textContent, "Available 4; skipped 2.")
+    dialog.fields["queue-selected"].click()
+    assert.equal(requests.length, 1)
+    dialog.fields.tracks.children[0].children[0].checked = true
+    dialog.fields.tracks.children[3].children[0].checked = true
+    dialog.fields.tracks.dispatchEvent(new Event("change"))
+    dialog.fields["queue-selected"].click()
+    dialog.fields["queue-selected"].click()
+    assert.equal(requests.length, 2)
+    const { requestId, indices, ...request } = requests[1]
+    assert.ok(Number.isInteger(requestId) && requestId > 0 && requestId !== requests[0].requestId)
+    assert.deepEqual(Array.from(indices), [0, 3])
+    assert.deepEqual(request, {
+        op: "addTracks", type: "importSpotify", playlistId: "queue", previewId: "a".repeat(32),
+    })
+})
+
+test("saving a Spotify playlist uses its remote name and only applies a matching reply", t => {
+    const { dialogs, requests, query, search, player, refreshedPlaylists, preview, toasts } = dashboard(t)
+    query(spotifyLink)
+    assert.equal(dialogs.length, 1)
+    preview()
+    dialogs[0].fields.save.click()
+    const { requestId, ...request } = requests[1]
+    assert.deepEqual(request, { op: "updatePlaylist", type: "importSpotify", playlistId: "new", previewId: "a".repeat(32) })
+    const reply = {
+        status: "spotifyImported", userId: "123", requestId, playlistId: "205",
+        data: { type: "link", uri: spotifyLink, tracks: ["track"], name: "<Spotify playlist>" }, count: 1, skipped: 2,
+    }
+    search.spotify.receive({ ...reply, userId: "456" })
+    search.spotify.receive({ ...reply, requestId: -1 })
+    assert.equal(refreshedPlaylists.length, 0)
+    search.spotify.receive(reply)
+    assert.equal(refreshedPlaylists.length, 1)
+    assert.deepEqual(player.playlists["205"], reply.data)
+    assert.deepEqual(toasts, [["success", "Imported 1; skipped 2."]])
+})
+
+test("manual and automatic synchronization refresh the visible playlist without replacing its screen", t => {
+    const { dialogs, requests, search, player, refreshedPlaylists, playlistPage, activeMenu, toasts } = dashboard(t)
+    assert.ok(search.spotify)
+    search.spotify.sync("203")
+    search.spotify.sync("203")
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].type, "syncSpotify")
+    assert.equal(requests[0].playlistId, "203")
+    const reply = {
+        status: "spotifyImported", userId: "123", requestId: requests[0].requestId, playlistId: "203",
+        data: { type: "link", spotifyId, uri: spotifyLink, tracks: ["track"], name: "<Saved>" },
+        count: 1, skipped: 2,
+    }
+    search.spotify.receive(reply)
+    assert.equal(refreshedPlaylists.length, 1)
+    assert.deepEqual(player.playlists["203"], reply.data)
+    assert.equal(playlistPage().style.display, "block")
+    assert.equal(playlistPage().scrollTop, 16)
+    assert.equal(activeMenu(), true)
+    assert.deepEqual(toasts, [["success", "Synchronized 1; skipped 2."]])
+    search.spotify.receive({ status: "spotifySynced", playlistId: "203", data: { ...reply.data, name: "Automatic" } })
+    assert.equal(player.playlists["203"].name, "Automatic")
+    assert.equal(dialogs.length, 0)
+    assert.equal(requests.length, 1)
+    assert.equal(toasts.length, 1)
+})
+
+test("queue import delegates the queue update and surfaces a sanitized retryable error", t => {
+    const { dialogs, requests, query, search, enter, refreshedPlaylists, toasts, preview } = dashboard(t)
+    query(spotifyLink)
+    assert.equal(dialogs.length, 1)
+    preview()
+    dialogs[0].fields["queue-all"].click()
+    assert.equal(requests[1].op, "addTracks")
+    assert.equal(requests[1].playlistId, "queue")
+    assert.equal(Object.hasOwn(requests[1], "indices"), false)
+    const reply = { userId: "123", requestId: requests[1].requestId, playlistId: "queue" }
+    search.spotify.receive({ ...reply, status: "spotifyError", code: "SPOTIFY_IMPORT_RATE_LIMIT", reference: "a".repeat(32) })
+    assert.equal(refreshedPlaylists.length, 0)
+    assert.deepEqual(toasts.pop(), ["error", `Try again later. (SPOTIFY_IMPORT_RATE_LIMIT · ${"a".repeat(32)})`])
+    enter()
+    preview()
+    dialogs[0].fields["queue-all"].click()
+    search.spotify.receive({ ...reply, requestId: requests[3].requestId, status: "spotifyImported", count: 3, skipped: 0 })
+    assert.equal(refreshedPlaylists.length, 0)
+    assert.deepEqual(toasts.pop(), ["success", "Imported 3; skipped 0."])
+})
+
+test("queuing a saved playlist sends the selection and displayed synchronization version", t => {
+    const { search, requests, toasts } = dashboard(t)
+    search.spotify.queuePlaylist("203", [])
+    search.spotify.queuePlaylist("203", [0, 3])
+    search.spotify.queuePlaylist("203", [2])
+    assert.equal(requests.length, 1)
+    const { requestId, ...selected } = requests[0]
+    assert.deepEqual(selected, { op: "addTracks", type: "queuePlaylist", playlistId: "203", syncedAt: 1_800_000_000, indices: [0, 3] })
+    search.spotify.receive({ status: "spotifyImported", userId: "123", requestId, playlistId: "queue", count: 2, skipped: 0 })
+    assert.deepEqual(toasts, [["success", "Imported 2; skipped 0."]])
+    search.spotify.queuePlaylist("203")
+    assert.equal(Object.hasOwn(requests[1], "indices"), false)
+})
+
+test("indices for a legacy online playlist use the last loaded track version", t => {
+    const { search, requests, player } = dashboard(t)
+    player.playlists["204"].tracksVersion = "a".repeat(64)
+    search.spotify.queuePlaylist("204", [2])
+    const { requestId, ...operation } = requests[0]
+    assert.deepEqual(operation, { op: "addTracks", type: "queuePlaylist", playlistId: "204", indices: [2], tracksVersion: "a".repeat(64) })
+    search.spotify.receive({ status: "spotifyImported", userId: "123", requestId, playlistId: "queue", count: 1, skipped: 0 })
+    search.spotify.queuePlaylist("204")
+    assert.equal(Object.hasOwn(requests[1], "tracksVersion"), false)
+})
+
+test("indices for Favourite include a SHA-256 version of the displayed order and are sent once", async t => {
+    const { search, requests } = dashboard(t)
+    const first = search.spotify.queuePlaylist("200", [1])
+    search.spotify.queuePlaylist("200", [1])
+    await first
+    assert.equal(requests.length, 1)
+    const { requestId, ...operation } = requests[0]
+    const expectedVersion = require("node:crypto").createHash("sha256").update("encoded+first\0później/\0third==\0", "utf8").digest("hex")
+    assert.deepEqual(operation, { op: "addTracks", type: "queuePlaylist", playlistId: "200", indices: [1], tracksVersion: expectedVersion })
+})
+
+test("an unsolicited response without a request ID is ignored when there is no draft", t => {
+    const { search, requests, refreshedPlaylists } = dashboard(t)
+    search.spotify.receive({ status: "spotifyImported", userId: "123" })
+    assert.equal(requests.length, 0)
+    assert.equal(refreshedPlaylists.length, 0)
+})
+
+test("timeout and disconnect end the current import without replaying it", t => {
+    const { dialogs, requests, query, search, player, toasts, refreshedPlaylists, preview } = dashboard(t)
+    query(spotifyLink)
+    assert.equal(dialogs.length, 1)
+    t.mock.timers.tick(60_000)
+    assert.equal(dialogs[0].fields.state.textContent, "Import did not finish in time. (SPOTIFY_IMPORT_TIMEOUT)")
+    dialogs[0].fields.retry.click()
+    preview()
+    dialogs[0].fields.save.click()
+    player.socket.socket = null
+    search.spotify.connectionChanged()
+    search.spotify.receive({ status: "spotifyImported", requestId: requests[2].requestId, playlistId: "205", userId: "123" })
+    assert.deepEqual(toasts.pop(), ["error", "Check the destination before retrying. (SPOTIFY_IMPORT_UNAVAILABLE)"])
+    assert.equal(refreshedPlaylists.length, 0)
+    player.socket.socket = { readyState: 1 }
+    search.resume()
+    assert.equal(requests.length, 3)
 })

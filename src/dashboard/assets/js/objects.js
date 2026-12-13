@@ -295,7 +295,7 @@ const methods = {
     },
 
     rateLimited: function (player, data) {
-        changePage("rate-limited");
+        player.tm.showToast("error", ipcRateLimitMessage(data.reference));
     },
 
     botNotFound: function (player, data) {
@@ -708,14 +708,45 @@ const methods = {
 
     loadPlaylist: function (player, data) {
         var playlist = player.playlists[data.playlistId];
+        if (!playlist) return;
+        if (Number.isSafeInteger(data.syncedAt)) {
+            if (playlist.syncedAt > data.syncedAt) return;
+            playlist.syncedAt = data.syncedAt;
+        }
+        playlist.tracksVersion = typeof data.tracksVersion === "string" && PLAYLIST_TRACK_VERSION.test(data.tracksVersion)
+            ? data.tracksVersion : undefined;
         playlist.tracks = data.tracks;
-        $(`#playlist-page-${data.playlistId}`).replaceWith(
-            buildPlaylistHtml(data.playlistId, playlist, "user-playlist")
-        );
+        replaceUserPlaylistPage(data.playlistId, playlist);
     },
 
     updatePlaylist: function (player, data) {
         let status = data.status;
+
+        if (["spotifyPreview", "spotifyImported", "spotifySynced", "spotifyError"].includes(status)) {
+            if (status === "spotifyError" && data.requestId == null) {
+                const message = spotifyErrorText(data.code, data.reference);
+                const field = $('.modal-background[data-id="createPlaylist"] .section[data-id="playlistUrl"]');
+                const playlistId = String(data.playlistId ?? "");
+                if (SPOTIFY_PLAYLIST_ID.test(playlistId)) {
+                    const page = document.getElementById(`playlist-page-${playlistId}`);
+                    page?.querySelector(".playlist-loading")?.remove();
+                    const notice = page?.querySelector(".playlist-operation-status");
+                    if (notice) {
+                        notice.textContent = message;
+                        notice.hidden = false;
+                    } else {
+                        player.tm.showToast("error", message);
+                    }
+                } else if (data.playlistId == null && field.is(":visible")) {
+                    field.addClass("error").find(".error-msg").text(message);
+                } else {
+                    player.tm.showToast("error", message);
+                }
+            } else {
+                player.search.spotify.receive(data);
+            }
+            return;
+        }
 
         if (status == "created") {
             player.playlists[data.playlistId] = data.data;
@@ -1177,6 +1208,7 @@ class Player {
             }
         }
         this.updateSelectedBotView();
+        this.search?.spotify?.connectionChanged();
         this.library?.renderRadioStations();
     }
 

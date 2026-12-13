@@ -4,30 +4,45 @@ import asyncio
 import logging
 import os
 import time, re
+import unicodedata
+from collections import OrderedDict
+from dataclasses import dataclass
+from hashlib import sha256
 from struct import error as StructError
+from time import monotonic
 from uuid import uuid4
 
 from typing import List, Dict, Union, Optional, TYPE_CHECKING
 
 from discord import Forbidden, Guild, HTTPException, Member, NotFound
 from discord.ext import commands
+from pymongo.errors import DocumentTooLarge
 from voicelink import Player, Track, Playlist, NodePool, LoopType, Filters, Config, MongoDBHandler, LangHandler, LYRICS_PLATFORMS, VoicelinkException
 from voicelink.audio_sources import validate_track_source
 from voicelink.exceptions import NodeNotAvailable, NoNodesAvailable, VoiceAccessError
 from voicelink.panel_search import empty_artist_reply, panel_search
 from voicelink.poland_chart import PolandChart
+from voicelink.queue import FairQueue
 from voicelink.radio import catalogue
 from voicelink.player import check_voice_permissions
+from voicelink.spotify_playlist import SpotifyImportError, load_spotify_playlist, spotify_playlist_id
 from voicelink.utils import TempCtx
 
 if TYPE_CHECKING:
     from .client import IPCClient
 
-RATELIMIT_COUNTER: Dict[int, Dict[str, float]] = {}
+IPC_CAPACITY = 500
+IPC_CREDITS_PER_SECOND = 5
+RATELIMIT_COUNTER: OrderedDict[int, tuple[float, float]] = OrderedDict()
 HOME_OPERATION_TIMEOUT = 5
 CHART_OPERATION_TIMEOUT = 8
 INBOX_LOOKUP_TIMEOUT = 1
 MAX_ENCODED_TRACK_LENGTH = 32_768
+SPOTIFY_PREVIEW_LIMIT = 1000
+SPOTIFY_PREVIEW_TTL = 600
+MAX_SPOTIFY_PREVIEWS = 16
+SPOTIFY_SAVED_TRACK_LIMIT = 500
+PLAYLIST_NAME_LENGTH = 20
 IPC_LOGGER = logging.getLogger("vocard.ipc_client")
 VOICE_MESSAGES = {
     "noChannel": (
@@ -58,6 +73,24 @@ SCOPES = {
     "default_controller": dict,
     "stage_announce_template": str
 }
+
+
+@dataclass(frozen=True)
+class SpotifyPreview:
+    preview_id: str
+    spotify_id: str
+    name: str
+    tracks: list[str]
+    skipped: int
+    expires: float
+
+
+_spotify_previews: OrderedDict[int, SpotifyPreview] = OrderedDict()
+
+
+def _spotify_link_id(playlist: Dict) -> str | None:
+    return spotify_playlist_id(playlist.get("uri")) if playlist.get("type") == "link" else None
+
 
 class SystemMethod:
     def __init__(self, function: callable, *, credit: int = 1):
@@ -150,6 +183,12 @@ async def initUser(bot: commands.Bot, data: Dict) -> Dict:
         if isinstance(mail, dict) and isinstance(mail.get("sender"), int) and not isinstance(mail["sender"], bool)
         and mail["sender"] in senders
     ]
+    if isinstance(playlist, dict):
+        playlist = {
+            key: {field: value for field, value in entry.items() if field != "tracks"}
+            if isinstance(entry, dict) and _spotify_link_id(entry) else entry
+            for key, entry in playlist.items()
+        }
     return {**panel_reply(data), "data": {
         "history": [entry for entry in history[-25:] if _decode_panel_track(entry)] if isinstance(history, list) else [],
         "inbox": inbox_entries,
@@ -450,6 +489,13 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> None:
 
 async def _loadPlaylist(playlist: Dict) -> Optional[List[Track]]:
     if playlist.get("type") == "link":
+        if spotify_id := _spotify_link_id(playlist):
+            if isinstance(playlist.get("tracks"), list):
+                return playlist["tracks"]
+            from voicelink.spotify_sync import check_track_size
+            _, tracks, _ = await load_spotify_playlist(f"https://open.spotify.com/playlist/{spotify_id}", limit=SPOTIFY_PREVIEW_LIMIT)
+            check_track_size(tracks)
+            return tracks
         tracks: List[Track]= await NodePool.get_node().get_tracks(playlist.get("uri"), requester=None)
         if tracks:
             return [track.track_id for track in (tracks.tracks if isinstance(tracks, Playlist) else tracks)]
@@ -472,6 +518,10 @@ async def _getPlaylist(user_id: int, playlist_id: str) -> Dict:
         target_playlist = target_user.get(playlist["referId"])
         if target_playlist and user_id in target_playlist.get("perms", {}).get("read", []):
             playlist["tracks"] = await _loadPlaylist(target_playlist)
+            if "syncedAt" in target_playlist:
+                playlist["syncedAt"] = target_playlist["syncedAt"]
+        else:
+            playlist.pop("tracks", None)
     else:
         playlist["tracks"] = await _loadPlaylist(playlist)
 
@@ -482,8 +532,15 @@ async def getPlaylist(bot: commands.Bot, data: Dict) -> Dict:
     playlist_id = str(data.get("playlistId"))
 
     payload = {"op": "loadPlaylist", "playlistId": playlist_id, "userId": str(user_id)}
-    playlist = await _getPlaylist(user_id, playlist_id)
-    payload["tracks"] = playlist["tracks"] if playlist else []
+    try:
+        playlist = await _getPlaylist(user_id, playlist_id)
+    except SpotifyImportError as error:
+        return spotify_error(data, error.code, "playlist_load")
+    payload["tracks"] = (playlist or {}).get("tracks") or []
+    if playlist and type(playlist.get("syncedAt")) is int:
+        payload["syncedAt"] = playlist["syncedAt"]
+    elif playlist and playlist.get("type") in ("link", "share"):
+        payload["tracksVersion"] = _tracks_version(payload["tracks"])
 
     return payload
 
@@ -507,7 +564,9 @@ async def updatePlaylist(bot: commands.Bot, data: Dict) -> Dict:
                 "userId": str(user_id)
             }
 
-        playlist = await MongoDBHandler.get_user(user_id, d_type="playlist")
+        user = await MongoDBHandler.get_user(user_id, force_refresh=True)
+        snapshot = user.get("playlist")
+        playlist = snapshot or {}
         if len(list(playlist.keys())) >= max_p:
             return {
                 "op": "updatePlaylist",
@@ -540,7 +599,10 @@ async def updatePlaylist(bot: commands.Bot, data: Dict) -> Dict:
 
         assigned_playlist_id = _assign_playlist_id(list(playlist.keys()))
         data = {'uri': playlist_url, 'perms': {'read': []}, 'name': name, 'type': 'link'} if playlist_url else {'tracks': [], 'perms': {'read': [], 'write': [], 'remove': []}, 'name': name, 'type': 'playlist'}
-        await MongoDBHandler.update_user(user_id, {"$set": {f"playlist.{assigned_playlist_id}": data}})
+        if not assigned_playlist_id or not await MongoDBHandler.compare_and_set_playlist(
+            user_id, snapshot, assigned_playlist_id, data,
+        ):
+            return error_msg("The playlists changed. Try creating the playlist again.", user_id=user_id, level="error")
         return {
             "op": "updatePlaylist",
             "status": "created",
@@ -551,7 +613,8 @@ async def updatePlaylist(bot: commands.Bot, data: Dict) -> Dict:
         }
 
     elif _type == "removePlaylist":
-        playlist = await _getPlaylist(user_id, playlist_id)
+        playlists = await MongoDBHandler.get_user(user_id, d_type="playlist")
+        playlist = playlists.get(playlist_id)
         if playlist:
             if playlist['type'] == 'share':
                 await MongoDBHandler.update_user(playlist['user'], {"$pull": {f"playlist.{playlist['referId']}.perms.read": user_id}})
@@ -604,7 +667,10 @@ async def updatePlaylist(bot: commands.Bot, data: Dict) -> Dict:
         if not track_id:
             return error_msg("No track ID could be located.", user_id=user_id, level='error')
 
-        playlist = await _getPlaylist(user_id, playlist_id)
+        playlists = await MongoDBHandler.get_user(user_id, d_type="playlist")
+        playlist = playlists.get(playlist_id)
+        if not playlist:
+            return error_msg("Playlist not found!", user_id=user_id, level="error")
         if playlist['type'] in ['share', 'link']:
             return error_msg("You cannot add songs to a linked playlist through Vocard.", user_id=user_id, level='error')
 
@@ -630,7 +696,8 @@ async def updatePlaylist(bot: commands.Bot, data: Dict) -> Dict:
         if not track_id:
             return error_msg("No track ID could be located.", user_id=user_id, level='error')
 
-        playlist = await _getPlaylist(user_id, playlist_id)
+        playlists = await MongoDBHandler.get_user(user_id, d_type="playlist")
+        playlist = playlists.get(playlist_id)
         if not playlist:
             return error_msg("Playlist not found!", user_id=user_id, level='error')
 
@@ -657,51 +724,46 @@ async def updatePlaylist(bot: commands.Bot, data: Dict) -> Dict:
         }
 
     elif _type == "updateInbox":
-        user = await MongoDBHandler.get_user(user_id)
+        user = await MongoDBHandler.get_user(user_id, force_refresh=True)
         is_accept = data.get("accept", False)
+        snapshot = user.get("playlist")
+        playlists = snapshot or {}
 
-        if is_accept and len(list(user.get("playlist").keys())) >= max_p:
+        if is_accept and (len(playlists) >= max_p or not (assigned_playlist_id := _assign_playlist_id(playlists))):
             return error_msg("You cannot create more than '{0}' playlists!", max_p, user_id=user_id, level="error")
 
-        info = data.get("referId", "").split("-")
-        sender_id, refer_id = info[0], info[1]
-        inbox = user.get("inbox")
+        sender_id, _, refer_id = data.get("referId", "").partition("-")
+        inbox = user.get("inbox", [])
 
         payload = {"op": "updatePlaylist", "status": "updateInbox", "userId": str(user_id), "accept": is_accept, "senderId": sender_id, "referId": refer_id}
-        for index, mail in enumerate(inbox.copy()):
+        for index, mail in enumerate(inbox):
             if not (str(mail.get("sender")) == sender_id and mail.get("referId") == refer_id):
                 continue
 
-            del inbox[index]
+            remaining = inbox[:index] + inbox[index + 1:]
+            entries = {}
             if is_accept:
                 share_playlists = await MongoDBHandler.get_user(mail["sender"], d_type="playlist")
-                if refer_id not in share_playlists:
+                share_playlist = share_playlists.get(refer_id)
+                if not share_playlist:
                     return error_msg("The shared playlist couldn’t be found. It’s possible that the user has already deleted it.", user_id=user_id)
 
-                assigned_playlist_id = _assign_playlist_id(list(user.get("playlist", []).keys()))
                 playlist_name = f"Share{time.strftime('%M%S', time.gmtime(int(mail['time'])))}"
-                share_playlist = share_playlists.get(refer_id)
-                share_playlist.update({
-                    "name": playlist_name,
-                    "type": "share"
-                })
-                await MongoDBHandler.update_user(mail['sender'], {"$push": {f"playlist.{mail['referId']}.perms.read": user_id}})
-                await MongoDBHandler.update_user(user_id, {"$set": {
-                    f'playlist.{assigned_playlist_id}': {
-                        'user': mail['sender'], 'referId': mail['referId'],
-                        'name': playlist_name,
-                        'type': 'share'
-                    },
-                    "inbox": inbox
-                }})
-
+                entries[assigned_playlist_id] = {
+                    'user': mail['sender'], 'referId': refer_id, 'name': playlist_name, 'type': 'share',
+                }
                 payload.update({
                     "playlistId": assigned_playlist_id,
                     **ipc_message("You have created '{0}' playlist.", playlist_name),
-                    "data": share_playlist,
+                    "data": {**share_playlist, "name": playlist_name, "type": "share"},
                 })
 
-            await MongoDBHandler.update_user(user_id, {"$set": {"inbox": inbox}})
+            if not await MongoDBHandler.compare_and_set_playlist_entries(
+                user_id, snapshot, entries, inbox_change=(inbox, remaining),
+            ):
+                return error_msg("The playlists or invitations changed. Reopen the inbox and try again.", user_id=user_id, level="error")
+            if is_accept:
+                await MongoDBHandler.update_user(mail["sender"], {"$push": {f"playlist.{refer_id}.perms.read": user_id}})
             return payload
 
 async def getMutualGuilds(guild: Guild, data: Dict) -> Dict:
@@ -894,6 +956,276 @@ def panel_error(data: Dict, code: str, reason: str, *, logger=None) -> Dict:
     return payload
 
 
+def panel_search_limit(data: Dict, reason: str, logger) -> Dict:
+    code = "IPC_REQUEST_RATE_LIMITED"
+    reply = panel_error(data, code, reason, logger=logger)
+    reply.update(callback="search-result-tracks", errors={"query": code},
+                 errorIds={"query": reply["error"]["reference"]})
+    return reply
+
+
+def spotify_request_kind(data: Dict) -> str | None:
+    op, kind = data.get("op"), data.get("type")
+    if op == "updatePlaylist":
+        if kind in ("previewSpotify", "importSpotify", "syncSpotify"):
+            return kind
+        if kind == "createPlaylist" and spotify_playlist_id(data.get("playlistUrl")):
+            return "createPlaylist"
+    elif op == "addTracks" and kind in ("importSpotify", "queuePlaylist"):
+        return kind
+    elif op == "getPlaylist":
+        # A legacy Spotify link without a local copy may require a remote read.
+        return "getPlaylist"
+    return None
+
+
+def spotify_request_id(data: Dict) -> int | None:
+    value = data.get("requestId")
+    if type(value) is int and 0 < value < 1 << 53:
+        return value
+    return None
+
+
+def _playlist_id(data: Dict) -> str | None:
+    value = data.get("playlistId")
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value) else None
+
+
+def _spotify_reply(data: Dict, status: str) -> Dict:
+    reply = {"op": "updatePlaylist", "status": status, "userId": str(int(data["userId"]))}
+    if request_id := spotify_request_id(data):
+        reply["requestId"] = request_id
+    return reply
+
+
+def spotify_error(data: Dict, code: str, reason: str) -> Dict:
+    error = panel_error(data, code, reason)["error"]
+    reply = {**_spotify_reply(data, "spotifyError"), **error}
+    if (playlist_id := _playlist_id(data)) or (playlist_id := data.get("playlistId")) in ("new", "queue"):
+        reply["playlistId"] = playlist_id
+    return reply
+
+
+def _safe_playlist_name(raw: str) -> str:
+    clean = (
+        " " if char.isspace() else char
+        for char in unicodedata.normalize("NFC", raw)
+        if char.isspace() or (not unicodedata.category(char).startswith("C") and char not in '<>"\'')
+    )
+    return " ".join("".join(clean).split())[:PLAYLIST_NAME_LENGTH].rstrip()
+
+
+async def _preview_spotify(user_id: int, data: Dict) -> Dict:
+    from voicelink.spotify_sync import check_track_size
+
+    query = data.get("query")
+    if not isinstance(query, str) or len(query) > 2048 or not (spotify_id := spotify_playlist_id(query)):
+        raise SpotifyImportError("INVALID")
+    name, tracks, skipped = await load_spotify_playlist(query, limit=SPOTIFY_PREVIEW_LIMIT)
+    if not tracks:
+        raise SpotifyImportError("EMPTY")
+    if len(tracks) > SPOTIFY_PREVIEW_LIMIT:
+        raise SpotifyImportError("TOO_LARGE")
+    check_track_size(tracks)
+    safe_name = _safe_playlist_name(name) or "Spotify"
+    now = monotonic()
+    while _spotify_previews and next(iter(_spotify_previews.values())).expires <= now:
+        _spotify_previews.popitem(last=False)
+    preview = SpotifyPreview(uuid4().hex, spotify_id, safe_name, tracks, skipped, now + SPOTIFY_PREVIEW_TTL)
+    _spotify_previews[user_id] = preview
+    _spotify_previews.move_to_end(user_id)
+    if len(_spotify_previews) > MAX_SPOTIFY_PREVIEWS:
+        _spotify_previews.popitem(last=False)
+    return {
+        **_spotify_reply(data, "spotifyPreview"), "previewId": preview.preview_id,
+        "name": safe_name, "tracks": tracks, "skipped": skipped,
+    }
+
+
+def _read_spotify_preview(user_id: int, data: Dict) -> SpotifyPreview:
+    preview_id = data.get("previewId")
+    if not isinstance(preview_id, str) or not re.fullmatch(r"[0-9a-f]{32}", preview_id):
+        raise SpotifyImportError("INVALID")
+    preview = _spotify_previews.get(user_id)
+    if not preview or preview.expires <= monotonic() or preview.preview_id != preview_id:
+        raise SpotifyImportError("EXPIRED")
+    return preview
+
+
+async def _save_spotify_playlist(user_id: int, spotify_id: str, name: str, tracks: list[str], *, check_name: bool) -> tuple[str, Dict]:
+    max_playlists, max_tracks, _ = Config().get_playlist_config()
+    if len(tracks) > min(max_tracks, SPOTIFY_SAVED_TRACK_LIMIT):
+        raise SpotifyImportError("TOO_LARGE")
+    user = await MongoDBHandler.get_user(user_id, force_refresh=True)
+    snapshot = user.get("playlist")
+    if "playlist" in user and not isinstance(snapshot, dict):
+        raise SpotifyImportError("DESTINATION")
+    playlists = snapshot or {}
+    # The player controller addresses Favourites by its fixed ID.
+    if len(playlists) >= max_playlists or not (playlist_id := _assign_playlist_id([*playlists, "200"])):
+        raise SpotifyImportError("MAX_PLAYLISTS")
+    names = {
+        entry["name"].casefold()
+        for entry in playlists.values() if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+    if check_name and name.casefold() in names:
+        raise SpotifyImportError("CONFLICT")
+    if name.casefold() in names:
+        base_name = name
+        for number in range(2, len(names) + 2):
+            suffix = f" ({number})"
+            name = base_name[:PLAYLIST_NAME_LENGTH - len(suffix)].rstrip() + suffix
+            if name.casefold() not in names:
+                break
+    playlist = {
+        "type": "link", "name": name, "perms": {"read": []}, "spotifyId": spotify_id,
+        "uri": f"https://open.spotify.com/playlist/{spotify_id}", "syncedAt": int(time.time()), "tracks": tracks,
+    }
+    if not await MongoDBHandler.compare_and_set_playlist(user_id, snapshot, playlist_id, playlist):
+        raise SpotifyImportError("CONFLICT")
+    return playlist_id, playlist
+
+
+def _selected_tracks(data: Dict, tracks: list[str]) -> list[str]:
+    if "indices" not in data:
+        return tracks
+    indices = data["indices"]
+    if not isinstance(indices, list) or not 0 < len(indices) <= len(tracks):
+        raise SpotifyImportError("INVALID")
+    if any(type(index) is not int or not 0 <= index < len(tracks) for index in indices):
+        raise SpotifyImportError("INVALID")
+    if len(set(indices)) != len(indices):
+        raise SpotifyImportError("INVALID")
+    return [tracks[index] for index in sorted(indices)]
+
+
+def _tracks_version(tracks: list[str]) -> str:
+    digest = sha256()
+    for track in tracks:
+        digest.update(track.encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _spotify_queue_channel(guild, member):
+    channel = member.voice.channel if member.voice else None
+    player = guild.voice_client
+    if channel is None or (player is not None and player.channel != channel):
+        raise VoiceAccessError("noChannel" if channel is None else "wrongChannel")
+    check_voice_permissions(channel, member)
+    return channel
+
+
+async def _queue_spotify_tracks(bot, guild, member, encoded: list[str], data: Dict, channel) -> tuple[int, int]:
+    if _spotify_queue_channel(guild, member) != channel:
+        raise VoiceAccessError("wrongChannel")
+    player = guild.voice_client
+    tracks = []
+    for track_id in encoded:
+        info = _decode_panel_track(track_id)
+        if not info:
+            raise SpotifyImportError("FAILED")
+        validate_track_source(info, track_id)
+        tracks.append(Track(track_id=track_id, info=info, requester=member))
+    if not tracks:
+        raise SpotifyImportError("EMPTY")
+    if player is None:
+        player = await connect_channel(member, bot, channel)
+        if not member.voice or member.voice.channel != channel:
+            raise VoiceAccessError("wrongChannel")
+        check_voice_permissions(channel, member)
+    queue = player.queue
+    # Player.add_track omits repeated URIs within a batch. When duplicates are
+    # disabled it also checks the current queue, including its played entries.
+    seen = set() if queue._allow_duplicate else {track.uri for track in queue._queue}
+    filtered = []
+    for track in tracks:
+        if track.uri not in seen:
+            filtered.append(track)
+            seen.add(track.uri)
+    if not filtered:
+        raise SpotifyImportError("EMPTY")
+    occupied = len(queue._queue) if isinstance(queue, FairQueue) else queue.count
+    if len(filtered) > queue._size - occupied:
+        raise SpotifyImportError("TOO_LARGE")
+    # The capacity check and insertion execute without yielding to another
+    # queue action. Player.add_track only awaits after inserting the batch.
+    await player.add_track(filtered)
+    if not player.is_playing:
+        try:
+            await player.do_next()
+        except Exception as error:
+            # The batch was queued successfully. Report playback separately.
+            spotify_error(data, "SPOTIFY_IMPORT_FAILED", f"playback_{type(error).__name__}")
+    return len(filtered), len(tracks) - len(filtered)
+
+
+async def _run_spotify_request(bot, guild, member, user_id: int, data: Dict, kind: str) -> Dict:
+    from voicelink.spotify_sync import check_track_size, sync_playlist
+
+    if kind == "createPlaylist":
+        name = data.get("playlistName")
+        if not isinstance(name, str) or not (name := _safe_playlist_name(name)):
+            raise SpotifyImportError("INVALID")
+        query = data["playlistUrl"]
+        _, tracks, _ = await load_spotify_playlist(query, limit=min(Config().get_playlist_config()[1], SPOTIFY_SAVED_TRACK_LIMIT))
+        if not tracks:
+            raise SpotifyImportError("EMPTY")
+        check_track_size(tracks)
+        playlist_id, playlist = await _save_spotify_playlist(user_id, spotify_playlist_id(query), name, tracks, check_name=True)
+        return {
+            **_spotify_reply(data, "created"), "playlistId": playlist_id, "data": playlist,
+            **ipc_message("You have created '{0}' playlist.", playlist["name"]),
+        }
+    if kind == "previewSpotify":
+        return await _preview_spotify(user_id, data)
+    if kind == "syncSpotify":
+        if not (playlist_id := _playlist_id(data)):
+            raise SpotifyImportError("DESTINATION")
+        playlist, skipped = await sync_playlist(user_id, playlist_id)
+        return {
+            **_spotify_reply(data, "spotifyImported"), "playlistId": playlist_id, "data": playlist,
+            "count": len(playlist["tracks"]), "skipped": skipped,
+        }
+    if kind == "queuePlaylist":
+        if not (playlist_id := _playlist_id(data)):
+            raise SpotifyImportError("DESTINATION")
+        channel = _spotify_queue_channel(guild, member)
+        playlist = await _getPlaylist(user_id, playlist_id)
+        if not playlist or not isinstance(playlist.get("tracks"), list):
+            raise SpotifyImportError("DESTINATION")
+        if "syncedAt" in data and (
+            type(data["syncedAt"]) is not int or data["syncedAt"] != playlist.get("syncedAt")
+        ):
+            raise SpotifyImportError("CHANGED")
+        if "tracksVersion" in data and data["tracksVersion"] != _tracks_version(playlist["tracks"]):
+            raise SpotifyImportError("CHANGED")
+        count, skipped = await _queue_spotify_tracks(bot, guild, member, _selected_tracks(data, playlist["tracks"]), data, channel)
+        return {**_spotify_reply(data, "spotifyImported"), "playlistId": "queue", "count": count, "skipped": skipped}
+
+    to_queue = data["op"] == "addTracks"
+    if data.get("playlistId") != ("queue" if to_queue else "new"):
+        raise SpotifyImportError("DESTINATION")
+    preview = _read_spotify_preview(user_id, data)
+    if to_queue:
+        channel = _spotify_queue_channel(guild, member)
+        count, skipped = await _queue_spotify_tracks(bot, guild, member, _selected_tracks(data, preview.tracks), data, channel)
+        response = {
+            "playlistId": "queue", "count": count,
+            "skipped": skipped + (preview.skipped if "indices" not in data else 0),
+        }
+    else:
+        if "indices" in data:
+            raise SpotifyImportError("INVALID")
+        playlist_id, playlist = await _save_spotify_playlist(
+            user_id, preview.spotify_id, preview.name, preview.tracks, check_name=False,
+        )
+        response = {"playlistId": playlist_id, "data": playlist, "count": len(preview.tracks), "skipped": preview.skipped}
+    if _spotify_previews.get(user_id) is preview:
+        _spotify_previews.pop(user_id)
+    return {**_spotify_reply(data, "spotifyImported"), **response}
+
+
 async def _get_ipc_guild(bot: commands.Bot, guild_id: int, *, allow_rest: bool) -> Guild | None:
     guild = bot.get_guild(guild_id)
     if guild is None and allow_rest:
@@ -968,6 +1300,21 @@ async def _send_guild_unavailable(ipc_client: IPCClient, user_id: int, op: str, 
     ))
 
 
+def accept_panel_request(user_id: int, cost: int, *, now: float) -> bool:
+    """Refill each listener's credits continuously. Keep no state for idle accounts."""
+    if not cost:
+        return True
+    while RATELIMIT_COUNTER and now - next(iter(RATELIMIT_COUNTER.values()))[0] >= IPC_CAPACITY / IPC_CREDITS_PER_SECOND:
+        RATELIMIT_COUNTER.popitem(last=False)
+    last, remaining = RATELIMIT_COUNTER.get(user_id, (now, IPC_CAPACITY))
+    available = min(IPC_CAPACITY, remaining + max(0.0, now - last) * IPC_CREDITS_PER_SECOND)
+    if available < cost:
+        return False
+    RATELIMIT_COUNTER[user_id] = (now, available - cost)
+    RATELIMIT_COUNTER.move_to_end(user_id)
+    return True
+
+
 async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) -> None:
     if not isinstance(data, dict):
         return
@@ -981,20 +1328,23 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
     discovering = op == "initBot"
     is_artist_lookup = op == "getTracks" and callback == "current-artist"
     is_search = op == "getTracks" and callback == "search-result-tracks"
+    spotify_kind = spotify_request_kind(data)
+    if spotify_kind not in (None, "createPlaylist", "getPlaylist") and not spotify_request_id(data):
+        return await ipc_client.send(spotify_error(data, "SPOTIFY_IMPORT_INVALID", "request_id"))
     read_kind = panel_read_kind(data)
     needs_guild_feedback = op in ("getMutualGuilds", "getSettings", "updateSettings") or (
         isinstance(method, PlayerMethod) and op != "initPlayer"
     )
-    if not is_artist_lookup:
-        now = time.monotonic()
-        limit = RATELIMIT_COUNTER.get(user_id)
-        if not limit or now - limit["time"] >= 300:
-            limit = RATELIMIT_COUNTER[user_id] = {"time": now, "count": 0}
-        if limit["count"] + method.credit > 100:
-            if read_kind:
-                return await ipc_client.send(panel_error(data, "IPC_REQUEST_RATE_LIMITED", "credit_limit", logger=ipc_client._logger))
-            return await ipc_client.send({"op": "rateLimited", "userId": str(user_id)})
-        limit["count"] += method.credit
+    if not is_artist_lookup and not accept_panel_request(user_id, method.credit, now=monotonic()):
+        code = "IPC_REQUEST_RATE_LIMITED"
+        if spotify_kind:
+            return await ipc_client.send(spotify_error(data, code, "credit_limit"))
+        if is_search:
+            return await ipc_client.send(panel_search_limit(data, "credit_limit", ipc_client._logger))
+        reply = panel_error(data, code, "credit_limit", logger=ipc_client._logger)
+        if read_kind:
+            return await ipc_client.send(reply)
+        return await ipc_client.send({"op": "rateLimited", "userId": str(user_id), **reply["error"]})
 
     if read_kind:
         response = await _load_panel_read(ipc_client, bot, data, method, read_kind, guild_id, user_id)
@@ -1006,6 +1356,8 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
         if guild is None:
             if discovering:
                 await _send_bot_unavailable(ipc_client, user_id, unavailable_code, "guild_missing")
+            elif spotify_kind:
+                await ipc_client.send(spotify_error(data, "SPOTIFY_IMPORT_UNAVAILABLE", "guild_missing"))
             elif needs_guild_feedback:
                 await _send_guild_unavailable(ipc_client, user_id, op, "guild_missing")
             return
@@ -1016,11 +1368,15 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
             if discovering:
                 reason = "member_missing" if member is None else "member_is_bot"
                 await _send_bot_unavailable(ipc_client, user_id, unavailable_code, reason)
+            elif spotify_kind:
+                await ipc_client.send(spotify_error(data, "SPOTIFY_IMPORT_DESTINATION", "member_unavailable"))
             return
 
         unavailable_code = "IPC_INIT_FAILED"
         data = {**data, "guildId": str(guild_id)}
-        if is_artist_lookup and not _can_lookup_current_artist(guild, member, data.get("query")):
+        if spotify_kind and spotify_kind != "getPlaylist":
+            response = await _run_spotify_request(bot, guild, member, user_id, data, spotify_kind)
+        elif is_artist_lookup and not _can_lookup_current_artist(guild, member, data.get("query")):
             response = empty_artist_reply(data)
         elif is_search and "source" in data:
             response = await method.function(bot, data, send_partial=ipc_client.send)
@@ -1051,6 +1407,22 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
             await ipc_client.send(response)
 
     except Exception as error:
+        if spotify_kind:
+            if isinstance(error, SpotifyImportError):
+                code, reason = error.code, spotify_kind
+            elif isinstance(error, VoiceAccessError):
+                code, reason = "SPOTIFY_IMPORT_DESTINATION", error.reason
+            elif isinstance(error, (Forbidden, NotFound)):
+                code, reason = "SPOTIFY_IMPORT_DESTINATION", unavailable_code
+            elif isinstance(error, (NodeNotAvailable, NoNodesAvailable)):
+                code, reason = "SPOTIFY_IMPORT_UNAVAILABLE", "playback_node_unavailable"
+            elif isinstance(error, TimeoutError):
+                code, reason = "SPOTIFY_IMPORT_TIMEOUT", spotify_kind
+            elif isinstance(error, DocumentTooLarge):
+                code, reason = "SPOTIFY_IMPORT_TOO_LARGE", "document_size"
+            else:
+                code, reason = "SPOTIFY_IMPORT_FAILED", f"{spotify_kind}_{type(error).__name__}"
+            return await ipc_client.send(spotify_error(data, code, reason))
         if discovering:
             code = unavailable_code if isinstance(error, (Forbidden, NotFound)) else "IPC_INIT_FAILED"
             return await _send_bot_unavailable(ipc_client, user_id, code, type(error).__name__)

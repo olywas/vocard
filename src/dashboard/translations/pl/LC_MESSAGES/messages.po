@@ -1428,3 +1428,89 @@ msgstr "Możliwa przerwa w dźwięku"
 
 msgid "Minimum"
 msgstr "Minimum"
+msgid "Loading Spotify playlist…"
+msgstr "Wczytywanie playlisty Spotify…"
+
+msgid "Too many requests in the dashboard. Try again in a few seconds."
+msgstr "Dużo żądań w panelu. Spróbuj ponownie za kilka sekund."
+
+msgid "Available tracks: {0}. Skipped: {1}."
+msgstr "Dostępne utwory: {0}. Pominięte: {1}."
+
+msgid "Importing Spotify playlist…"
+msgstr "Importowanie playlisty Spotify…"
+
+msgid "Adding tracks to the queue…"
+msgstr "Dodawanie utworów do kolejki…"
+
+msgid "Synchronizing playlist…"
+msgstr "Synchronizowanie playlisty…"
+
+msgid "Tracks added: {0}. Skipped: {1}."
+msgstr "Dodane utwory: {0}. Pominięte: {1}."
+
+msgid "Tracks after synchronization: {0}. Skipped: {1}."
+msgstr "Utwory po synchronizacji: {0}. Pominięte: {1}."
+
+msgid "Synchronize now"
+msgstr "Synchronizuj teraz"
+
+msgid "Playlist actions"
+msgstr "Opcje playlisty"
+
+msgid "Add selected"
+msgstr "Dodaj zaznaczone"
+
+msgid "Paste a valid Spotify playlist link."
+msgstr "Wklej prawidłowy link do playlisty Spotify."
+
+msgid "Spotify playlist import is unavailable on this installation."
+msgstr "Import playlist Spotify jest niedostępny w tej instalacji."
+
+msgid "The playlist or player is unavailable. Check access and the queue before trying again."
+msgstr "Playlista lub odtwarzacz są niedostępne. Przed ponowieniem sprawdź dostęp i kolejkę."
+
+msgid "Spotify is temporarily limiting requests. Try again later."
+msgstr "Spotify tymczasowo ogranicza liczbę zapytań. Spróbuj ponownie później."
+
+msgid "The playlist has too many tracks to import."
+msgstr "Playlista ma zbyt wiele utworów do zaimportowania."
+
+msgid "The playlist changed. Reload it and select the tracks again."
+msgstr "Playlista się zmieniła. Otwórz ją ponownie i zaznacz utwory."
+
+msgid "The Spotify playlist has no available tracks."
+msgstr "Na playliście Spotify nie ma dostępnych utworów."
+
+msgid "The operation took too long. Check the playlist or queue before trying again."
+msgstr "Operacja trwała zbyt długo. Przed ponowieniem sprawdź playlistę lub kolejkę."
+
+msgid "The Spotify playlist operation failed. Try again later."
+msgstr "Nie udało się wykonać operacji na playliście Spotify. Spróbuj ponownie później."
+
+msgid "Another playlist operation is in progress. Try again when it finishes."
+msgstr "Trwa inna operacja na playliście. Spróbuj ponownie po jej zakończeniu."
+
+msgid "The destination is unavailable. Check your voice channel or saved playlist."
+msgstr "Miejsce docelowe jest niedostępne. Sprawdź kanał głosowy lub zapisaną playlistę."
+
+msgid "The saved playlist limit has been reached. Remove a playlist and try again."
+msgstr "Osiągnięto limit zapisanych playlist. Usuń jedną z nich i spróbuj ponownie."
+
+msgid "You already have a saved playlist with this link or name."
+msgstr "Masz już zapisaną playlistę z tym linkiem lub tą nazwą."
+
+msgid "The Spotify preview has expired. Open the link again to refresh it."
+msgstr "Podgląd Spotify wygasł. Otwórz link ponownie, aby go odświeżyć."
+
+msgid "Spotify playlist"
+msgstr "Playlista Spotify"
+
+msgid "Add tracks to the queue or save the Spotify playlist to your playlists."
+msgstr "Dodaj utwory do kolejki lub zapisz playlistę Spotify w swoich playlistach."
+
+msgid "Add to playlists"
+msgstr "Dodaj do playlist"
+
+msgid "Add all to queue"
+msgstr "Dodaj całość do kolejki"
