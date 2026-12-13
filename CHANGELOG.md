@@ -1,5 +1,11 @@
 # Zmiany w tym forku
 
+## 1.1.5 · 13 grudnia 2026
+
+- Efekty włączają się i wyłączają szybciej. Po zmianie filtra bot odświeża dźwięk od miejsca wskazanego przez Lavalink. Robi to tylko dla tego samego, przewijalnego nagrania. Radio i transmisje na żywo grają dalej bez przewijania.
+- „Polecane na dziś” pomija radio i transmisje na żywo przy wyborze utworu. Gdy w historii są same stacje, sekcja pojawi się po odtworzeniu piosenki. Po pustym wyniku panel sprawdza do trzech utworów łącznie. „Spróbuj ponownie” sięga dalej w historię, jeśli zostały inne utwory.
+- Panel rozpoznaje różne linki do tej samej piosenki, a bot obsługuje także nazwę źródła YouTube Music. Zachowano oba bufory, jakość audio i dotychczasowy Compose.
+
 ## 1.1.4 · 13 grudnia 2026
 
 - Testowo zwiększono bufor wysyłania dźwięku z 400 do 600 ms. Krótki zastój w dostarczaniu ramek do kolejki może teraz pozostać niesłyszalny. Po kliknięciu pauzy lub zatrzymania muzykę możesz słyszeć o około 0,2 s dłużej.

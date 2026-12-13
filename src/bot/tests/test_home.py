@@ -95,6 +95,16 @@ class HomeTests(unittest.IsolatedAsyncioTestCase):
                 "op": "getRecommendation", "userId": USER, "callback": "track-page-3", "tracks": [],
             })
 
+    async def test_youtube_music_alias_uses_the_youtube_mix(self):
+        track = encode({**Track.decode(TRACK_ID), "sourceName": "youtube_music"})
+        node = SimpleNamespace(_available=True, bot=self.bot, get_tracks=AsyncMock(return_value=[]))
+        with patch.object(NodePool, "get_node", return_value=node):
+            response = await self.dispatch({**RECOMMENDATION, "trackId": track})
+        self.assertNotIn("error", response)
+        node.get_tracks.assert_awaited_once_with(
+            query="https://www.youtube.com/watch?v=nHwZf2NBE10&list=RDnHwZf2NBE10", requester=self.bot.user,
+        )
+
     async def test_invalid_track_does_not_reach_the_audio_service(self):
         payload = {**RECOMMENDATION, "trackId": "not a track"}
         with patch.object(NodePool, "get_node") as get_node:

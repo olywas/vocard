@@ -175,8 +175,9 @@ class TrackRecType(Enum):
             TrackRecType: The corresponding enum member, or None if not found.
         """
         normalized = platform.lower().replace("_", "").replace(" ", "")
-        for member in cls:
-            if member.name.lower().replace("_", "") == normalized:
+        # Iterating the enum alone omits aliases such as YOUTUBE_MUSIC.
+        for name, member in cls.__members__.items():
+            if name.lower().replace("_", "") == normalized:
                 return member
 
         return None

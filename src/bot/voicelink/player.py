@@ -31,6 +31,8 @@ from random import shuffle, choice
 from typing import Any, Dict, List, Optional, Union, Tuple, TYPE_CHECKING
 from uuid import uuid4
 
+from aiohttp import ClientError
+
 from discord import (
     Client,
     Guild,
@@ -54,7 +56,7 @@ from .objects import Track, Playlist
 from .filters import Filter, Filters
 from .enums import SearchType, LoopType, RequestMethod
 from .events import VoicelinkEvent, TrackEndEvent, TrackStartEvent, TrackExceptionEvent
-from .exceptions import VoiceAccessError, VoicelinkException, FilterInvalidArgument, TrackInvalidPosition, FilterTagAlreadyInUse, DuplicateTrack, NodeNotAvailable
+from .exceptions import VoiceAccessError, VoicelinkException, FilterInvalidArgument, TrackInvalidPosition, FilterTagAlreadyInUse, DuplicateTrack, NodeNotAvailable, NodeException
 from .placeholders import PlayerPlaceholder
 from .queue import Queue, QUEUE_TYPES
 from .mongodb import MongoDBHandler
@@ -874,7 +876,10 @@ class Player(VoiceProtocol):
             raise TrackInvalidPosition("Seek position must be between 0 and the track length")
 
         position = int(position)
-        await self.send(method=RequestMethod.PATCH, data={"position": position})
+        async with self._play_lock:
+            if self._current is not track:
+                return self.position
+            await self.send(method=RequestMethod.PATCH, data={"position": position})
         if self._current is not track:
             return self.position
         self._last_position, self._last_update = position, time.time() * 1000
@@ -967,17 +972,46 @@ class Player(VoiceProtocol):
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been update the repeat mode to {mode.name.lower()}.")
         return mode
 
-    async def add_filter(self, filter: Filter, requester: Member = None, fast_apply: bool = False) -> Filters:
+    async def _apply_filters(self, fast_apply: bool) -> None:
+        """Refresh pre-rendered audio only for the same, seekable playback."""
+        filters = self._filters.get_all_payloads()
+        async with self._play_lock:
+            node, track, playback = self._node, self._current, self._playback_id
+            result = await self.send(method=RequestMethod.PATCH, data={"filters": filters})
+            if (not fast_apply or not playback or not self.is_playing or node is not self._node
+                    or track is not self._current or playback != self._playback_id
+                    or track.source == "http" or track.is_stream or not track.is_seekable):
+                return
+
+            # Lavalink applies position before filters in a combined PATCH.
+            # Use its confirmed playhead, not the dashboard's extrapolated time.
+            match result:
+                case {"track": {"userData": {"playbackId": remote_id},
+                                "info": {"isSeekable": True, "isStream": False, "length": length}},
+                      "state": {"position": position}} if remote_id == playback:
+                    if type(position) is not int or type(length) is not int or position < 0:
+                        return
+                case _:
+                    return
+            # Avoid restarting a source that is already finishing its last second.
+            if position + 1000 >= min(length, track.end_time or length):
+                return
+            try:
+                async with asyncio.timeout(1):
+                    await self.send(method=RequestMethod.PATCH, data={"position": position})
+            except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError) as error:
+                # The filter was accepted. Let the old audio drain normally.
+                self._logger.warning("AUDIO_FILTER_REFRESH_FAILED id=%s version=%s component=player error=%s",
+                                     uuid4().hex, RELEASE, type(error).__name__)
+
+    async def add_filter(self, filter: Filter, requester: Member = None, fast_apply: bool = True) -> Filters:
         """Adds a filter to the player's audio stream."""
         try:
             self._filters.add_filter(filter=filter)
         except FilterTagAlreadyInUse:
             raise FilterTagAlreadyInUse(self.get_msg("effects.tagInUse"))
 
-        payload = self._filters.get_all_payloads()
-        await self.send(method=RequestMethod.PATCH, data={"filters": payload})
-        if fast_apply:
-            await self.seek(self.position)
+        await self._apply_filters(fast_apply)
 
         if self.is_ipc_connected:
             await self.send_ws({
@@ -1003,12 +1037,9 @@ class Player(VoiceProtocol):
                 "queueType": queue_type
             }, requester)
 
-    async def remove_filter(self, filter_tag: str, requester: Member = None, fast_apply: bool = False) -> Filters:
+    async def remove_filter(self, filter_tag: str, requester: Member = None, fast_apply: bool = True) -> Filters:
         self._filters.remove_filter(filter_tag=filter_tag)
-        payload = self._filters.get_all_payloads()
-        await self.send(method=RequestMethod.PATCH, data={"filters": payload})
-        if fast_apply:
-            await self.seek(self.position)
+        await self._apply_filters(fast_apply)
 
         if self.is_ipc_connected:
             await self.send_ws({
@@ -1020,15 +1051,13 @@ class Player(VoiceProtocol):
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been removed a {filter_tag} filter.")
         return self._filters
 
-    async def reset_filter(self, *, requester: Member = None, fast_apply=False) -> None:
+    async def reset_filter(self, *, requester: Member = None, fast_apply: bool = True) -> None:
         """Resets all filters applied to the player's audio stream."""
         if not self._filters:
             raise FilterInvalidArgument("You must have filters applied first in order to use this method.")
 
         self._filters.reset_filters()
-        await self.send(method=RequestMethod.PATCH, data={"filters": {}})
-        if fast_apply:
-            await self.seek(self.position)
+        await self._apply_filters(fast_apply)
 
         if self.is_ipc_connected:
             await self.send_ws({

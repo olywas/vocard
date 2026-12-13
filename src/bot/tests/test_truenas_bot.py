@@ -22,6 +22,7 @@ from cogs.listeners import Listeners
 from cogs.settings import Settings
 from voicelink import Config, IPCClient, MongoDBHandler, Node, Player, Track, VoicelinkException
 from voicelink.enums import LoopType, RequestMethod, SearchType
+from voicelink.filters import Filters, Rotation
 from voicelink.exceptions import DuplicateTrack, NodeNotAvailable
 from voicelink.ipc.methods import METHODS, addTracks, process_methods, updateVolume
 from voicelink.objects import Playlist
@@ -668,6 +669,97 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(player.position, 25_500)
         self.assertEqual(player._last_ping_update, 99_000)
         player._ipc_client.send.assert_awaited_once_with({"op": "updatePosition", "position": 25_000, "guildId": str(GUILD_ID)})
+
+    def filter_case(self):
+        player = self.make_timed_player()
+        player._filters = Filters()
+        player._playback_id = "current"
+        player.send.return_value = {
+            "state": {"position": 13780},
+            "track": {"userData": {"playbackId": "current"}, "info": {
+                "isSeekable": True, "isStream": False, "length": 60_000,
+            }},
+        }
+        return player
+
+    async def test_filter_changes_refresh_only_the_confirmed_playhead(self):
+        player = self.filter_case()
+        for action in ("add", "remove", "add", "reset"):
+            player.send.reset_mock()
+            player._ipc_client.send.reset_mock()
+            if action == "add":
+                await player.add_filter(Rotation())
+            elif action == "remove":
+                await player.remove_filter("rotation")
+            else:
+                await player.reset_filter()
+            filters = {"rotation": {"rotationHz": 5}} if action == "add" else {}
+            self.assertEqual(player.send.await_args_list, [
+                call(method=RequestMethod.PATCH, data={"filters": filters}),
+                call(method=RequestMethod.PATCH, data={"position": 13780}),
+            ])
+            self.assertEqual([msg.args[0]["op"] for msg in player._ipc_client.send.await_args_list], ["updateFilter"])
+            self.assertTrue(player.is_playing)
+
+    async def test_filter_must_not_seek_streams_or_guess_a_position(self):
+        for case in ("radio", "live", "unseekable", "changed", "bad_position", "missing", "end", "off"):
+            with self.subTest(case=case):
+                player = self.filter_case()
+                response = player.send.return_value
+                if case == "radio":
+                    player.current.source = "http"
+                elif case == "live":
+                    response["track"]["info"]["isStream"] = True
+                elif case == "unseekable":
+                    response["track"]["info"]["isSeekable"] = False
+                elif case == "changed":
+                    response["track"]["userData"]["playbackId"] = "previous"
+                elif case == "bad_position":
+                    response["state"]["position"] = True
+                elif case == "missing":
+                    response["track"] = None
+                elif case == "end":
+                    response["state"]["position"] = 59_999
+                await player.add_filter(Rotation(), fast_apply=case != "off")
+                player.send.assert_awaited_once_with(method=RequestMethod.PATCH, data={"filters": Rotation().payload})
+
+    async def test_optional_refresh_failure_keeps_the_accepted_effect(self):
+        player = self.filter_case()
+        player.send.side_effect = [player.send.return_value, TimeoutError("private details")]
+        await player.add_filter(Rotation())
+        self.assertTrue(player.filters.has_filter(filter_tag="rotation"))
+        self.assertEqual(player._ipc_client.send.await_args.args[0]["type"], "add")
+        self.assertIn("AUDIO_FILTER_REFRESH_FAILED", player._logger.warning.call_args.args[0])
+        self.assertNotIn("private details", str(player._logger.warning.call_args))
+
+    async def test_manual_seek_during_filter_change_has_the_last_word(self):
+        player = self.filter_case()
+        started = asyncio.Event()
+        proceed = asyncio.Event()
+        async def send(method, data):
+            if "filters" in data:
+                started.set()
+                await proceed.wait()
+                return player.send.return_value
+        player.send.side_effect = send
+        async with asyncio.timeout(2):
+            change = asyncio.create_task(player.add_filter(Rotation()))
+            await started.wait()
+            manual = asyncio.create_task(player.seek(42_000))
+            await asyncio.sleep(0)
+            proceed.set()
+            await asyncio.gather(change, manual)
+        self.assertEqual(player.send.await_args.kwargs["data"], {"position": 42_000})
+        self.assertEqual(player._last_position, 42_000)
+
+    async def test_stopped_track_cannot_be_refreshed_by_an_old_filter_response(self):
+        player = self.filter_case()
+        async def stop_during_request(method, data):
+            player._current = None
+            return player.send.return_value
+        player.send.side_effect = stop_during_request
+        await player.add_filter(Rotation())
+        self.assertEqual(player.send.await_count, 1)
 
     def make_radio_player(self):
         from voicelink.radio import STATIONS, station_track

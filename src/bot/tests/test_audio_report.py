@@ -26,6 +26,17 @@ class AudioReportTests(unittest.TestCase):
     def read(self):
         return [json.loads(line) for line in audio_report.read_report(self.directory)]
 
+    def test_failed_filter_refresh_is_reported_without_track_data(self):
+        handler = self.handler()
+        handler.handle(self.record(
+            'AUDIO_FILTER_REFRESH_FAILED id=%s version=%s component=player error=%s track=%s',
+            '34754afe53bb4227b667e79f07c27fd3', '1.1.5', 'TimeoutError', 'private',
+        ))
+        handler.close()
+        [event] = self.read()
+        self.assertEqual(event["error"], "TimeoutError")
+        self.assertNotIn("track", event)
+
     def test_only_safe_fields_from_known_audio_events_are_preserved(self):
         handler = self.handler()
         incident = '34754afe53bb4227b667e79f07c27fd3'

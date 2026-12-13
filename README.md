@@ -92,6 +92,8 @@ Przy głośności **100% w panelu** i wyłączonych efektach Lavaplayer może [p
 
 Od wersji 1.1.4 testujemy [kolejkę wysyłki UDP](https://github.com/lavalink-devs/Lavalink/blob/4.3.0/LavalinkServer/src/main/java/lavalink/server/config/KoeConfiguration.kt) o długości 600 ms zamiast 400 ms. Pozwala ona dłużej wysyłać dźwięk podczas krótkiego zastoju producenta ramek. Po pauzie lub zatrzymaniu możesz jeszcze usłyszeć około 0,6 s dźwięku. Dane źródłowe są nadal buforowane do 8 s. Opóźnienia już wysłanych pakietów koryguje odbiornik.
 
+Od wersji 1.1.5 po zmianie efektu bot odświeża dźwięk od bieżącej pozycji utworu. Przy przełączaniu może być słychać krótkie powtórzenie fragmentu. Radio, transmisje na żywo i końcówki nagrań korzystają z normalnego buforowania. Jeśli Lavalink przyjął filtr, ale nie udało się odświeżyć pozycji, efekt pojawi się po odtworzeniu przygotowanych ramek. Raport zapisze wtedy kod `AUDIO_FILTER_REFRESH_FAILED`.
+
 Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. Zanotuj godzinę z sekundami i porównaj ją u dwóch słuchaczy, najlepiej w różnych sieciach. Powtórz próbę z radiem. Po zakłóceniu odczekaj minutę, a następnie w powłoce działającego kontenera uruchom poniższe polecenie.
 
 ```sh

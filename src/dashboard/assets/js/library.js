@@ -34,13 +34,27 @@ function libraryPage(page, state) {
     return page === "main-page" && state === "empty" ? "no-history-found" : page;
 }
 
+// Match TrackRecType.from_platform, including YouTube Music's shared mix.
+const mixSources = new Set(["youtube", "spotify", "deezer", "yandexmusic", "vkmusic", "tidal", "qobuz", "jiosaavn"]);
+function mixSource(track) {
+    const source = (track.source || "").toLowerCase().replace(/[_ ]/g, "");
+    return source === "youtubemusic" ? "youtube" : source;
+}
+
+function songKey(track) {
+    // The same song can have different encodings and playlist URLs.
+    const source = mixSource(track);
+    return source && track.identifier && mixSources.has(source)
+        ? source + ":" + track.identifier : track.uri || track.trackId;
+}
+
 function uniqueSongs(ids, seen = new Set()) {
     const tracks = [];
     for (const id of Array.isArray(ids) ? ids : []) {
         if (typeof id !== "string" || !id) continue;
         try {
             const track = decode(id);
-            const key = track.uri || track.trackId;
+            const key = songKey(track);
             if (seen.has(key)) continue;
             seen.add(key);
             tracks.push(track);
@@ -60,6 +74,7 @@ class DashboardLibrary {
         this.chartExpires = 0;
         this.trackPageSequence = 0;
         this.history = [];
+        this.remainingSeeds = [];
     }
 
     nextTrackPage() {
@@ -102,6 +117,9 @@ class DashboardLibrary {
         }
         const id = this.requests.begin("profile", () => this.historyFailure({ code: "IPC_HISTORY_TIMEOUT" }), automatic);
         if (id === null) return;
+        this.requests.cancel("main-page");
+        this.remainingSeeds = [];
+        this.home.dataset.more = "false";
         this.home.dataset.state = "loading";
         this.home.querySelector("#history-tracks").replaceChildren();
         this.home.querySelector("#recommendation-tracks").replaceChildren();
@@ -148,8 +166,20 @@ class DashboardLibrary {
     }
 
     prepend(track) {
-        this.history = [track, ...this.history.filter(old => old.trackId !== track.trackId &&
-            (!track.uri || old.uri !== track.uri))].slice(0, 25);
+        const key = songKey(track);
+        this.history = [track, ...this.history.filter(old => songKey(old) !== key)].slice(0, 25);
+    }
+
+    homeSeeds() {
+        return this.history.filter(track => !track.isStream && track.identifier && mixSources.has(mixSource(track)))
+            .map(track => track.trackId);
+    }
+
+    startMix(seeds) {
+        if (!seeds.length || this.requests.active.has("main-page")) return;
+        this.remainingSeeds = seeds.slice(1);
+        this.attemptsLeft = 2;
+        this.recommend("main-page", seeds[0]);
     }
 
     renderHistory(live = false) {
@@ -157,10 +187,17 @@ class DashboardLibrary {
         this.home.dataset.state = hasSongs ? "ready" : "empty";
         this.status(document.getElementById("history-status"));
         document.getElementById("history-tracks").innerHTML = this.history.map(buildTrackCardHtml).join("");
-        document.getElementById("recommendation-section").hidden = !hasSongs;
+        const seeds = this.homeSeeds();
+        const list = this.home.querySelector("#recommendation-tracks");
+        document.getElementById("recommendation-section").hidden = !seeds.length;
         if (!live || $("#no-history-found").is(":visible")) this.showHome();
-        if (hasSongs && (!live || this.history.length === 1)) {
-            this.recommend("main-page", this.history[0].trackId);
+        if (!seeds.length) {
+            this.requests.cancel("main-page");
+            this.remainingSeeds = [];
+            this.home.dataset.more = "false";
+            list.replaceChildren();
+        } else if (!live || (!list.childElementCount && seeds[0] === this.history[0].trackId)) {
+            this.startMix(seeds);
         }
     }
 
@@ -181,9 +218,12 @@ class DashboardLibrary {
         const region = document.getElementById(page);
         if (!region) return;
         region.querySelector(".loader").hidden = true;
+        const retry = !error && page === "main-page"
+            ? () => this.startMix(this.remainingSeeds.length ? this.remainingSeeds : this.homeSeeds())
+            : () => this.recommend(page, seed);
         this.status(region.querySelector(".recommendation-status"),
             error ? localeTexts.library.recommendationsFailed : localeTexts.library.noRecommendations,
-            () => this.recommend(page, seed), error);
+            retry, error);
     }
 
     receiveRecommendations(data) {
@@ -193,9 +233,15 @@ class DashboardLibrary {
         if (!region) return;
         const list = region.querySelector(".recommendation-tracks");
         const old = [...list.querySelectorAll("[data-id]")].map(el => el.dataset.id);
-        const seen = new Set(old);
-        seen.add(region.dataset.seed);
-        const additions = uniqueSongs(data.tracks).filter(track => !seen.has(track.trackId));
+        const seen = new Set(uniqueSongs([...old, region.dataset.seed]).map(songKey));
+        const additions = uniqueSongs(data.tracks, seen);
+        // Only a genuinely empty home mix may move to another seed. Leave
+        // errors, pagination and explicit song selections with their caller.
+        if (page === "main-page" && !data.error && Array.isArray(data.tracks) &&
+            !old.length && !additions.length && this.attemptsLeft && this.remainingSeeds.length) {
+            this.attemptsLeft--;
+            return this.recommend(page, this.remainingSeeds.shift());
+        }
         region.querySelector(".loader").hidden = true;
         if (data.error || (!additions.length && !old.length)) {
             return this.recommendationFailure(page, region.dataset.seed, data.error);
