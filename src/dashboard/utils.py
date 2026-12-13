@@ -106,6 +106,11 @@ def get_messages(language):
 
 
 def localize_bot_message(payload, language):
+    if payload.get("op") == "initBot" and "radioStations" in payload:
+        translate = get_messages(language).gettext
+        return {**payload, "radioStations": [
+            {**station, "genre": translate(station["genre"])} for station in payload["radioStations"]
+        ]}
     message = payload.get("msg")
     if not isinstance(message, str):
         return payload

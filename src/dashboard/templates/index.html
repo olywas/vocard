@@ -37,6 +37,10 @@
                 accept: {{ _('Accept') | tojson }},
                 copyLink: {{ _('Link copied to clipboard') | tojson }},
                 addTrack: {{ _('Added {0} into the queue.') | tojson }},
+                radio: {
+                    connecting: {{ _('Waiting for the bot to connect…') | tojson }},
+                    empty: {{ _('No radio stations are available.') | tojson }},
+                },
                 addMultipleTrack: {{ _('Added {0} songs into the queue.') | tojson }},
                 paused: {{ _('Paused the player.') | tojson }},
                 resumed: {{ _('Resumed the player.') | tojson }},
@@ -426,6 +430,18 @@
                             </div>
                             {% endfor %}
                         </div>
+                    </div>
+                    {% include "footer.html" %}
+                </div>
+                <div class="sections" id="radio-page">
+                    <div class="section">
+                        <div class="header">
+                            <div class="sub-title">
+                                <h2>{{ _("Radio") }}</h2>
+                            </div>
+                        </div>
+                        <div id="radio-status" class="library-status" role="status" hidden></div>
+                        <div id="radio-stations" class="card-container"></div>
                     </div>
                     {% include "footer.html" %}
                 </div>

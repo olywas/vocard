@@ -16,6 +16,7 @@ from voicelink.audio_sources import validate_track_source
 from voicelink.exceptions import NodeNotAvailable, NoNodesAvailable, VoiceAccessError
 from voicelink.panel_search import empty_artist_reply, panel_search
 from voicelink.poland_chart import PolandChart
+from voicelink.radio import catalogue
 from voicelink.player import check_voice_permissions
 from voicelink.utils import TempCtx
 
@@ -109,6 +110,7 @@ async def initBot(bot: commands.Bot, data: Dict) -> Dict:
         "op": "initBot",
         "userId": str(data["userId"]),
         "botName": bot.user.display_name,
+        "radioStations": catalogue(),
         "botAvatar": bot.user.display_avatar.url,
         "botId": str(bot.user.id)
     }
@@ -285,6 +287,8 @@ async def addTracks(player: Player, member: Member, data: Dict) -> None:
         if position is None:
             return error_msg(player.get_msg("queue.errors.duplicateTrack"), user_id=member.id, level="error")
         if player.is_playing:
+            if tracks[0].source == "http" and player.queue._repeat.mode == LoopType.TRACK:
+                await player.set_repeat(LoopType.OFF, member)
             return await player.stop()
 
     elif _type == "addNext":

@@ -210,6 +210,21 @@ class DashboardLibrary {
         if (seed) this.recommend(region.id, seed.dataset.id);
     }
 
+    renderRadioStations(bot = this.player.selectedBot) {
+        const list = document.getElementById("radio-stations");
+        if (!list) return;
+        const stations = bot?.radioStations ?? [];
+        list.innerHTML = stations.map(({ name, genre, logo, trackId }) => {
+            const artworkUrl = webUrl(logo);
+            return buildTrackCardHtml({
+                trackId, title: name, author: genre, playOnClick: true,
+                artworkUrl: artworkUrl.startsWith("https:") ? artworkUrl : undefined,
+            });
+        }).join("");
+        const message = bot ? localeTexts.radio.empty : localeTexts.radio.connecting;
+        this.status(document.getElementById("radio-status"), stations.length ? "" : message);
+    }
+
     explore() {
         if (this.chartExpires > Date.now()) return;
         const requestId = this.requests.begin(this.chart.id, () => this.chartFailure({ code: "CHART_LOAD_TIMEOUT" }));

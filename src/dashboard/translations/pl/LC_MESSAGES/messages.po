@@ -1079,3 +1079,24 @@ msgstr "Panel nie uruchomił się do końca. Odśwież stronę, aby spróbować 
 
 msgid "Reload dashboard"
 msgstr "Odśwież panel"
+
+msgid "Radio"
+msgstr "Radio"
+
+msgid "Waiting for the bot to connect…"
+msgstr "Czekamy na połączenie z botem…"
+
+msgid "No radio stations are available."
+msgstr "Brak dostępnych stacji radiowych."
+
+msgid "RADIO_STREAM_UNAVAILABLE: the station is not responding. Try another station or retry later. Reference {0}."
+msgstr "Nie udało się odtworzyć radia. Wybierz inną stację lub spróbuj ponownie później. RADIO_STREAM_UNAVAILABLE · {0}"
+
+msgid "Talk"
+msgstr "Rozmowy i wiadomości"
+
+msgid "Oldies"
+msgstr "Przeboje sprzed lat"
+
+msgid "Classical"
+msgstr "Muzyka klasyczna"

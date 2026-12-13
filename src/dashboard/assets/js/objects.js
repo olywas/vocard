@@ -196,6 +196,8 @@ class Bot {
         this.avatar = params.botAvatar;
         this.name = params.botName;
         this.id = params.botId.toString();
+        this.radioStations = Array.isArray(params.radioStations) ? params.radioStations.filter(station =>
+            typeof station?.name === "string" && typeof station.trackId === "string" && station.trackId.length > 0) : [];
     }
 }
 
@@ -320,6 +322,9 @@ const methods = {
         const bot = new Bot(data);
         if (!player.bots.has(bot.id)) {
             player.bots.set(bot.id, bot);
+        } else if (Array.isArray(data.radioStations)) {
+            player.bots.get(bot.id).radioStations = bot.radioStations;
+            if (player.selectedBot?.id === bot.id) player.library?.renderRadioStations();
         }
         if (player.selectedBot == null) {
             player.botIssue = null;
@@ -1172,6 +1177,7 @@ class Player {
             }
         }
         this.updateSelectedBotView();
+        this.library?.renderRadioStations();
     }
 
     updateSelectedBotView() {

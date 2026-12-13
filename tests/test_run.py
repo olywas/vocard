@@ -73,6 +73,14 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(values["VOCARD_DOMAIN"], "music.example.test")
         self.assertIn("icecast.radiofrance.fr/fip-midfi.mp3", values["VOCARD_RADIO_URLS"])
 
+    def test_default_radio_catalogue_and_private_override(self):
+        defaults = self.runtime.load_settings(self.config, PUBLIC)["VOCARD_RADIO_URLS"].split(",")
+        self.assertGreaterEqual(len(defaults), 15)
+        self.assertEqual(len(defaults), len(set(defaults)))
+        self.assertIn("https://stream.rcs.revma.com/ypqt40u0x1zuv", defaults)
+        custom = "https://radio.example/live"
+        self.assertEqual(self.runtime.load_settings(self.config, PUBLIC | {"VOCARD_RADIO_URLS": custom})["VOCARD_RADIO_URLS"], custom)
+
     def test_spotify_credentials_are_configured_as_a_pair(self):
         with self.assertRaises(self.runtime.RuntimeFailure) as result:
             self.runtime.load_settings(self.config, PUBLIC | {"SPOTIFY_CLIENT_ID": "spotify-key"})

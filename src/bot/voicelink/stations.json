@@ -1,0 +1,19 @@
+[
+  {"id": "rmf-fm", "name": "RMF FM", "genre": "Pop", "logo": "https://myradioonline.pl/public/uploads/radio_img/rmf-fm/play_250_250.webp", "url": "https://rs201-krk.rmfstream.pl/rmf_fm"},
+  {"id": "radio-zet", "name": "Radio ZET", "genre": "Pop", "logo": "https://myradioonline.pl/public/uploads/radio_img/radio-zet/play_250_250.webp", "url": "https://zt03.cdn.eurozet.pl/zet-net.mp3"},
+  {"id": "radio-eska", "name": "Radio ESKA Warszawa", "genre": "Pop", "logo": "https://myradioonline.pl/public/uploads/radio_img/radio-eska/play_250_250.webp", "url": "https://ic2.smcdn.pl/2380-1.mp3"},
+  {"id": "rmf-maxxx", "name": "RMF MAXX", "genre": "Dance", "logo": "https://myradioonline.pl/public/uploads/radio_img/rmf-maxxx/play_250_250.webp", "url": "https://rs9-krk2.rmfstream.pl/rmf_maxxx"},
+  {"id": "radio-zlote-przeboje", "name": "Radio Złote Przeboje", "genre": "Oldies", "logo": "https://myradioonline.pl/public/uploads/radio_img/radio-zlote-przeboje/play_250_250.webp", "url": "https://radiostream.pl/tuba9-1.mp3"},
+  {"id": "vox-fm", "name": "VOX FM", "genre": "Dance", "logo": "https://myradioonline.pl/public/uploads/radio_img/vox-fm/play_250_250.webp", "url": "https://ic2.smcdn.pl/3990-1.mp3"},
+  {"id": "tok-fm", "name": "TOK FM", "genre": "Talk", "logo": "https://myradioonline.pl/public/uploads/radio_img/tok-fm/play_250_250.webp", "url": "https://radiostream.pl/tuba10-1.mp3"},
+  {"id": "antyradio", "name": "Antyradio Warszawa", "genre": "Rock", "logo": "https://myradioonline.pl/public/uploads/radio_img/antyradio/play_250_250.webp", "url": "https://an04.cdn.eurozet.pl/ant-web.mp3"},
+  {"id": "rmf-classic", "name": "RMF Classic", "genre": "Classical", "logo": "https://myradioonline.pl/public/uploads/radio_img/rmf-classic/play_250_250.webp", "url": "https://rs6-krk2-cyfronet.rmfstream.pl/rmf_classic"},
+  {"id": "eska-rock", "name": "Eska ROCK Warszawa", "genre": "Rock", "logo": "https://myradioonline.pl/public/uploads/radio_img/eska-rock/play_250_250.webp", "url": "https://ic2.smcdn.pl/5380-1.mp3"},
+  {"id": "radio-pogoda", "name": "Radio Pogoda Poznań", "genre": "Oldies", "logo": "https://myradioonline.pl/public/uploads/radio_img/radio-pogoda/play_250_250.webp", "url": "https://radiostream.pl/tuba138-1.mp3"},
+  {"id": "chillizet", "name": "Chillizet", "genre": "Chillout", "logo": "https://myradioonline.pl/public/uploads/radio_img/chillizet/play_250_250.webp", "url": "https://ch01.cdn.eurozet.pl/chi-net.mp3"},
+  {"id": "radio-plus", "name": "Radio Plus Warszawa", "genre": "Pop", "logo": "https://myradioonline.pl/public/uploads/radio_img/radio-plus/play_250_250.webp", "url": "https://pl03.cdn.eurozet.pl/plu-waw.mp3"},
+  {"id": "radio-eska2", "name": "ESKA2 Warszawa", "genre": "Pop", "logo": "https://myradioonline.pl/public/uploads/radio_img/radio-wawa/play_250_250.webp", "url": "https://ic1.smcdn.pl/1380-1.mp3"},
+  {"id": "radio-357", "name": "Radio 357", "genre": "Pop / Rock", "logo": "https://myradioonline.pl/public/uploads/radio_img/radio-357/play_250_250.webp", "url": "https://stream.radio357.pl/", "resolve": true},
+  {"id": "radio-nowy-swiat", "name": "Radio Nowy Świat", "genre": "Jazz / Rock", "logo": "https://myradioonline.pl/public/uploads/radio_img/radio-nowy-swiat/play_250_250.webp", "url": "https://stream.rcs.revma.com/ypqt40u0x1zuv", "resolve": true},
+  {"id": "fip", "name": "FIP", "genre": "Jazz / Pop", "logo": "https://charte.radiofrance.fr/images/fip/fip.png", "url": "https://icecast.radiofrance.fr/fip-midfi.mp3"}
+]

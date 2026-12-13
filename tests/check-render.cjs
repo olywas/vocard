@@ -39,7 +39,7 @@ for (const ready of [true, false]) {
     }
 }
 
-const source = ["utils", "search", "action", "objects", "transformer", "websocket"].map(name =>
+const source = ["utils", "search", "library", "action", "objects", "transformer", "websocket"].map(name =>
     fs.readFileSync(`src/dashboard/assets/js/${name}.js`, "utf8")
 ).join("\n")
 const appended = []
@@ -60,12 +60,12 @@ const context = {
     $: () => view,
 }
 const api = vm.runInNewContext(source + `
-    ({ buildTrackRowHtml, buildTrackCardHtml, buildPlaylistCardHtml, buildLyricHtml,
+    ({ buildTrackRowHtml, buildTrackCardHtml, buildPlaylistCardHtml, buildQueueTrackHtml, buildLyricHtml,
         DashboardSearch, searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait,
         getTracks: methods.getTracks, initPlayerState: Player.prototype.init, decode,
         updateTime: Player.prototype.updateTime, trackUpdate: methods.trackUpdate, updatePause: methods.updatePause,
         initBot: methods.initBot, closeBot: methods.closeConnection, Player, Socket,
-        selectBot: Player.prototype.updateSelectedBot })`, context)
+        selectBot: Player.prototype.updateSelectedBot, DashboardLibrary })`, context)
 
 for (const html of [api.buildTrackRowHtml(1, track), api.buildTrackCardHtml(track)]) {
     assert.match(html, /R&amp;B &lt;Live&gt; &quot;Remix&quot;/)
@@ -118,7 +118,7 @@ clock.currentPosition = 59_800
 api.updateTime.call(clock, 1000)
 assert.equal(clock.currentPosition, 60_000)
 assert.equal(clock.label, "01:00")
-clock.currentTrack = { length: 0, isStream: true }
+clock.currentTrack = { length: Number.MAX_SAFE_INTEGER, isStream: true }
 api.updateTime.call(clock)
 assert.equal(clock.label, "∞")
 
@@ -257,6 +257,51 @@ assert.equal(botPlayer.selectedBot, null)
 assert.equal(botPlayer.bots.size, 0)
 assert.doesNotMatch(botLabel.markup, /<img|First bot/)
 assert.equal(botOptions.hidden, true)
+context.$ = previousJQuery
+
+const radioList = { innerHTML: "" }
+const radioStatus = {
+    hidden: true, textContent: "",
+    replaceChildren() { this.textContent = "" },
+    append(label) { this.textContent += label.textContent },
+}
+Object.assign(context.document, {
+    getElementById: id => ({ "radio-stations": radioList, "radio-status": radioStatus })[id],
+    createElement: () => ({}),
+})
+localeTexts.radio = { connecting: "Connecting", empty: "No stations" }
+localeTexts.context = { addToQueue: "Add to queue" }
+localeTexts.live = "Live"
+const radioPlayer = Object.assign(Object.create(api.Player.prototype), {
+    bots: new Map(), selectedBot: null, send() {},
+})
+context.$ = selector => botSelectionElements[selector] ?? { text() {}, prop() {} }
+radioPlayer.library = new api.DashboardLibrary(radioPlayer)
+radioPlayer.library.loadHistory = () => {}
+const radioStations = [
+    { id: "jazz", name: "Jazz & News", genre: "Jazz", logo: "https://example.test/jazz.png", trackId: "radio-encoded-jazz" },
+    { id: "pop", name: "Pop <Radio>", genre: "Pop", logo: "http://example.test/logo.png", trackId: "radio-encoded-pop" },
+    { id: "broken", name: "No track", genre: "Pop", logo: null },
+]
+api.initBot(radioPlayer, { ...firstBot, radioStations })
+assert.match(radioList.innerHTML, /class="card" data-id="radio-encoded-jazz" data-type="track" data-play-on-click/)
+assert.match(radioList.innerHTML, /role="button" tabindex="0" aria-label="Add to queue · Jazz &amp; News"/)
+assert.match(radioList.innerHTML, /class="thumbnail"[\s\S]*play_circle/)
+assert.match(radioList.innerHTML, /Jazz &amp; News/)
+assert.match(radioList.innerHTML, /Pop &lt;Radio&gt;/)
+assert.match(radioList.innerHTML, /src="https:\/\/example\.test\/jazz\.png"[^>]+referrerpolicy="no-referrer"/)
+assert.match(radioList.innerHTML, /src="\/static\/img\/notFound\.png"/)
+assert.doesNotMatch(radioList.innerHTML, /http:\/\/example|No track|data-radio-type/)
+assert.equal(radioStatus.hidden, true)
+assert.doesNotMatch(api.buildTrackCardHtml(track), /data-play-on-click/)
+const liveTrack = { ...track, isStream: true, length: Number.MAX_SAFE_INTEGER }
+assert.match(api.buildTrackRowHtml(1, liveTrack), /<p>Live<\/p>/)
+assert.doesNotMatch(api.buildQueueTrackHtml(liveTrack), /\d{6,}:/)
+api.closeBot(radioPlayer, {})
+assert.equal(radioList.innerHTML, "")
+assert.equal(radioStatus.textContent, "Connecting")
+api.initBot(radioPlayer, { ...firstBot, radioStations: [] })
+assert.equal(radioStatus.textContent, "No stations")
 context.$ = previousJQuery
 
 const utf = text => Buffer.concat([Buffer.from([0, Buffer.byteLength(text)]), Buffer.from(text)])

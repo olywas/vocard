@@ -61,6 +61,7 @@ from .language import LangHandler
 from .views import InteractiveController
 from .utils import format_ms, dispatch_message
 from .audio_sources import validate_track_source
+from .radio import playback_id, STATIONS
 
 if TYPE_CHECKING:
     from .ipc import IPCClient
@@ -166,6 +167,7 @@ class Player(VoiceProtocol):
 
         self._node = NodePool.get_node()
         self._current: Optional[Track] = None
+        self._next_lock = asyncio.Lock()
         self._filters: Filters = Filters()
         self._paused: bool = False
         self._is_connected: bool = False
@@ -424,7 +426,9 @@ class Player(VoiceProtocol):
         if isinstance(event, TrackEndEvent) and event.reason != "replaced":
             self._current = None
 
-        if isinstance(event, TrackExceptionEvent) and event.exception["message"] == "This content isn’t available.":
+        if isinstance(event, TrackExceptionEvent) and self._current and self._current.source == "http":
+            await self._radio_failure(self._current, "stream")
+        if isinstance(event, TrackExceptionEvent) and event.exception.get("message") == "This content isn’t available.":
             if self._node.yt_ratelimit:
                 await self._node.yt_ratelimit.flag_active_token()
 
@@ -435,8 +439,30 @@ class Player(VoiceProtocol):
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) dispatched event {event_type}.")
 
+    async def _radio_failure(self, track, stage):
+        reference = uuid4().hex
+        station = next((row["id"] for row in STATIONS.values() if row["url"] == track.identifier), "custom")
+        self._logger.warning("RADIO_STREAM_UNAVAILABLE id=%s version=%s component=player stage=%s station=%s",
+                             reference, Config().version, stage, station)
+        if self.queue._repeat.mode != LoopType.OFF:
+            await self.set_repeat(LoopType.OFF)
+        if not self._ipc_client.is_connected:
+            return
+        msg = "RADIO_STREAM_UNAVAILABLE: the station is not responding. Try another station or retry later. Reference {0}."
+        payload = {"op": "errorMsg", "level": "error", "msg": msg.format(reference),
+                   "msgId": msg, "msgArgs": [reference]}
+        if self.is_ipc_connected:
+            await self.send_ws(payload)
+        elif track.requester:
+            # The first click can auto-connect before initPlayer subscribes the room.
+            await self._ipc_client.send({**payload, "userId": str(track.requester.id)})
+
     async def do_next(self):
-        """Processes the next track in the queue."""
+        """Only one caller may advance the queue while a stream is resolving."""
+        async with self._next_lock:
+            await self._start_next()
+
+    async def _start_next(self):
         if self._current or self.is_playing or not self.channel:
             return
 
@@ -457,25 +483,30 @@ class Player(VoiceProtocol):
         self.shuffle_votes.clear()
         self.stop_votes.clear()
 
-        track = self.queue.get()
+        while True:
+            track = self.queue.get()
+            if not track:
+                if self.autoplay and await self.get_recommendations():
+                    continue
+                if self.queue.is_empty:
+                    self._schedule_inactive_cleanup_timer()
+                break
 
-        if not track:
-            if self.autoplay and await self.get_recommendations():
-                return await self.do_next()
-            if self.queue.is_empty:
-                self._schedule_inactive_cleanup_timer()
-        else:
             try:
                 await self.play(track, start=track.position)
             except Exception as e:
-                self._logger.error(f"Something went wrong while playing music in {self.guild.name}({self.guild.id})", exc_info=e)
-                await asyncio.sleep(5)
-                return await self.do_next()
+                if track.source == "http":
+                    await self._radio_failure(track, type(e).__name__)
+                else:
+                    self._logger.error(f"Something went wrong while playing music in {self.guild.name}({self.guild.id})", exc_info=e)
+                    await asyncio.sleep(5)
+                continue
 
             if not track.requester.bot:
                 self._bot.loop.create_task(MongoDBHandler.update_user(track.requester.id, {
                     "$push": {"history": {"$each": [track.track_id], "$slice": -25}}
                 }))
+            break
 
         await self.invoke_controller()
         await self.update_voice_status()
@@ -651,7 +682,7 @@ class Player(VoiceProtocol):
         validate_track_source(track.info, track.track_id, track._radio_approval)
         start_position = int(start or 0)
         data = {
-            "encodedTrack": track.track_id,
+            "encodedTrack": await playback_id(self._node, track),
             "position": str(start_position)
         }
 

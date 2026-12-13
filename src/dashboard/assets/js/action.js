@@ -150,7 +150,7 @@ function buildPlaylistHtml(dataId, playlist, type) {
     if (playlist?.tracks) {
         decodedTracks = playlist.tracks.map((trackId) => {
             const track = decode(trackId) // Decode the track once
-            totalTime += track.length // Add to totalTime
+            if (!track.isStream) totalTime += track.length
             return track // Store the decoded track
         })
     }
@@ -232,16 +232,19 @@ function buildTrackRowHtml(index, track) {
             </div>
         </div>
         <div class="right">
-            <p>${msToReadableTime(track.length)}</p>
+            <p>${track.isStream ? escapeHtml(localeTexts.live) : msToReadableTime(track.length)}</p>
             <span class="material-symbols-outlined clickable">more_horiz</span>
         </div>
     </div>`
 }
 
 function buildTrackCardHtml(track) {
-    return `<div class="card" data-id="${escapeHtml(track.trackId)}" data-type="track">
+    const action = track.playOnClick
+        ? ` data-play-on-click role="button" tabindex="0" aria-label="${escapeHtml(localeTexts.context.addToQueue)} · ${escapeHtml(track.title)}"`
+        : ""
+    return `<div class="card" data-id="${escapeHtml(track.trackId)}" data-type="track"${action}>
         <div class="thumbnail">
-            <img src="${escapeHtml(imageUrl(track.artworkUrl, "/static/img/notFound.png"))}" alt="" loading="lazy" decoding="async">
+            <img src="${escapeHtml(imageUrl(track.artworkUrl, "/static/img/notFound.png"))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">
             <span class="material-symbols-outlined filled">play_circle</span>
         </div>
         <div class="track-info">
@@ -578,6 +581,11 @@ $(document).ready(function () {
         if (isInputField) return
 
         const { key, altKey, ctrlKey, metaKey } = e
+        if ($target.is("#menu-radio-page, [data-play-on-click]") && (key === "Enter" || key === " ")) {
+            e.preventDefault()
+            if (!e.originalEvent?.repeat) e.target.click()
+            return
+        }
 
         const keyMap = {
             focusSearch: "k",
@@ -797,6 +805,11 @@ $(document).ready(function () {
                     return buildExplorePage()
                 }
 
+                if (pageName == "radio-page") {
+                    player.library.renderRadioStations()
+                    return changePage(pageName, true, false)
+                }
+
                 if (pageName == "create-playlist") {
                     if (player.selectedBot == undefined) {
                         return player.tm.showToast("error", localeTexts.errors.noPlayerError)
@@ -901,7 +914,9 @@ $(document).ready(function () {
             const clickedBtn = $target.hasClass("material-symbols-outlined")
 
             if (cardType == "track") {
-                if (clickedBtn) {
+                const playCover = $card.is("[data-play-on-click]")
+                if (playCover && e.detail > 1) return
+                if (clickedBtn || playCover) {
                     player.send({
                         op: "addTracks",
                         tracks: [cardId],
@@ -1600,7 +1615,9 @@ $(document).ready(function () {
 
             if (cardType == "track") {
                 options = { selectedTrackId: cardId }
-                menuItems = ["playNow", "playNext", "AddToQueue", "getRecommendation", "getLyrics", "playlistAddTrack", "copyLink"]
+                menuItems = $card.is("[data-play-on-click]")
+                    ? ["playNow", "playNext", "addToQueue", "playlistAddTrack", "copyLink"]
+                    : ["playNow", "playNext", "AddToQueue", "getRecommendation", "getLyrics", "playlistAddTrack", "copyLink"]
             } else if (cardType == "playlist") {
                 options = { selectedplaylisthref: $card.data("href") }
                 menuItems = ["AddToQueue", "playlistCreate", "copyLink"]
@@ -1795,7 +1812,7 @@ $(document).ready(function () {
                         <div class="track-info">
                             <p class="small">${localeTexts.track.track}</p>
                             <h1 class="large">${escapeHtml(decodedTrack.title)}</h1>
-                            <p class="middle">${escapeHtml(decodedTrack.author)} • ${msToReadableTime(decodedTrack.length)}</p>
+                            <p class="middle">${escapeHtml(decodedTrack.author)} • ${decodedTrack.isStream ? escapeHtml(localeTexts.live) : msToReadableTime(decodedTrack.length)}</p>
                         </div>
                     </div>
                     <div class="actions">

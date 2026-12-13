@@ -64,7 +64,10 @@ async def login(client, stack, code):
     async with client.get(BASE + "/static/css/dashboard-style.css", headers=headers, allow_redirects=False) as response:
         assert response.status == 200 and "#bot-not-found" in await response.text()
     ws = await stack.enter_async_context(client.ws_connect(BASE + "/ws_user", headers=headers, origin="https://" + HOST))
-    assert (await receive(ws, "initBot"))["botId"] == BOT
+    bot = await receive(ws, "initBot")
+    assert bot["botId"] == BOT
+    stations = {row["id"]: row["trackId"] for row in bot["radioStations"]}
+    assert {"rmf-fm", "radio-zet", "radio-357", "fip"} <= stations.keys()
     await ws.send_json({"op": "updateSelectedBot", "botId": BOT})
     # Profile lookup runs independently, so either reply may arrive first.
     initial = [await ws.receive_json(timeout=14) for _ in range(2)]
@@ -74,7 +77,7 @@ async def login(client, stack, code):
     assert replies["initUser"]["data"]["history"] == []
     state = replies["initPlayer"]
     assert state["guildId"] == GUILD and not state["tracks"]
-    return ws
+    return ws, stations
 
 
 async def search(ws, query):
@@ -126,7 +129,9 @@ async def run():
         assert bot.ipc_client.is_connected and NodePool.get_node().is_connected
         player = create_player(bot)
         client = await stack.enter_async_context(aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()))
-        sockets = [await login(client, stack, code) for code in LISTENERS]
+        sessions = [await login(client, stack, code) for code in LISTENERS]
+        sockets = [ws for ws, _ in sessions]
+        assert sessions[0][1] == sessions[1][1]
         first, second = await asyncio.gather(
             search(sockets[0], "Daft Punk One More Time"),
             search(sockets[1], "The Weeknd Blinding Lights"),
@@ -159,7 +164,15 @@ async def run():
             assert state["currentQueuePosition"] == 1
             assert [(row["trackId"], row["requesterId"]) for row in state["tracks"]] == list(
                 zip((first, second), LISTENERS.values()))
-        print("OK: 2 sessions, nginx, Discord fixture, WebSocket, IPC, actual searches, chart, home, queue and requesters.")
+        station = sessions[1][1]["rmf-fm"]
+        await sockets[1].send_json({"op": "addTracks", "tracks": [station], "type": "addToQueue"})
+        for observer in sockets:
+            event = await receive(observer, "addTrack")
+            assert event["tracks"] == [station] and event["requesterId"] == LISTENERS["test-other"]
+        assert player.current.track_id == first and player.queue._position == 1
+        queued = player.queue._queue[-1]
+        assert queued.track_id == station and queued.is_stream and queued.title == "RMF FM"
+        print("OK: 2 sessions, nginx, Discord fixture, WebSocket, IPC, actual searches, chart, home, radio, queue and requesters.")
         # Let the external runner check the listener addresses and restart behavior.
         await asyncio.sleep(240)
 

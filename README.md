@@ -8,7 +8,7 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 |---|---|
 | YouTube i YouTube Music | Wpisz tytuł, wykonawcę lub link. W podstawowej konfiguracji nie potrzebujesz klucza YouTube Data API. |
 | Spotify | Po dodaniu kluczy panel automatycznie przeszukuje też Spotify. Możesz wkleić link. Bot pobiera metadane i szuka nagrania na YouTube. |
-| Radio internetowe | Wklej dokładny adres strumienia dopuszczony przez administratora. Domyślne stacje to Radio Nowy Świat i FIP. |
+| Radio internetowe | W zakładce **Radio** wybierz jedną z 16 polskich stacji lub FIP. Możesz też wkleić dopuszczony adres strumienia. |
 
 ## Instalacja na TrueNAS
 
@@ -78,7 +78,9 @@ Panel nie ma formularza do wprowadzania danych Discorda, kluczy Spotify ani list
 
 - **Spotify** — w [panelu dewelopera Spotify](https://developer.spotify.com/dashboard) wybierz aplikację Web API. W [Settings](https://developer.spotify.com/personal/documentation/web-api/tutorials/getting-started) skopiuj **Client ID** do `SPOTIFY_CLIENT_ID` oraz **View client secret** do `SPOTIFY_CLIENT_SECRET`. Wpisz obie wartości w `vocard.env` lub uzupełnij oba pola w prywatnym YAML-u. Możesz zostawić oba puste i uzupełnić je później.
 - **YouTube i YouTube Music** — w tej konfiguracji nie trzeba tworzyć klucza Google ani wpisywać danych konta. Wyszukiwanie i odtwarzanie zależą od dostępności usług i konkretnego nagrania.
-- **Radio** — ustaw `VOCARD_RADIO_URLS` na listę pełnych, zaufanych adresów strumieni oddzielonych przecinkiem. Własna lista zastępuje domyślną. Do pierwszej próby możesz wkleić `https://icecast.radiofrance.fr/fip-midfi.mp3`.
+- **Radio** działa od razu. Dołącz do kanału głosowego, otwórz **Radio** i wybierz stację. Jeśli coś już gra, stacja trafia na koniec kolejki. DJ lub administrator może użyć **Odtwórz teraz**. Radio nadaje bez końca, więc użyj **Pomiń**, aby przejść do następnego utworu.
+- [Katalog stacji](src/bot/voicelink/stations.json) zawiera między innymi RMF FM, Radio ZET, ESKĘ, VOX FM, TOK FM, Radio 357 i Radio Nowy Świat. Panel pobiera loga z [MyRadioOnline](https://myradioonline.pl/) i [Radio France](https://charte.radiofrance.fr/fip.php). Jeśli logo się nie załaduje, zobaczysz domyślną okładkę. Stacje mogą zmieniać adresy lub ograniczać dostęp regionalnie.
+- Opcjonalne `VOCARD_RADIO_URLS` **zastępuje** listę domyślną. Podaj zaufane pełne adresy oddzielone przecinkiem. W zakładce widać stacje z katalogu, których adres jest na Twojej liście. Inny dopuszczony adres wklej do wyszukiwarki. Używaj publicznych strumieni bez prywatnych tokenów.
 
 Po edycji `vocard.env` uruchom aplikację ponownie. Nie udostępniaj jej katalogu przez WWW. Ogranicz ruch kontenera do sieci administracyjnej i usług LAN. Wszystkie procesy pracują w jednym kontenerze pod tym samym użytkownikiem. Współdzielą zasoby i uprawnienia do katalogu danych.
 

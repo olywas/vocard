@@ -236,6 +236,66 @@ class IpcTests(unittest.IsolatedAsyncioTestCase):
         self.user.voice = SimpleNamespace(channel=channel)
         return channel, bot_permissions, member_permissions
 
+    async def radio(self, station="rmf-fm", action="addToQueue"):
+        from voicelink.radio import STATIONS, station_track
+        await process_methods(self.ipc, self.bot, {
+            "userId": str(MEMBER_ID), "op": "addTracks", "type": action,
+            "tracks": [station_track(STATIONS[station])],
+        })
+
+    async def test_station_catalogue_never_discloses_custom_streams(self):
+        allowed = {"https://icecast.radiofrance.fr/fip-midfi.mp3", "https://example.invalid/private"}
+        with patch.object(Config(), "radio_urls", allowed):
+            await process_methods(self.ipc, self.bot, {"op": "initBot", "userId": str(MEMBER_ID)})
+        catalogue = self.ipc.send.await_args.args[0]["radioStations"]
+        self.assertEqual([station["id"] for station in catalogue], ["fip"])
+        self.assertEqual(set(catalogue[0]), {"id", "name", "genre", "logo", "trackId"})
+        self.assertEqual(Track.decode(catalogue[0]["trackId"])["title"], "FIP")
+
+    async def test_disabled_station_cannot_be_queued_from_a_stale_card(self):
+        channel, _, _ = self.private_channel()
+        player = self.guild.voice_client = SimpleNamespace(channel=channel, add_track=AsyncMock())
+        with patch.object(Config(), "radio_urls", set()):
+            await self.radio()
+        self.assertIn("AUDIO_SOURCE_NOT_ALLOWED", self.ipc.send.await_args.args[0]["msg"])
+        player.add_track.assert_not_awaited()
+
+    async def test_radio_needs_voice_and_uses_only_the_configured_track(self):
+        with patch.object(Config(), "radio_urls", {"https://rs201-krk.rmfstream.pl/rmf_fm"}):
+            self.user.voice = None
+            await self.radio()
+            self.assertIn("IPC_VOICE_CHANNEL_REQUIRED", self.ipc.send.await_args.args[0]["msg"])
+            channel, _, _ = self.private_channel()
+            player = SimpleNamespace(add_track=AsyncMock(), do_next=AsyncMock(), is_playing=False)
+            channel.connect.return_value = player
+            with (
+                patch.object(MongoDBHandler, "get_settings", new=AsyncMock(return_value={})),
+                patch("voicelink.ipc.methods.Player", return_value=player),
+            ):
+                await self.radio()
+            channel.connect.assert_awaited_once()
+            track = player.add_track.await_args.args[0][0]
+            self.assertIs(track.requester, self.user)
+            self.assertEqual(track.uri, "https://rs201-krk.rmfstream.pl/rmf_fm")
+            self.assertEqual(Track.decode(track.track_id)["title"], "RMF FM")
+            self.assertTrue(track.is_stream)
+            player.do_next.assert_awaited_once()
+
+    async def test_radio_joins_queue_without_stopping_or_granting_dj_rights(self):
+        channel, _, _ = self.private_channel()
+        player = self.guild.voice_client = SimpleNamespace(
+            channel=channel, is_playing=True, stop=AsyncMock(), do_next=AsyncMock(),
+            add_track=AsyncMock(), is_privileged=Mock(return_value=False),
+        )
+        with patch.object(Config(), "radio_urls", {"https://icecast.radiofrance.fr/fip-midfi.mp3"}):
+            await self.radio("fip")
+            await self.radio("fip", "forcePlay")
+            self.assertIn("DJ", self.ipc.send.await_args.args[0]["msg"])
+            await self.radio("fip", "addNext")
+        player.add_track.assert_awaited_once()
+        player.stop.assert_not_awaited()
+        player.do_next.assert_not_awaited()
+
     async def test_panel_add_tracks_connects_to_the_members_private_voice_channel(self):
         channel, _, _ = self.private_channel()
         player = SimpleNamespace(add_track=AsyncMock(), do_next=AsyncMock(), is_playing=False)
@@ -446,6 +506,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             members=[SimpleNamespace(id=MEMBER_ID, bot=False), SimpleNamespace(id=444, bot=True)],
         )
         player = Player.__new__(Player)
+        player._next_lock = asyncio.Lock()
         player.channel = channel
         player._guild = SimpleNamespace(id=GUILD_ID, name="Test", get_channel=Mock(return_value=channel))
         player._node = SimpleNamespace()
@@ -600,6 +661,61 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(player.position, 25_500)
         self.assertEqual(player._last_ping_update, 99_000)
         player._ipc_client.send.assert_awaited_once_with({"op": "updatePosition", "position": 25_000, "guildId": str(GUILD_ID)})
+
+    def make_radio_player(self):
+        from voicelink.radio import STATIONS, station_track
+        player = self.make_timed_player()
+        player._current = None
+        player._track_is_stuck = False
+        player.guild.me = SimpleNamespace(voice=True)
+        player.queue = Queue(30, False, player.get_msg)
+        player.invoke_controller = AsyncMock()
+        player.update_voice_status = AsyncMock()
+        for key in ("radio-357", "rmf-fm"):
+            encoded = station_track(STATIONS[key])
+            player.queue.put(Track(track_id=encoded, info=Track.decode(encoded),
+                                   requester=SimpleNamespace(bot=True, id=MEMBER_ID)))
+        return player
+
+    async def test_concurrent_requests_cannot_skip_a_resolving_station(self):
+        player = self.make_radio_player()
+        first, second = player.queue._queue
+        resolving, ready = asyncio.Event(), asyncio.Event()
+
+        async def resolve(node, track):
+            if track is first:
+                resolving.set()
+                await ready.wait()
+            return track.track_id
+
+        with patch.object(Config(), "radio_urls", {first.uri, second.uri}), patch("voicelink.player.playback_id", resolve):
+            start = asyncio.create_task(player.do_next())
+            await asyncio.wait_for(resolving.wait(), 1)
+            concurrent = asyncio.create_task(player.do_next())
+            await asyncio.sleep(0)
+            ready.set()
+            await asyncio.wait_for(asyncio.gather(start, concurrent), 1)
+        self.assertIs(player.current, first)
+        self.assertIs(player.queue.get(), second)
+        player.send.assert_awaited_once()
+
+    async def test_failed_radio_before_subscription_notifies_requester_and_plays_next(self):
+        player = self.make_radio_player()
+        player._ipc_connection = False
+        first, second = player.queue._queue
+        with (
+            patch.object(Config(), "radio_urls", {first.uri, second.uri}),
+            patch("voicelink.player.playback_id", side_effect=[TimeoutError(), second.track_id]),
+        ):
+            await asyncio.wait_for(player.do_next(), 1)
+        self.assertIs(player.current, second)
+        player._ipc_client.send.assert_awaited_once()
+        payload = player._ipc_client.send.await_args.args[0]
+        self.assertEqual(payload["op"], "errorMsg")
+        self.assertEqual(payload["userId"], str(MEMBER_ID))
+        self.assertIn("RADIO_STREAM_UNAVAILABLE", payload["msg"])
+        self.assertNotIn(first.uri, payload["msg"])
+        self.assertIn(payload["msgArgs"][0], payload["msg"])
 
     async def test_queued_track_update_starts_from_the_track_position(self):
         for connected in (True, False):
@@ -783,6 +899,23 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             "sourceName": "http",
             "isStream": True,
         }
+
+    async def test_live_redirect_is_resolved_for_playback_without_changing_the_shared_station(self):
+        from voicelink.radio import STATIONS, station_track
+        station = STATIONS["radio-357"]
+        encoded = station_track(station)
+        track = Track(track_id=encoded, info=Track.decode(encoded), requester=None)
+        target = "https://cdn.example/live"
+        stream_info = {**track.info, "identifier": target, "uri": target}
+        self.node.send.return_value = {"loadType": "track", "data": {"encoded": "temporary", "info": stream_info}}
+        self.node.get_tracks = lambda *a, **kw: Node.get_tracks(self.node, *a, **kw)
+        self.node.yt_ratelimit = None
+        player = SimpleNamespace(_node=self.node, send=AsyncMock(), guild=SimpleNamespace(name="Test", id=GUILD_ID), _logger=Mock())
+        with patch.object(Config(), "radio_urls", {station["url"]}):
+            await Player.play(player, track)
+        self.assertEqual(player.send.await_args.kwargs["data"]["encodedTrack"], "temporary")
+        self.assertEqual(track.track_id, encoded)
+        self.assertEqual(track.uri, station["url"])
 
     async def test_forwards_exact_radio_and_music_links_to_lavalink(self):
         for url in (RADIO_URL, "https://youtu.be/example", "https://open.spotify.com/track/example"):

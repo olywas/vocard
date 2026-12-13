@@ -24,7 +24,10 @@ LOOPBACK = "127.0.0.1"
 REQUIRED = ("VOCARD_DOMAIN", "VOCARD_CLIENT_ID", "VOCARD_GUILD_ID", "VOCARD_TOKEN", "VOCARD_CLIENT_SECRET")
 SPOTIFY = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
 RADIO = "VOCARD_RADIO_URLS"
-DEFAULT_RADIO = "https://stream.rcs.revma.com/ypqt40u0x1zuv,https://icecast.radiofrance.fr/fip-midfi.mp3"
+STATIONS_FILE = Path(__file__).resolve().parents[1] / "bot" / "voicelink" / "stations.json"
+if not STATIONS_FILE.is_file():  # Source checkout
+    STATIONS_FILE = Path(__file__).resolve().parents[1] / "src" / "bot" / "voicelink" / "stations.json"
+DEFAULT_RADIO = ",".join(station["url"] for station in json.loads(STATIONS_FILE.read_text("utf-8")))
 SECRET_NAMES = ("mongo_admin", "mongo_app", "audio", "ipc", "session")
 CIPHER_PATH = "/tmp/yt-server"
 SHUTDOWN_GRACE_SECONDS = 30
@@ -172,7 +175,7 @@ def load_secrets(config, *, create=False):
 def child_environments(values, passwords):
     common = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
     common.update(HOME="/tmp", TMPDIR="/tmp")
-    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": "1.0.9"}
+    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": "1.1.0"}
     discord_ids = {"CLIENT_ID": values["VOCARD_CLIENT_ID"], "VOCARD_GUILD_ID": values["VOCARD_GUILD_ID"]}
     return {
         "mongo": common,

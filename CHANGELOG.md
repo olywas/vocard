@@ -1,5 +1,11 @@
 # Zmiany w tym forku
 
+## 1.1.0 · 13 grudnia 2026
+
+- W menu między **Odkrywaj** a **Serwer** znajdziesz **Radio**. Kliknij okładkę jednej z 16 polskich stacji lub FIP, aby dodać ją do wspólnej kolejki. DJ może też od razu przełączyć odtwarzanie.
+- W kolejce i historii widać nazwę stacji. Panel korzysta z istniejących uprawnień kanału głosowego. Własna lista adresów nadal zastępuje domyślne stacje.
+- Bez zmian w YAML-u, katalogu danych ani wersjach silnika audio.
+
 ## 1.0.9 · 13 grudnia 2026
 
 - Jeśli kolejka odrzuci żądanie natychmiastowego odtwarzania, bieżący utwór gra dalej. Dotyczy komendy `/forceplay` oraz panelu, gdy wszystkie wybrane utwory są duplikatami.
