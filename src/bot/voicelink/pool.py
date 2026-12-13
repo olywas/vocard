@@ -30,8 +30,10 @@ import logging
 
 from discord import Client, Member
 from discord.ext.commands import Bot
+from time import monotonic, time
 from typing import Dict, Optional, Union, List, Any, TYPE_CHECKING
 from urllib.parse import quote
+from uuid import uuid4
 
 from . import (
     __version__
@@ -58,6 +60,22 @@ if TYPE_CHECKING:
     from .player import Player
 
 NODE_VERSION = "v4"
+AUDIO_STATS_LOG_INTERVAL_SECONDS = 55
+AUDIO_PING_MAX_AGE_MS = 30_000
+AUDIO_FRAME_DEFICIT_THRESHOLD = 5  # 100 ms total in a minute, not necessarily consecutive.
+
+
+def _read_stat_count(value: Any, *, allow_negative: bool = False) -> int | None:
+    if type(value) is int and (value >= 0 or allow_negative):
+        return value
+    return None
+
+
+def _format_stat_load(value: Any) -> str:
+    if type(value) in (float, int) and 0 <= value <= 1:
+        return f"{value:.3f}"
+    return "unknown"
+
 
 class Node:
     """The base class for a node.
@@ -90,6 +108,7 @@ class Node:
         self._secure: bool = secure
         self._logger: Optional[logging.Logger] = logger
         self._stats: Optional[NodeStats] = None
+        self._last_audio_stats_log: float | None = None
 
         self._websocket_uri: str = f"{'wss' if self._secure else 'ws'}://{self._host}:{self._port}/" + NODE_VERSION + "/websocket"
         self._rest_uri: str = f"{'https' if self._secure else 'http'}://{self._host}:{self._port}"
@@ -225,6 +244,8 @@ class Node:
                 self._logger.error(f"Reconnection failed: {e}")
 
     async def _handle_payload(self, data: dict) -> None:
+        if not isinstance(data, dict):
+            return
         op = data.get("op", None)
         if not op:
             return
@@ -233,7 +254,7 @@ class Node:
             self._session_id = data.get("sessionId")
 
         if op == "stats":
-            self._stats = NodeStats(data)
+            self._handle_stats(data)
             return
 
         if "guildId" in data:
@@ -244,6 +265,52 @@ class Node:
             await player._dispatch_event(data)
         elif op == "playerUpdate":
             await player._update_state(data)
+
+    def _handle_stats(self, data: dict) -> None:
+        memory = data.get("memory")
+        cpu = data.get("cpu")
+        stats = {
+            **data,
+            "memory": memory if isinstance(memory, dict) else {},
+            "cpu": cpu if isinstance(cpu, dict) else {},
+        }
+        self._stats = NodeStats(stats)
+        if self._logger is None or not _read_stat_count(self._stats.players_active):
+            return
+
+        active_players = [player for player in self._players.values() if player.is_playing and not player.is_paused]
+        if not active_players:
+            return
+
+        now = monotonic()
+        if self._last_audio_stats_log is not None and now - self._last_audio_stats_log < AUDIO_STATS_LOG_INTERVAL_SECONDS:
+            return
+        self._last_audio_stats_log = now
+
+        frames = data.get("frameStats")
+        if not isinstance(frames, dict):
+            frames = {}
+        sent = _read_stat_count(frames.get("sent"))
+        nulled = _read_stat_count(frames.get("nulled"))
+        deficit = _read_stat_count(frames.get("deficit"), allow_negative=True)
+
+        # Player.ping is rounded in seconds and cannot represent missing samples.
+        now_ms = time() * 1_000
+        discord_ping_ms = max((
+            ping for player in active_players
+            if 0 <= now_ms - player._last_ping_update <= AUDIO_PING_MAX_AGE_MS
+            if (ping := _read_stat_count(player._ping)) is not None
+        ), default=None)
+        values = (
+            sent, nulled, deficit, _format_stat_load(self._stats.cpu_process_load),
+            _format_stat_load(self._stats.cpu_system_load), discord_ping_ms,
+        )
+        message = "version=%s sent=%s nulled=%s deficit=%s jvm_load=%s system_load=%s discord_ping_ms=%s"
+        fields = (os.getenv("VOCARD_RELEASE", "dev"),) + tuple("unknown" if value is None else value for value in values)
+        if (nulled is not None and nulled > 0) or (deficit is not None and deficit >= AUDIO_FRAME_DEFICIT_THRESHOLD):
+            self._logger.warning("AUDIO_FRAME_GAP id=%s " + message, uuid4().hex, *fields)
+        else:
+            self._logger.info("AUDIO_PLAYBACK_STATS " + message, *fields)
 
     async def send(self, method: RequestMethod, query: str, data: Union[dict, str] = {}) -> dict:
         if not self._available:

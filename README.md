@@ -76,6 +76,17 @@ Panel nie ma formularza do wprowadzania danych Discorda, kluczy Spotify ani list
 
 Po edycji `vocard.env` uruchom aplikację ponownie. Nie udostępniaj jej katalogu przez WWW. Ogranicz ruch kontenera do sieci administracyjnej i usług LAN. Wszystkie procesy pracują w jednym kontenerze pod tym samym użytkownikiem. Współdzielą zasoby i uprawnienia do katalogu danych.
 
+## Dźwięk i krótkie przerwy
+
+Panel przez HTTPS i WebSocket wysyła polecenia. Lavalink pobiera nagranie na serwerze i wysyła dźwięk przez UDP do Discorda. Możesz zamknąć kartę w trakcie utworu. Rozszerzenie przeglądarki, takie jak uBlock Origin, nie filtruje tego strumienia. Bot nie uruchamia odtwarzacza WWW YouTube. Reklam nagranych w samym materiale nie pomija.
+
+Przy głośności **100% w panelu** i wyłączonych efektach Lavaplayer może [przekazać zgodny Opus bez ponownego kodowania](https://github.com/lavalink-devs/lavaplayer/tree/2.2.7). Jeśli chcesz ściszyć muzykę tylko dla siebie, zmień głośność bota u siebie w Discordzie. Suwak panelu działa dla całego kanału.
+
+Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. W logach aplikacji w TrueNAS wyszukaj `AUDIO_`. Warto porównać chwilę przerwy u dwóch słuchaczy. Wpisy dotyczą poprzedniej pełnej minuty i pojawiają się podczas odtwarzania.
+
+- `AUDIO_PLAYBACK_STATS` podaje liczbę ramek, obciążenie i ostatni ping połączenia głosowego w ms. `unknown` oznacza brak pomiaru, np. na początku odtwarzania.
+- `AUDIO_FRAME_GAP` z identyfikatorem `id` oznacza przynajmniej jedną pustą ramkę (`nulled`) lub niedobór co najmniej pięciu ramek w minucie (`deficit`). To sygnał do sprawdzenia źródła, obciążenia i pauz JVM. [Liczniki Lavalinka](https://lavalink.dev/api/websocket#frame-stats) nie potwierdzają dostarczenia pakietów do słuchaczy. Przy prawidłowych licznikach porównaj ten sam kanał z innym źródłem.
+
 ## Aktualizacja i kopia danych
 
 Przy aktualizacji samego obrazu możesz zachować działający YAML. Jeśli przechodzisz na nowy przykład, zachowaj katalog danych i ustawienia, a w reverse proxy zmień cel na `http://ADRES_LAN_NAS:47825`.

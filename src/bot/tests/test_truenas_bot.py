@@ -449,6 +449,90 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         player.send = AsyncMock()
         return player
 
+    def make_timed_player(self):
+        player = self.make_player()
+        player._is_connected = True
+        player._paused = False
+        player._current = Track(
+            track_id="timed-track", requester=SimpleNamespace(bot=True),
+            info={"length": 60_000, "position": 7_000, "sourceName": "youtube", "identifier": "example", "uri": "https://youtu.be/example"},
+        )
+        player._last_update = 100_000
+        player._last_ping_update = 99_000
+        player._last_position = 12_000
+        player._ipc_connection = True
+        player._node.yt_ratelimit = None
+        for votes in ("pause", "resume", "skip", "previous", "shuffle", "stop"):
+            setattr(player, f"{votes}_votes", set())
+        return player
+
+    async def test_seek_returns_the_requested_position_and_reanchors_before_the_next_sample(self):
+        player = self.make_timed_player()
+        with patch("voicelink.player.time.time", return_value=101) as clock:
+            self.assertEqual(await player.seek(25_000), 25_000)
+            self.assertEqual(player.position, 25_000)
+            clock.return_value = 101.5
+            self.assertEqual(player.position, 25_500)
+        self.assertEqual(player._last_ping_update, 99_000)
+        player._ipc_client.send.assert_awaited_once_with({"op": "updatePosition", "position": 25_000, "guildId": str(GUILD_ID)})
+
+    async def test_queued_track_update_starts_from_the_track_position(self):
+        for connected in (True, False):
+            with self.subTest(connected=connected):
+                player = self.make_timed_player()
+                track, player._current = player.current, None
+                player._is_connected = connected
+                player.guild.me = SimpleNamespace(voice=True)
+                player.queue = SimpleNamespace(get=Mock(return_value=track), _position=2)
+                player._track_is_stuck = False
+                player.invoke_controller = AsyncMock()
+                player.update_voice_status = AsyncMock()
+
+                with patch("voicelink.player.time.time", return_value=101):
+                    await asyncio.wait_for(player.do_next(), 1)
+                    self.assertEqual(player.position, 7_000 if connected else 0)
+                self.assertEqual(player._last_ping_update, 99_000)
+                self.assertEqual(player._ipc_client.send.await_args.args[0]["currentPosition"], 7_000)
+
+    async def test_paused_clock_freezes_at_the_confirmed_position_and_resume_ignores_paused_time(self):
+        player = self.make_timed_player()
+        player.send.side_effect = [{"state": {"position": 13_120}}, {}]
+        with patch("voicelink.player.time.time", return_value=101) as clock:
+            self.assertTrue(await player.set_pause(True))
+            clock.return_value = 150
+            self.assertEqual(player.position, 13_120)
+            self.assertFalse(await player.set_pause(False))
+            clock.return_value = 151
+            self.assertEqual(player.position, 14_120)
+        self.assertEqual(player._last_ping_update, 99_000)
+        self.assertEqual([entry.args[0]["currentPosition"] for entry in player._ipc_client.send.await_args_list], [13_120, 13_120])
+
+    async def test_failed_controls_leave_the_position_and_pause_state_unchanged(self):
+        player = self.make_timed_player()
+        player.send.side_effect = RuntimeError("rejected")
+        with self.assertRaises(RuntimeError):
+            await player.seek(25_000)
+        with self.assertRaises(RuntimeError):
+            await player.set_pause(True)
+        self.assertFalse(player.is_paused)
+        self.assertEqual((player._last_position, player._last_update, player._last_ping_update), (12_000, 100_000, 99_000))
+        player._ipc_client.send.assert_not_awaited()
+
+    async def test_ping_sample_timestamp_changes_only_on_a_player_update(self):
+        player = self.make_timed_player()
+        with patch("voicelink.player.time.time", return_value=101) as clock:
+            await player._update_state({"state": {"connected": True, "position": 13_000, "ping": 14}})
+            clock.return_value = 103
+            await player.seek(5_000)
+        self.assertEqual(player._ping, 14)
+        self.assertEqual(player._last_ping_update, 101_000)
+        self.assertEqual(player._last_update, 103_000)
+
+    def test_running_clock_does_not_wrap_before_the_end_event(self):
+        player = self.make_timed_player()
+        with patch("voicelink.player.time.time", return_value=200):
+            self.assertEqual(player.position, player.current.length)
+
     async def test_lavalink_reconnect_restores_existing_voice_and_paused_playback(self):
         player = self.make_player()
         player._voice_state = {

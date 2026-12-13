@@ -1,5 +1,13 @@
 # Zmiany w tym forku
 
+## 1.0.5 · 13 grudnia 2026
+
+- Odtwarzacz może przygotować do 8 sekund nagrania z wyprzedzeniem. Kolejka wysyłki do Discorda pozostaje na 400 ms. Zwiększono jakość zmiany częstotliwości próbkowania. Złożoność kodera Opus pozostaje na poziomie 10.
+- Podczas odtwarzania YouTube klienci Android z obsługą Opus mają pierwszeństwo przed klientem TV wymagającym logowania.
+- Panel pokazuje właściwy czas po przewinięciu i zmianie utworu. Odświeżanie panelu na pauzie nie przesuwa już licznika.
+- Logi kontenera pokazują statystyki odtwarzania i ostrzeżenia o brakujących ramkach. [Jak sprawdzić przycięcia](README.md#dźwięk-i-krótkie-przerwy).
+- Dotychczasowy YAML TrueNAS i katalog danych pozostają bez zmian.
+
 ## 1.0.4 · 13 grudnia 2026
 
 - Wyszukiwarka wraca do wyglądu z oryginalnego Vocarda. Wpisz tytuł lub wklej link. Panel automatycznie szuka w YouTube i w skonfigurowanym Spotify.

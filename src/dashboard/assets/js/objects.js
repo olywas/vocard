@@ -487,6 +487,8 @@ const methods = {
     trackUpdate: function (player, data) {
         let track = player.updateCurrentQueuePos(data["currentQueuePosition"]);
         player.isPaused = data["isPaused"];
+        player.currentPosition = data.currentPosition ?? 0;
+        player.updateTime();
         if (track?.trackId != data["trackId"]) {
             player.send({ op: "initPlayer" });
         }
@@ -579,6 +581,7 @@ const methods = {
 
     updatePause: function (player, data) {
         player.isPaused = data["pause"];
+        player.currentPosition = data.currentPosition ?? player.currentPosition;
         player.tm.showToast(
             data["requesterId"],
             player.isPaused ? localeTexts.paused : localeTexts.resumed
@@ -597,6 +600,7 @@ const methods = {
             )
         );
         player.currentPosition = data.position;
+        player.updateTime();
     },
 
     updateVolume: function (player, data) {
@@ -1089,7 +1093,7 @@ class Player {
         this.socket.connect(this);
         this.socket.addMessageListener((msg) => this.handleMessage(msg));
         this.tm = new ToastManager(this);
-        this.timer = new Timer(() => this.updateTime(), 1000);
+        this.timer = new Timer(() => this.updateTime(1000), 1000);
         this.userId = null;
         this.isDJ = false;
         this.date = new Date();
@@ -1435,14 +1439,8 @@ class Player {
         );
     }
 
-    updateTime() {
+    updateTime(elapsedMs = 0) {
         const trackLength = this.currentTrack?.length ?? 0;
-
-        if (!this.currentTrack || this.currentPosition >= trackLength) {
-            this.startTime.text("00:00");
-            this.updateBar(this.positionBar, 0, 0);
-            return this.timer.stop();
-        }
 
         if (this.currentTrack?.isStream) {
             this.startTime.text("∞");
@@ -1450,7 +1448,15 @@ class Player {
             return this.timer.stop();
         }
 
-        this.currentPosition += 1000;
+        if (!trackLength) {
+            this.startTime.text("00:00");
+            this.updateBar(this.positionBar, 0, 0);
+            return this.timer.stop();
+        }
+
+        if (!this.isPaused) {
+            this.currentPosition = Math.min(trackLength, this.currentPosition + elapsedMs);
+        }
         this.startTime.text(msToReadableTime(this.currentPosition));
 
         const time = (this.currentPosition / trackLength) * 500;

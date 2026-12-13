@@ -12,10 +12,11 @@ plugins:
         remoteCipher:
             url: "http://127.0.0.1:8001"
         clients:
-            - TV
             - MUSIC
             - ANDROID_VR
             - ANDROID_MUSIC
+            # TV normally requires sign-in. Keep it as a fallback for playback.
+            - TV
             - WEB
             - WEBEMBEDDED
             - TVHTML5_SIMPLY
@@ -95,9 +96,10 @@ lavalink:
             lowPass: true
         nonAllocatingFrameBuffer: false
         bufferDurationMs: 400
-        frameBufferDurationMs: 5000
+        # Source read-ahead only. Leave the outgoing voice queue at 400 ms.
+        frameBufferDurationMs: 8000
         opusEncodingQuality: 10
-        resamplingQuality: LOW
+        resamplingQuality: HIGH
         trackStuckThresholdMs: 10000
         useSeekGhosting: true
         youtubePlaylistLoadLimit: 6

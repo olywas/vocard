@@ -165,8 +165,8 @@ class User:
                             and self.init_deadline is not None and monotonic() >= self.init_deadline):
                         self.init_deadline = None
                         reference = secrets.token_hex(16)
-                        LOGGER.warning("dashboard IPC_INIT_TIMEOUT reference=%s version=1.0.4 stage=initBot connected=%s",
-                                       reference, bool(BotPool._bots))
+                        LOGGER.warning("dashboard IPC_INIT_TIMEOUT reference=%s version=%s stage=initBot connected=%s",
+                                       reference, os.getenv("VOCARD_RELEASE", "dev"), bool(BotPool._bots))
                         await self.send({"op": "botUnavailable", "code": "IPC_INIT_TIMEOUT", "reference": reference})
                     continue
                 if payload is None or self._websocket is not socket:

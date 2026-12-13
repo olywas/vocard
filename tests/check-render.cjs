@@ -26,6 +26,7 @@ const api = vm.runInNewContext(source + `
     ({ buildTrackRowHtml, buildTrackCardHtml, buildPlaylistCardHtml, buildLyricHtml,
         DashboardSearch, searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait,
         getTracks: methods.getTracks, initPlayerState: Player.prototype.init, decode,
+        updateTime: Player.prototype.updateTime, trackUpdate: methods.trackUpdate, updatePause: methods.updatePause,
         initBot: methods.initBot, selectBot: Player.prototype.updateSelectedBot })`, context)
 
 for (const html of [api.buildTrackRowHtml(1, track), api.buildTrackCardHtml(track)]) {
@@ -55,6 +56,33 @@ const refreshedPlayer = {
 }
 api.initPlayerState.call(refreshedPlayer)
 assert.deepEqual(refreshedPlayer.searchList, ["visible-search-result"])
+
+const clock = {
+    currentPosition: 12_300, isPaused: true, currentTrack: track, startTime: { text(value) { clock.label = value } },
+    positionBar: { attr() { return 500 } }, timer: { stop() {} }, updateBar() {},
+    updateCurrentQueuePos() { return track }, updateTime: api.updateTime,
+}
+api.updateTime.call(clock)
+api.updateTime.call(clock)
+assert.equal(clock.currentPosition, 12_300, "repainting a paused player must not advance the song")
+assert.equal(clock.label, "00:12")
+clock.tm = { showToast() {} }
+api.updatePause(clock, { pause: true, currentPosition: 12_785 })
+api.updateTime.call(clock, 1000)
+assert.equal(clock.currentPosition, 12_785, "pause must use the confirmed timestamp")
+api.updatePause(clock, { pause: false })
+assert.equal(clock.currentPosition, 12_785, "backwards-compatible resume")
+api.trackUpdate(clock, { currentQueuePosition: 2, trackId: track.trackId, currentPosition: 3500, isPaused: false })
+assert.equal(clock.currentPosition, 3500, "use the new track position immediately")
+api.updateTime.call(clock, 1000)
+assert.equal(clock.currentPosition, 4500)
+clock.currentPosition = 59_800
+api.updateTime.call(clock, 1000)
+assert.equal(clock.currentPosition, 60_000)
+assert.equal(clock.label, "01:00")
+clock.currentTrack = { length: 0, isStream: true }
+api.updateTime.call(clock)
+assert.equal(clock.label, "∞")
 
 const searchInput = Object.assign(new EventTarget(), { value: "", focus() {} })
 const searchSubmit = new EventTarget()

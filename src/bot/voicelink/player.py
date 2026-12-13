@@ -170,11 +170,11 @@ class Player(VoiceProtocol):
         self._paused: bool = False
         self._is_connected: bool = False
         self._ping: float = 0.0
+        self._last_ping_update: float = 0
         self._track_is_stuck = False
 
-        self._position: int = 0
-        self._last_position: int = 0
-        self._last_update: int = 0
+        self._last_position: float = 0
+        self._last_update: float = 0
         self._ending_track: Optional[Track] = None
 
         self._voice_state: dict = {}
@@ -205,16 +205,10 @@ class Player(VoiceProtocol):
         if not self.is_playing or not self._current:
             return 0
 
-        if self.is_paused:
-            return min(self._last_position, self._current.length)
-
-        difference = (time.time() * 1000) - self._last_update
-        position = self._last_position + difference
-
-        if position > self._current.length:
-            return 0
-
-        return min(position, self._current.length)
+        elapsed = 0
+        if not self.is_paused and self._last_update:
+            elapsed = max(0, time.time() * 1000 - self._last_update)
+        return min(self._last_position + elapsed, self._current.length)
 
     @property
     def is_playing(self) -> bool:
@@ -364,6 +358,7 @@ class Player(VoiceProtocol):
         """Updates the player's state based on the provided data."""
         state: dict = data.get("state")
         self._last_update = time.time() * 1000
+        self._last_ping_update = self._last_update
         self._is_connected = state.get("connected")
         self._last_position = state.get("position")
         self._ping = state.get("ping")
@@ -485,12 +480,16 @@ class Player(VoiceProtocol):
         await self.invoke_controller()
         await self.update_voice_status()
 
-        if self.is_ipc_connected:
+        if self.is_ipc_connected and track is self._current:
+            position = self.position
+            if track is not None and not self.is_connected:
+                position = self._last_position
             await self.send_ws({
                 "op": "trackUpdate",
                 "currentQueuePosition": self.queue._position if track else self.queue._position + 1,
                 "trackId": track.track_id if track else None,
-                "isPaused": self._paused
+                "isPaused": self._paused,
+                "currentPosition": int(position),
             })
 
     async def invoke_controller(self):
@@ -650,19 +649,20 @@ class Player(VoiceProtocol):
             return track
 
         validate_track_source(track.info, track.track_id, track._radio_approval)
+        start_position = int(start or 0)
         data = {
             "encodedTrack": track.track_id,
-            "position": str(start or 0)
+            "position": str(start_position)
         }
 
         if end or track.end_time:
             data["endTime"] = str(end or track.end_time)
 
         await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
+        self._current = track
+        self._last_position, self._last_update = start_position, time.time() * 1000
         if self._node.yt_ratelimit:
             await self._node.yt_ratelimit.handle_request()
-
-        self._current = track
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) playing {track.title} from uri {track.uri} with a length of {track.length}")
         return self._current
@@ -751,28 +751,37 @@ class Player(VoiceProtocol):
 
     async def seek(self, position: float, requester: Member = None) -> float:
         """Seeks to a position in the currently playing track milliseconds"""
-        if not self._current:
+        track = self._current
+        if not track:
             raise VoicelinkException("Nothing is playing right now")
 
-        if position < 0 or position > self._current.length:
+        if position < 0 or position > track.length:
             raise TrackInvalidPosition("Seek position must be between 0 and the track length")
 
+        position = int(position)
         await self.send(method=RequestMethod.PATCH, data={"position": position})
+        if self._current is not track:
+            return self.position
+        self._last_position, self._last_update = position, time.time() * 1000
         if self.is_ipc_connected:
             await self.send_ws({"op": "updatePosition", "position": position}, requester)
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been seeking to {position}.")
-        return self._position
+        return position
 
     async def set_pause(self, pause: bool, requester: Member = None) -> bool:
         """Sets the pause state of the currently playing track."""
 
+        response = await self.send(method=RequestMethod.PATCH, data={"paused": pause})
+        state = response.get("state") if isinstance(response, dict) else None
+        confirmed_position = state.get("position") if isinstance(state, dict) else None
+        position = confirmed_position if type(confirmed_position) is int and confirmed_position >= 0 else self.position
+        self._last_position, self._last_update = position, time.time() * 1000
         self._paused = pause
         self.pause_votes.clear() if pause else self.resume_votes.clear()
-        await self.send(method=RequestMethod.PATCH, data={"paused": pause})
 
         if self.is_ipc_connected:
-            await self.send_ws({"op": "updatePause", "pause": pause}, requester)
+            await self.send_ws({"op": "updatePause", "pause": pause, "currentPosition": int(position)}, requester)
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been {'paused' if pause else 'resumed'}.")
         return self._paused
@@ -928,7 +937,6 @@ class Player(VoiceProtocol):
 
         if self.current:
             await self.play(self.current, start=self.position)
-            self._last_update = time.time() * 1000
 
             if self.is_paused:
                 await self.set_pause(True)
