@@ -19,16 +19,13 @@ assert.doesNotMatch(yaml, /\b(?:build|include|privileged|env_file):|docker\.sock
 const result = JSON.parse(execFileSync("docker", ["compose","-p","vocard-test","-f",path,"config","--format","json"]))
 assert.deepEqual(Object.keys(result.services), ["vocard-web"])
 const app = result.services["vocard-web"]
+assert.equal(app.user, "568:568", "Run Vocard as UID and GID 568 in TrueNAS")
 assert.match(app.image, /^ghcr\.io\/[a-z\d_.-]+\/[a-z\d_.-]+:latest$/)
 assert.equal(app.pull_policy,"always")
 assert.equal(app.restart,"unless-stopped")
 assert.deepEqual(app.volumes.map(vol => vol.target), ["/config"])
-assert.deepEqual(app.environment, Object.fromEntries(required.map(name => [name, ""])))
-for (const name of [...required, ...spotify]) {
-    const prefix = spotify.includes(name) ? "# " : ""
-    assert.ok(yaml.split("\n").some(line => line.trim().startsWith(prefix + name + ': ""') && line.includes(" # ")),
-        "Explain field " + name)
-}
+assert.deepEqual(app.environment, Object.fromEntries([...required, ...spotify].map(name => [name, ""])),
+    "Keep the Discord and optional Spotify fields empty in the TrueNAS example")
 assert.equal(app.network_mode, undefined)
 assert.deepEqual(Object.keys(result.networks), ["default"])
 assert.ok(!result.networks.default.external)

@@ -12,7 +12,7 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 
 ## Instalacja na TrueNAS
 
-Potrzebujesz TrueNAS z Dockerem i Apps, procesora x86-64 z AVX, domeny HTTPS i reverse proxy z obsługą WebSocket. Aplikacja używa **jednego kontenera** `ghcr.io/olywas/vocard:latest`. Na NAS wystarczy krótki YAML oraz prywatny katalog danych. Klucze możesz przechowywać w osobnym pliku.
+Potrzebujesz TrueNAS z Dockerem i Apps, procesora x86-64 z AVX, domeny HTTPS i reverse proxy z obsługą WebSocket. Aplikacja używa **jednego kontenera** `ghcr.io/olywas/vocard:latest` uruchamianego jako UID i GID `568`. Na NAS wystarczy krótki YAML oraz prywatny katalog danych. Klucze możesz przechowywać w osobnym pliku.
 
 ### 1. Przygotuj Discorda
 
@@ -32,7 +32,7 @@ W **Apps → Discover → ⋮ → [Install via YAML](https://apps.truenas.com/ma
 Podaj pięć wymaganych wartości w jednym z dwóch miejsc.
 
 - **Prywatny plik na NAS** — skopiuj [pusty wzór z opisem pól](deploy/docker/vocard.env.example), zmień nazwę na `vocard.env` i uzupełnij go w katalogu danych. Przy ścieżce z przykładu będzie to `/mnt/POOL/vocard/vocard.env`. W kontenerze ten sam plik jest widoczny jako `/config/vocard.env`. Wartości w YAML-u pozostaw puste. Przy zmianie tego pliku wystarczy ponowne uruchomienie aplikacji.
-- **Bezpośrednio w Apps** — wpisz wartości w cudzysłowach przy odpowiednich polach YAML-a. Niepuste wartości z Apps mają pierwszeństwo przed plikiem. Po zmianie zapisz konfigurację i ponownie wdróż aplikację.
+- **Bezpośrednio w Apps** — wpisz wartości w pojedynczych cudzysłowach przy odpowiednich polach YAML-a. Niepuste wartości z Apps mają pierwszeństwo przed plikiem. Po zmianie zapisz konfigurację i ponownie wdróż aplikację.
 
 | Pole | Do czego służy | Skąd wziąć wartość |
 |---|---|---|
@@ -64,7 +64,7 @@ Panel nie ma formularza do wprowadzania danych Discorda, kluczy Spotify ani list
 
 ## Opcjonalne integracje
 
-- **Spotify** — w [panelu dewelopera Spotify](https://developer.spotify.com/dashboard) wybierz aplikację Web API. W [Settings](https://developer.spotify.com/personal/documentation/web-api/tutorials/getting-started) skopiuj **Client ID** do `SPOTIFY_CLIENT_ID` oraz **View client secret** do `SPOTIFY_CLIENT_SECRET`. Wpisz obie wartości w `vocard.env` lub usuń znak `#` przed obiema nazwami w prywatnym YAML-u i uzupełnij pola. Klucze Spotify możesz dodać później.
+- **Spotify** — w [panelu dewelopera Spotify](https://developer.spotify.com/dashboard) wybierz aplikację Web API. W [Settings](https://developer.spotify.com/personal/documentation/web-api/tutorials/getting-started) skopiuj **Client ID** do `SPOTIFY_CLIENT_ID` oraz **View client secret** do `SPOTIFY_CLIENT_SECRET`. Wpisz obie wartości w `vocard.env` lub uzupełnij oba pola w prywatnym YAML-u. Możesz zostawić oba puste i uzupełnić je później.
 - **YouTube i YouTube Music** — w tej konfiguracji nie trzeba tworzyć klucza Google ani wpisywać danych konta. Wyszukiwanie i odtwarzanie zależą od dostępności usług i konkretnego nagrania.
 - **Radio** — ustaw `VOCARD_RADIO_URLS` na listę pełnych, zaufanych adresów strumieni oddzielonych przecinkiem. Własna lista zastępuje domyślną. Do pierwszej próby możesz wkleić `https://icecast.radiofrance.fr/fip-midfi.mp3`.
 
@@ -79,3 +79,9 @@ Przy aktualizacji samego obrazu możesz zachować działający YAML. Jeśli prze
 3. Sprawdź logowanie i odsłuch na Discordzie. W razie potrzeby przywróć razem poprzedni obraz z tagiem SHA i odpowiadającą mu migawkę. Używaj jednej instancji na katalog.
 
 Przy błędzie `502` sprawdź z sieci reverse proxy, czy odpowiada `http://192.168.1.50:47825/health` po podstawieniu adresu NAS-a. Przy zapętleniu logowania sprawdź zgodność domeny, HTTPS i adresu OAuth2. `/health` potwierdza dostęp do panelu. Gotowość połączenia z botem i bazą sprawdza dodatkowo Docker. Błędy startu zawierają kod i identyfikator `reference` w logach aplikacji.
+
+## Typowe problemy z uruchomieniem
+
+- **`RUNTIME_SECRETS_PERMISSIONS`** — zatrzymaj aplikację. Na NAS-ie sprawdź, czy plik montowany jako `/config/.runtime-secrets.json` jest zwykłym plikiem, należy do UID `568` i ma tryb `600`. Jeśli typ pliku i właściciel się zgadzają, a tryb jest inny, ustaw go tylko dla tego pliku. Dla katalogu z przykładu użyj `chmod 600 /mnt/POOL/vocard/.runtime-secrets.json`, podstawiając rzeczywistą pełną ścieżkę z własnego YAML-a. Uruchom aplikację ponownie.
+- **`PrivilegedIntentsRequired`** — w ustawieniach aplikacji Discord przejdź do **Bot → Privileged Gateway Intents**. Włącz **Server Members Intent** i **Message Content Intent**, zapisz zmiany i uruchom Vocard ponownie. [Dokumentacja Discorda](https://docs.discord.com/developers/events/gateway#privileged-intents).
+- **Discord `50001` przy synchronizacji komend** — sprawdź, czy bot jest zainstalowany na właściwym serwerze przez **Guild Install** z zakresami `bot` i `applications.commands`. Porównaj ID tego serwera z `VOCARD_GUILD_ID` w Apps lub `vocard.env`. [Dokumentacja komend Discorda](https://docs.discord.com/developers/interactions/application-commands).

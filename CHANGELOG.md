@@ -1,5 +1,10 @@
 # Zmiany w tym forku
 
+## 1.0.3 · 13 grudnia 2026
+
+- [YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml) jawnie ustawia UID i GID `568`, zgodnie z domyślnym użytkownikiem obrazu.
+- Uproszczony YAML zawiera puste pola Discorda i opcjonalne pola Spotify. Instrukcje uzupełniania pól są w [README](README.md).
+
 ## 1.0.2 · 13 grudnia 2026
 
 - Jeden [YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml) udostępnia panel na adresie LAN serwera i porcie `47825`. Możesz użyć dowolnego reverse proxy z obsługą WebSocket. Podaj własny adres IP w YAML-u i w celu HTTP swojej bramki.

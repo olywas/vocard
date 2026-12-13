@@ -1,21 +1,19 @@
 services:
   vocard-web:
+    environment:
+      SPOTIFY_CLIENT_ID: ''
+      SPOTIFY_CLIENT_SECRET: ''
+      VOCARD_CLIENT_ID: ''
+      VOCARD_CLIENT_SECRET: ''
+      VOCARD_DOMAIN: ''
+      VOCARD_GUILD_ID: ''
+      VOCARD_TOKEN: ''
     image: ghcr.io/olywas/vocard:latest
+    ports:
+      - 192.168.1.50:47825:8080
     pull_policy: always
     restart: unless-stopped
     stop_grace_period: 45s
-    environment:  # Wpisz tutaj albo zostaw puste i użyj /config/vocard.env.
-      VOCARD_DOMAIN: ""         # Domena panelu bez https://, np. muzyka.example.org
-      VOCARD_GUILD_ID: ""       # Discord → prawy klik na serwerze → Kopiuj ID serwera
-      # Jedna aplikacja na https://discord.com/developers/applications
-      VOCARD_CLIENT_ID: ""      # Bot i panel → General Information → Application ID
-      VOCARD_CLIENT_SECRET: ""  # Logowanie do panelu → OAuth2 → Client Secret
-      VOCARD_TOKEN: ""          # Bot → Token
-      # YouTube działa bez klucza. Ustawienia serwera wymagają uprawnienia „Zarządzanie serwerem”.
-      # Opcjonalnie odkomentuj oba pola Spotify z https://developer.spotify.com/dashboard
-      # SPOTIFY_CLIENT_ID: ""      # Wyszukiwanie → Settings → Client ID
-      # SPOTIFY_CLIENT_SECRET: ""  # Dostęp do API → Settings → View client secret
+    user: '568:568'
     volumes:
-      - /mnt/POOL/vocard:/config  # Podaj katalog danych z prawem zapisu dla UID 568.
-    ports:
-      - "192.168.1.50:47825:8080"  # Zastąp 192.168.1.50 adresem LAN serwera.
+      - /mnt/POOL/vocard:/config
