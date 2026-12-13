@@ -124,13 +124,23 @@ class _Window:
     def roll(self):
         self.start = self.last
         self.sample_max = self.quiet_max = self.gaps = 0
+        self.bursts = self.burst_max = self.sample_delays = 0
 
     def observe(self, sample):
         if sample.out < self.last.out:
             raise ValueError('UDP counter went backwards')
-        self.sample_max = max(self.sample_max, sample.after - self.last.after)
+        interval = sample.after - self.last.after
+        self.sample_max = max(self.sample_max, interval)
+        if interval >= 40 * MS:
+            self.sample_delays += 1
+        # A late counter read can accumulate normal traffic. Count a group only
+        # if the entire interval, including both reads, fits inside one frame.
+        sent = sample.out - self.last.out
+        if sent >= 3 and sample.after - self.last.before <= 20 * MS:
+            self.bursts += 1
+            self.burst_max = max(self.burst_max, sent)
         gap = None
-        if sample.out > self.last.out:
+        if sent:
             if self.quiet >= 60 * MS:
                 self.gaps += 1
                 gap = self.quiet // MS
@@ -226,12 +236,12 @@ class AudioCadence:
         memory = resources[-1]
         LOG.info('AUDIO_UDP_WINDOW version=%s component=audio stage=udp duration_ms=%s sent=%s sndbuf_errors=%s '
                  'quiet_max_ms=%s gaps=%s sample_max_ms=%s throttled_count=%s throttled_ms=%s cpu_pressure_ms=%s '
-                 'memory_pressure_ms=%s memory_bytes=%s',
+                 'memory_pressure_ms=%s memory_bytes=%s bursts=%s burst_max=%s sample_delays=%s',
                  self._version, (window.last.after - window.start.after) // MS, window.last.out - window.start.out,
                  _delta(window.start.errors, window.last.errors), window.quiet_max // MS, window.gaps,
                  window.sample_max // MS, _delta(previous[0], resources[0]), _delta(previous[1], resources[1], 1000),
                  _delta(previous[2], resources[2], 1000), _delta(previous[3], resources[3], 1000),
-                 memory if memory is not None else 'unknown')
+                 memory if memory is not None else 'unknown', window.bursts, window.burst_max, window.sample_delays)
         return resources
 
     def _unavailable(self, error):

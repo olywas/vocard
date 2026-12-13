@@ -72,8 +72,8 @@ class AudioReportTests(unittest.TestCase):
         handler.handle(self.record(
             'AUDIO_UDP_WINDOW component=audio stage=udp version=%s sent=%s duration_ms=%s gaps=%s '
             'quiet_max_ms=%s sample_max_ms=%s throttled_count=%s throttled_ms=%s cpu_pressure_ms=%s '
-            'memory_pressure_ms=%s memory_bytes=%s sndbuf_errors=%s host=%s',
-            '1.1.3', 1498, 30005, 2, 91, 13, 0, 0, 24, 'unknown', 804211712, 0, 'private',
+            'memory_pressure_ms=%s memory_bytes=%s sndbuf_errors=%s host=%s bursts=%s burst_max=%s sample_delays=%s',
+            '1.1.4', 1498, 30005, 2, 91, 13, 0, 0, 24, 'unknown', 804211712, 0, 'private', 5, 7, 1,
         ))
         handler.handle(self.record('AUDIO_UDP_GAP stage=udp gap_ms=%s sample_max_ms=%s', 86, -5))
         handler.handle(self.record('AUDIO_UDP_UNAVAILABLE stage=udp error=%s', 'PermissionError'))
@@ -83,6 +83,7 @@ class AudioReportTests(unittest.TestCase):
         self.assertEqual(window['memory_bytes'], 804211712)
         self.assertNotIn('host', window)
         self.assertEqual(window['gaps'], 2)
+        self.assertEqual((window['bursts'], window['burst_max'], window['sample_delays']), (5, 7, 1))
         self.assertEqual(window['sndbuf_errors'], 0)
         self.assertEqual(gap['gap_ms'], 86)
         self.assertNotIn('sample_max_ms', gap)

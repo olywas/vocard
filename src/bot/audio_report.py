@@ -57,6 +57,7 @@ INT_FIELDS = {
     'duration_ms': (0, 86_400_000), 'gap_ms': (0, 86_400_000),
     'quiet_max_ms': (0, 86_400_000), 'sample_max_ms': (0, 86_400_000),
     'gaps': (0, 1_000_000_000), 'sndbuf_errors': (0, 1_000_000_000),
+    'bursts': (0, 1_000_000_000), 'burst_max': (0, 1_000_000_000), 'sample_delays': (0, 1_000_000_000),
     'throttled_count': (0, 1_000_000_000), 'throttled_ms': (0, 86_400_000),
     'cpu_pressure_ms': (0, 86_400_000), 'memory_pressure_ms': (0, 86_400_000),
     'memory_bytes': (0, 2**50),

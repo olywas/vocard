@@ -1,5 +1,10 @@
 # Zmiany w tym forku
 
+## 1.1.4 · 13 grudnia 2026
+
+- Testowo zwiększono bufor wysyłania dźwięku z 400 do 600 ms. Krótki zastój w dostarczaniu ramek do kolejki może teraz pozostać niesłyszalny. Po kliknięciu pauzy lub zatrzymania muzykę możesz słyszeć o około 0,2 s dłużej.
+- Raport UDP odróżnia grupy datagramów wysłane w krótkim czasie od opóźnień samego pomiaru. Zachowano ustawienia jakości, bufor źródła 8 s i dotychczasowy plik Compose.
+
 ## 1.1.3 · 13 grudnia 2026
 
 - Raport dźwięku zestawia teraz w czasie UTC przerwy w wysyłaniu UDP, ograniczenia CPU, oczekiwanie na pamięć i pauzy Javy. Pomiar liczników UDP działa podczas odtwarzania i zatrzymuje się po włączeniu pauzy.

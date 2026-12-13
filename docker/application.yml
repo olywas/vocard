@@ -95,8 +95,8 @@ lavalink:
             channelMix: true
             lowPass: true
         nonAllocatingFrameBuffer: false
-        bufferDurationMs: 400
-        # Source read-ahead only. Leave the outgoing voice queue at 400 ms.
+        # Native UDP queue, 30 Opus frames at 20 ms. The next setting is source read-ahead.
+        bufferDurationMs: 600
         frameBufferDurationMs: 8000
         opusEncodingQuality: 10
         resamplingQuality: HIGH

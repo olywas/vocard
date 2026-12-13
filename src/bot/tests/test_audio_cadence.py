@@ -43,6 +43,23 @@ class AudioCadenceTests(unittest.TestCase):
         self.assertEqual(window.sample_max // ms, 97)
         self.assertEqual(window.quiet_max // ms, 60)
 
+    def test_short_groups_are_distinct_from_a_delayed_counter_read(self):
+        sample = self.module._Sample
+        ms = 1_000_000
+        window = self.module._Window(sample(0, ms, 0, 0))
+        window.observe(sample(9 * ms, 11 * ms, 1, 0))
+        window.observe(sample(89 * ms, 91 * ms, 5, 0))
+        self.assertEqual((window.sample_delays, window.bursts, window.burst_max), (1, 0, 0))
+        window.observe(sample(99 * ms, 101 * ms, 8, 0))
+        window.observe(sample(110 * ms, 111 * ms, 13, 0))
+        self.assertEqual((window.bursts, window.burst_max), (2, 5))
+        window.roll()
+        self.assertEqual((window.sample_delays, window.bursts, window.burst_max), (0, 0, 0))
+        # A long read overlaps this interval. We cannot place the group inside 20 ms.
+        window.observe(sample(115 * ms, 133 * ms, 16, 0))
+        window.observe(sample(138 * ms, 140 * ms, 19, 0))
+        self.assertEqual(window.bursts, 0)
+
     def test_window_roll_preserves_gap_without_recounting_sent_packets(self):
         sample = self.module._Sample
         ms = 1_000_000

@@ -38,7 +38,7 @@ const clientBlock = audio.split("clients:")[1].split("clientOptions:")[0]
 const clients = Array.from(clientBlock.matchAll(/^\s*-\s+([A-Z_0-9]+)/gm), match => match[1])
 assert.deepEqual(clients.slice(0, 3), ["MUSIC", "ANDROID_VR", "ANDROID_MUSIC"])
 assert.ok(clients.includes("TV"), "keep the TV client as a fallback")
-assert.match(audio, /\bbufferDurationMs: 400\s/)
+assert.deepEqual([...audio.matchAll(/^\s*bufferDurationMs:\s*(\d+)\s*$/gm)].map(m => +m[1]), [600])
 assert.match(audio, /\bframeBufferDurationMs: 8000\s/)
 assert.match(audio, /\bopusEncodingQuality: 10\s/)
 assert.match(audio, /\bresamplingQuality: HIGH\s/)

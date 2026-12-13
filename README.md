@@ -90,6 +90,8 @@ Panel przez HTTPS i WebSocket wysyła polecenia. Lavalink pobiera nagranie na se
 
 Przy głośności **100% w panelu** i wyłączonych efektach Lavaplayer może [przekazać zgodny Opus bez ponownego kodowania](https://github.com/lavalink-devs/lavaplayer/tree/2.2.7). Jeśli chcesz ściszyć muzykę tylko dla siebie, zmień głośność bota u siebie w Discordzie. Suwak panelu działa dla całego kanału.
 
+Od wersji 1.1.4 testujemy [kolejkę wysyłki UDP](https://github.com/lavalink-devs/Lavalink/blob/4.3.0/LavalinkServer/src/main/java/lavalink/server/config/KoeConfiguration.kt) o długości 600 ms zamiast 400 ms. Pozwala ona dłużej wysyłać dźwięk podczas krótkiego zastoju producenta ramek. Po pauzie lub zatrzymaniu możesz jeszcze usłyszeć około 0,6 s dźwięku. Dane źródłowe są nadal buforowane do 8 s. Opóźnienia już wysłanych pakietów koryguje odbiornik.
+
 Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. Zanotuj godzinę z sekundami i porównaj ją u dwóch słuchaczy, najlepiej w różnych sieciach. Powtórz próbę z radiem. Po zakłóceniu odczekaj minutę, a następnie w powłoce działającego kontenera uruchom poniższe polecenie.
 
 ```sh
@@ -102,6 +104,7 @@ Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techni
 - `AUDIO_UDP_GAP` to co najmniej 60 ms bez przyrostu licznika między wysyłkami. Wpis pojawia się po powrocie ruchu, najwyżej raz na 10 sekund. Licznik obejmuje cały ruch UDP kontenera, więc inny ruch może zamaskować przerwę. Nie mierzy dostarczenia pakietów ani strat po drodze. `AUDIO_UDP_UNAVAILABLE` oznacza brak pomiaru. Sprawdź dostęp do liczników w `/proc/net` bez rozszerzania uprawnień kontenera.
 - `AUDIO_JVM_PAUSE` wskazuje pauzę Javy od 10 ms. Ten sam postój może wystąpić jako `gc` i `safepoint`. Nie sumuj tych czasów. Porównaj godzinę z luką UDP i dźwiękiem. Przy `RUNTIME_LAVALINK_PAUSE_LOG_UNAVAILABLE` lub `AUDIO_JVM_REPORT_UNAVAILABLE` sprawdź dostępność katalogu tymczasowego. Pozostałe pomiary działają niezależnie.
 
+- W `AUDIO_UDP_WINDOW` pole `bursts` podaje liczbę pomiarów obejmujących co najmniej trzy wysłane datagramy w czasie do 20 ms, a `burst_max` największą taką grupę. Również inny ruch UDP może utworzyć grupę. `sample_delays` zlicza odstępy między odczytami wynoszące co najmniej 40 ms. Takich odstępów nie zaliczamy do grup.
 - `AUDIO_CONTROL` i `AUDIO_PLAYBACK_START` wskazują zmianę ustawień lub początek odtwarzania. `AUDIO_NODE_DISCONNECTED` i `AUDIO_NODE_RECOVERED` dotyczą połączenia bota z Lavalinkiem. [Wznowienie sesji](https://lavalink.dev/api/index.html#resuming) pozwala zachować odtwarzacz przez maksymalnie 60 sekund po zerwaniu tego połączenia.
 - `AUDIO_PLAYBACK_STATS` podaje co około minutę liczbę ramek, obciążenie i ping połączenia głosowego w ms, w tym najwyższy zaobserwowany wynik. `unknown` oznacza brak pomiaru. `AUDIO_VOICE_PING` sygnalizuje ping co najmniej 250 ms. Sam ping nie mierzy strat dźwięku.
 - `AUDIO_FRAME_GAP` z identyfikatorem `id` oznacza przynajmniej jedną pustą ramkę (`nulled`) lub niedobór co najmniej pięciu ramek w minucie (`deficit`). To sygnał do sprawdzenia źródła, obciążenia i pauz JVM. [Liczniki Lavalinka](https://lavalink.dev/api/websocket#frame-stats) nie potwierdzają dostarczenia pakietów do słuchaczy. Przy prawidłowych licznikach porównaj ten sam kanał z innym źródłem.
@@ -111,7 +114,7 @@ Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techni
 Przy aktualizacji samego obrazu możesz zachować działający YAML. Jeśli przechodzisz na nowy przykład, zachowaj katalog danych i ustawienia, a w reverse proxy zmień cel na `http://ADRES_LAN_NAS:47825`.
 
 1. Zatrzymaj aplikację. Wykonaj migawkę całego katalogu `/config` razem z ukrytym `.runtime-secrets.json`. Zachowaj również prywatne ustawienia z Apps.
-2. Pobierz nowszy obraz i ponownie wdróż aplikację z tym samym katalogiem. `pull_policy: always` wymusza sprawdzenie obrazu przy wdrożeniu. Samo opublikowanie kolejnej wersji nie podmienia działającego kontenera.
+2. W TrueNAS wybierz **Apps → vocard → Start** po zatrzymaniu aplikacji. Jeśli wybrano inną nazwę, użyj jej zamiast `vocard`. [TrueNAS odtworzy kontener](https://github.com/truenas/middleware/blob/TS-25.10.0/src/middlewared/middlewared/plugins/apps/app_scale.py#L53-L59). Przy `pull_policy: always` Compose sprawdzi obraz. Możesz go też wcześniej pobrać w powłoce TrueNAS poleceniem `sudo docker pull ghcr.io/olywas/vocard:latest`. Samo `docker restart` uruchamia dotychczasowy kontener z przypisanym obrazem.
 3. Sprawdź logowanie i odsłuch na Discordzie. W razie potrzeby przywróć razem poprzedni obraz z tagiem SHA i odpowiadającą mu migawkę. Używaj jednej instancji na katalog.
 
 Przy błędzie `502` sprawdź z sieci reverse proxy, czy odpowiada `http://192.168.1.50:47825/health` po podstawieniu adresu NAS-a. Przy zapętleniu logowania sprawdź zgodność domeny, HTTPS i adresu OAuth2. `/health` potwierdza dostęp do panelu. Gotowość połączenia z botem i bazą sprawdza dodatkowo Docker. Błędy startu zawierają kod i identyfikator `reference` w logach aplikacji.
