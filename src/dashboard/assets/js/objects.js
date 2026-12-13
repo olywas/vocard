@@ -1155,6 +1155,7 @@ class Player {
 
     updateSelectedBot(botId) {
         if (botId == null) {
+            this.bots.clear();
             $(".bot-selection .selected .left").html(`<p></p>`);
             this.selectedBot = null;
         } else {
@@ -1174,18 +1175,32 @@ class Player {
     }
 
     updateSelectedBotView() {
-        let $view = $(".bot-selection .options");
+        const $view = $(".bot-selection .options");
         $view.empty();
-        this.bots.forEach((value, key) => {
+        const canSwitch = this.selectedBot !== null && this.bots.size > 1;
+        $(".bot-selection .bot-toggle").prop("hidden", !canSwitch);
+        if (!canSwitch) {
+            this.setBotOptionsExpanded(false);
+            return;
+        }
+
+        this.bots.forEach((value) => {
             if (value !== this.selectedBot) {
                 $view.append(
-                    `<div class="option" data-id="${escapeHtml(value.id)}">
+                    `<button type="button" class="option" data-id="${escapeHtml(value.id)}">
                         <img src="${escapeHtml(imageUrl(value.avatar, "/static/img/notFound.png"))}" alt="">
-                        <p>${escapeHtml(value.name)}</p>
-                    </div>`
+                        <span class="bot-option-name">${escapeHtml(value.name)}</span>
+                    </button>`
                 );
             }
         });
+    }
+
+    setBotOptionsExpanded(expanded) {
+        const $toggle = $(".bot-selection .bot-toggle");
+        const isExpanded = expanded && !$toggle.prop("hidden");
+        $toggle.attr("aria-expanded", String(isExpanded));
+        $(".bot-selection .options").prop("hidden", !isExpanded);
     }
 
     updateFilterView() {

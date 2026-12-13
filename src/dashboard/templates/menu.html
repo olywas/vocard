@@ -4,10 +4,13 @@
         <div class="top">
             <div class="bot-selection">
                 <div class="selected">
-                    <div class="left"></div>
-                    <span class="material-symbols-outlined">keyboard_arrow_down</span>
+                    <div class="left" id="selected-bot-label"></div>
+                    <button class="bot-toggle" type="button" aria-labelledby="selected-bot-label"
+                        aria-controls="bot-options" aria-expanded="false" hidden>
+                        <span class="material-symbols-outlined" aria-hidden="true">keyboard_arrow_down</span>
+                    </button>
                 </div>
-                <div class="options"></div>
+                <div class="options" id="bot-options" hidden></div>
             </div>
             <div class="bar"></div>
             <div class="section">

@@ -39,8 +39,8 @@ class Socket {
             if (current !== this.socket) return;
             console.log("Disconnected from server!");
             updateWarningBar(true); // Custom function to update UI (assumed to exist)
+            this.player.updateSelectedBot(null);
             this.player.init();
-            this.player.selectedBot = null;
             this.stopHeartbeat();
             if (event.code === CONNECTION_REPLACED) {
                 this.waitingForActivation = true;
@@ -109,8 +109,8 @@ class Socket {
             this.stopHeartbeat();
             const current = this.socket;
             this.socket = null;
+            this.player.updateSelectedBot(null);
             this.player.init();
-            this.player.selectedBot = null;
             current.close();
         }
     }

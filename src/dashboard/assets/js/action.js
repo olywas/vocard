@@ -737,8 +737,22 @@ $(document).ready(function () {
         $(this).css("background", `linear-gradient(to right, var(--primary) ${progress}%, var(--text-muted) ${progress}%)`)
     })
 
+    $(".bot-selection").on("pointerenter pointerleave", function (e) {
+        if (e.originalEvent.pointerType !== "mouse") return
+        if (e.type === "pointerleave" && document.activeElement?.matches(".bot-selection .option:focus-visible")) return
+        player.setBotOptionsExpanded(e.type === "pointerenter")
+    }).on("keydown", function (e) {
+        const $toggle = $(this).find(".bot-toggle")
+        if (e.key === "Escape" && $toggle.attr("aria-expanded") === "true") {
+            player.setBotOptionsExpanded(false)
+            $toggle.trigger("focus")
+        }
+    })
+
     $(document).on("click", function (e) {
         const $target = $(e.target)
+        const $botSelection = $target.closest(".bot-selection")
+        if (!$botSelection.length) player.setBotOptionsExpanded(false)
 
         if ($target.closest("#search-query").length) {
             e.stopPropagation()
@@ -764,10 +778,15 @@ $(document).ready(function () {
 
         const $menuContainer = $target.closest(".menu-container")
         if ($menuContainer.length) {
-            if ($target.closest(".bot-selection").length) {
+            if ($botSelection.length) {
+                const $toggle = $botSelection.find(".bot-toggle")
                 const $bot = $target.closest(".option")
-                if ($bot.length) {
+                if ($target.closest(".bot-toggle").length) {
+                    player.setBotOptionsExpanded($toggle.attr("aria-expanded") !== "true")
+                } else if ($bot.length) {
+                    player.setBotOptionsExpanded(false)
                     player.updateSelectedBot($bot.attr("data-id"))
+                    $toggle.trigger("focus")
                 }
                 return
             }

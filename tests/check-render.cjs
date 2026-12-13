@@ -2,7 +2,7 @@ const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const vm = require("node:vm")
 
-const source = ["utils", "search", "action", "objects", "transformer"].map(name =>
+const source = ["utils", "search", "action", "objects", "transformer", "websocket"].map(name =>
     fs.readFileSync(`src/dashboard/assets/js/${name}.js`, "utf8")
 ).join("\n")
 const appended = []
@@ -27,7 +27,8 @@ const api = vm.runInNewContext(source + `
         DashboardSearch, searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait,
         getTracks: methods.getTracks, initPlayerState: Player.prototype.init, decode,
         updateTime: Player.prototype.updateTime, trackUpdate: methods.trackUpdate, updatePause: methods.updatePause,
-        initBot: methods.initBot, selectBot: Player.prototype.updateSelectedBot })`, context)
+        initBot: methods.initBot, closeBot: methods.closeConnection, Player, Socket,
+        selectBot: Player.prototype.updateSelectedBot })`, context)
 
 for (const html of [api.buildTrackRowHtml(1, track), api.buildTrackCardHtml(track)]) {
     assert.match(html, /R&amp;B &lt;Live&gt; &quot;Remix&quot;/)
@@ -155,6 +156,71 @@ search.close()
 api.initBot(fakePlayer, available)
 assert.equal(joined.filter(msg => msg.op === "getTracks").length, 1)
 setSearchInput("")
+
+const botLabel = { markup: "", html(markup) { this.markup = markup } }
+const botToggle = { hidden: true, expanded: "false" }
+const botOptions = { hidden: true, markup: [] }
+const botSelectionElements = {
+    ".bot-selection .selected .left": botLabel,
+    ".bot-selection .bot-toggle": {
+        prop(name, value) { if (value === undefined) return botToggle[name]; botToggle[name] = value },
+        attr(name, value) { if (name === "aria-expanded") botToggle.expanded = value },
+    },
+    ".bot-selection .options": {
+        prop(name, value) { botOptions[name] = value },
+        empty() { botOptions.markup = [] },
+        append(markup) { botOptions.markup.push(markup) },
+    },
+}
+context.$ = selector => botSelectionElements[selector] ?? { text() {}, prop() {} }
+context.updateWarningBar = () => {}
+context.changePage = () => {}
+context.WebSocket = class { close() {} }
+context.window = { addEventListener() {} }
+const botRequests = []
+const botPlayer = Object.assign(Object.create(api.Player.prototype), {
+    bots: new Map(), selectedBot: null, send: payload => botRequests.push(payload), init() {},
+})
+const firstBot = { botId: "123456789012345679", botName: "First bot", botAvatar: "/static/img/first.png" }
+const secondBot = { botId: "123456789012345680", botName: "Second bot", botAvatar: "/static/img/second.png" }
+api.initBot(botPlayer, firstBot)
+assert.match(botLabel.markup, /<img[^>]+first\.png[^>]+><p>First bot<\/p>/)
+assert.equal(botToggle.hidden, true, "one bot should have no disclosure button")
+botPlayer.setBotOptionsExpanded(true)
+assert.equal(botToggle.expanded, "false", "hovering a single bot should not open an empty list")
+assert.equal(botOptions.hidden, true)
+assert.equal(botOptions.markup.length, 0)
+api.initBot(botPlayer, secondBot)
+assert.equal(botToggle.hidden, false, "two bots should expose the switcher")
+assert.equal(botOptions.markup.length, 1)
+assert.match(botOptions.markup[0], /<button[^>]+data-id="123456789012345680"/)
+botPlayer.setBotOptionsExpanded(true)
+assert.equal(botToggle.expanded, "true")
+assert.equal(botOptions.hidden, false)
+botPlayer.updateSelectedBot(secondBot.botId)
+assert.match(botLabel.markup, /<p>Second bot<\/p>/)
+assert.match(botOptions.markup[0], />First bot<\/span>/)
+assert.deepEqual(botRequests.map(({ botId }) => botId), [firstBot.botId, secondBot.botId])
+
+const botSocket = new api.Socket(botPlayer, "wss://panel.example.test/ws_user")
+botSocket.connect()
+botSocket.disconnect()
+assert.equal(botPlayer.selectedBot, null)
+assert.equal(botPlayer.bots.size, 0)
+assert.doesNotMatch(botLabel.markup, /<img|Second bot/)
+assert.equal(botToggle.hidden, true)
+assert.equal(botToggle.expanded, "false")
+assert.equal(botOptions.hidden, true)
+assert.equal(botOptions.markup.length, 0)
+
+api.initBot(botPlayer, firstBot)
+assert.equal(botToggle.hidden, true, "reconnecting a single bot should not keep stale options")
+api.closeBot(botPlayer, {})
+assert.equal(botPlayer.selectedBot, null)
+assert.equal(botPlayer.bots.size, 0)
+assert.doesNotMatch(botLabel.markup, /<img|First bot/)
+assert.equal(botOptions.hidden, true)
+context.$ = previousJQuery
 
 const utf = text => Buffer.concat([Buffer.from([0, Buffer.byteLength(text)]), Buffer.from(text)])
 const optional = text => text ? Buffer.concat([Buffer.of(1), utf(text)]) : Buffer.of(0)

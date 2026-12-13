@@ -1,6 +1,11 @@
 const assert = require("node:assert/strict")
 const vm = require("node:vm")
 const code = require("node:fs").readFileSync("src/dashboard/assets/js/websocket.js", "utf8")
+const socketPlayer = () => ({
+    selectedBot: { id: "test-bot" },
+    updateSelectedBot(bot) { this.selectedBot = bot },
+    init() { assert.equal(this.selectedBot, null) },
+})
 const run = async (reason, status, type, expect, codeOverride, activateByFocus = false) => {
     const redirects = [], delays = []
     let focus
@@ -17,7 +22,7 @@ const run = async (reason, status, type, expect, codeOverride, activateByFocus =
         fetch: async () => ({ type, status })
     }
     const Socket = vm.runInNewContext(code + "\nSocket",context)
-    const s = new Socket({init(){}}, "wss://panel.example.org/ws_user")
+    const s = new Socket(socketPlayer(), "wss://panel.example.org/ws_user")
     s.connect()
     await s.socket.onclose({code: codeOverride ?? (reason ? 1008 : 1006), reason})
     assert.equal(redirects.length, +expect)
@@ -37,7 +42,7 @@ const run = async (reason, status, type, expect, codeOverride, activateByFocus =
 
 const returnToTab = async () => {
     let hideTimer
-    const player = { selectedBot: { id: "test-bot" }, init() {} }
+    const player = socketPlayer()
     const context = {
         WebSocket: class { close() {} },
         document: { addEventListener() {}, visibilityState: "visible" },

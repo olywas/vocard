@@ -1,5 +1,10 @@
 # Zmiany w tym forku
 
+## 1.0.7 · 13 grudnia 2026
+
+- Gdy panel widzi jednego bota, pokazuje jego ikonę i nazwę bez strzałki. Najechanie kursorem lub dotknięcie nazwy już nie rozwija pustej listy ani nie przesuwa menu.
+- Po utracie połączenia panel odświeża listę dostępnych botów. Aktualizacja korzysta z dotychczasowego YAML-a i katalogu danych.
+
 ## 1.0.6 · 13 grudnia 2026
 
 - **Odkrywaj** pokazuje do 50 utworów z polskiego rankingu YouTube Music. Bot przechowuje listę przez godzinę i współdzieli ją między użytkownikami.
