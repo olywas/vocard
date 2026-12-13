@@ -426,3 +426,5 @@ console.log("Renderowanie metadanych, okładek, tekstów utworów i portretów S
 require("./check-search-load.cjs")
 require("./check-library.cjs")
 require("./check-diagnostics.cjs")
+require("./check-dj-console.cjs")
+require("./check-dj-layout.cjs")

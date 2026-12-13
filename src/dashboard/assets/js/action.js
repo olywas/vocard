@@ -581,6 +581,11 @@ $(document).ready(function () {
     const player = new Player()
     player.library = new DashboardLibrary(player)
     player.search = new DashboardSearch(player)
+    const djPage = document.getElementById("dj-page")
+    if (djPage) {
+        player.dj = new DjConsole(djPage, player)
+        window.initDjLayout?.(djPage)
+    }
 
     $(document).keydown(function (e) {
         const $target = $(e.target)
@@ -588,7 +593,7 @@ $(document).ready(function () {
         if (isInputField) return
 
         const { key, altKey, ctrlKey, metaKey } = e
-        if ($target.is("#menu-radio-page, [data-play-on-click]") && (key === "Enter" || key === " ")) {
+        if ($target.is("#menu-radio-page, #menu-dj-page, [data-play-on-click]") && (key === "Enter" || key === " ")) {
             e.preventDefault()
             if (!e.originalEvent?.repeat) e.target.click()
             return
@@ -821,6 +826,8 @@ $(document).ready(function () {
                     player.library.renderRadioStations()
                     return changePage(pageName, true, false)
                 }
+
+                if (pageName === "dj-page") return changePage(pageName, true, false)
 
                 if (pageName == "create-playlist") {
                     if (player.selectedBot == undefined) {
@@ -1369,16 +1376,7 @@ $(document).ready(function () {
             if (!player.availableFilters.length) return
 
             let effectName = $target.closest(".option").data("id")
-            if (effectName === "none") {
-                player.send({ op: "updateFilter", type: "reset" })
-            } else {
-                const $option = $target.closest(".option")
-                player.send({
-                    op: "updateFilter",
-                    type: $option.hasClass("active") ? "remove" : "add",
-                    tag: effectName,
-                })
-            }
+            player.send({ op: "updateFilter", ...djEffectChange(effectName, $target.closest(".option").hasClass("active")) })
         }
 
         const $userSettingsContainer = $target.closest("#user-settings-page")

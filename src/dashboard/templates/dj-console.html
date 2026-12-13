@@ -1,0 +1,151 @@
+{% macro dj_icon(name) %}<span class="material-symbols-outlined" aria-hidden="true">{{ name }}</span>{% endmacro %}
+{% macro dj_stepper(field, title, initial, decrease, increase) %}
+    <div class="dj-stepper" role="group" aria-label="{{ title }}">
+        <button type="button" data-dj-step="-1" data-dj-field="{{ field }}" aria-label="{{ decrease }}" disabled>{{ dj_icon('remove') }}</button>
+        <div>
+            <span>{{ title }}</span>
+            <output data-dj-part="{{ field }}">{{ initial }}</output>
+        </div>
+        <button type="button" data-dj-step="1" data-dj-field="{{ field }}" aria-label="{{ increase }}" disabled>{{ dj_icon('add') }}</button>
+    </div>
+{% endmacro %}
+
+<section class="sections dj-console" id="dj-page" aria-labelledby="dj-title" data-dj-user="{{ user.id }}"
+    data-dj-move-label="{{ _('Move block') }}" data-dj-resize-label="{{ _('Resize block') }}"
+    data-dj-size-full="{{ _('Full width') }}" data-dj-size-half="{{ _('Column width') }}"
+    data-dj-move-help="{{ _('Drag or use the arrow keys. You can also select this handle, then the destination block’s handle.') }}"
+    data-dj-resize-help="{{ _('Drag sideways or use the left and right arrows to change width. Drag vertically or use the up and down arrows to change height.') }}">
+    <header class="dj-heading">
+        <h1 id="dj-title">{{ _('DJ Console') }}</h1>
+        <div class="dj-heading-actions">
+            <button type="button" data-dj-edit aria-pressed="false">{{ dj_icon('dashboard_customize') }} {{ _('Edit layout') }}</button>
+            <button type="button" data-dj-reset hidden>{{ _('Restore layout') }}</button>
+        </div>
+    </header>
+    <p class="dj-message" data-dj-part="access-state">{{ _('Connect the player to use the DJ controls.') }}</p>
+    <p class="dj-message" data-dj-part="issue" role="status" hidden></p>
+
+    <div class="dj-grid">
+        <section class="dj-deck" data-dj-block="deck" aria-labelledby="dj-deck-title">
+            <h2 class="dj-visually-hidden" id="dj-deck-title">{{ _('Vinyl') }}</h2>
+            <div class="dj-record" data-dj-part="record" role="slider" tabindex="-1" aria-disabled="true"
+                aria-label="{{ _('Playback position') }}" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-describedby="dj-deck-help">
+                <span class="dj-vinyl-label"><img data-dj-part="cover" alt="" draggable="false" hidden></span>
+                <span class="dj-vinyl-index" aria-hidden="true"></span>
+                <span class="dj-vinyl-spindle" aria-hidden="true"></span>
+            </div>
+            <output class="dj-scrub-time" data-dj-part="scrub-time" aria-hidden="true" hidden></output>
+            <p class="dj-visually-hidden" id="dj-deck-help">{{ _('Drag the record sideways or use the arrow keys to seek.') }}</p>
+        </section>
+
+        <section class="dj-tuning" data-dj-block="tuning" aria-labelledby="dj-tuning-title">
+            <h2 class="dj-visually-hidden" id="dj-tuning-title">{{ _('Tempo and pitch') }}</h2>
+            {{ dj_stepper('speed', _('Tempo'), '1,00×' if language == 'pl' else '1.00×', _('Decrease tempo'), _('Increase tempo')) }}
+            {{ dj_stepper('pitch', _('Pitch'), '0 ' ~ _('st'), _('Lower pitch'), _('Raise pitch')) }}
+        </section>
+
+        <section class="dj-panel dj-effects" data-dj-block="effects" aria-labelledby="dj-effects-title">
+            <div class="dj-panel-heading">
+                <h2 id="dj-effects-title"><span data-dj-part="effects-title">{{ _('Effects') }}</span><span data-dj-part="pads-title" hidden>{{ _('Cue points') }}</span></h2>
+                <div class="dj-panel-actions">
+                    <button class="dj-icon-button" type="button" data-dj-part="switch-mode" aria-pressed="false"
+                        aria-controls="dj-effects-panel dj-pads-panel" aria-label="{{ _('Cue points') }}" title="{{ _('Cue points') }}">{{ dj_icon('bookmark') }}</button>
+                    <button type="button" data-dj-part="effects-more" aria-expanded="false" aria-controls="dj-effects-extra" hidden>{{ _('More') }}</button>
+                    <button type="button" data-dj-part="reset-effects" disabled>{{ dj_icon('block') }} {{ _('Turn effects off') }}</button>
+                </div>
+            </div>
+            <div class="dj-effects-grid" data-dj-part="effects" id="dj-effects-panel"></div>
+            <div class="dj-effects-grid dj-effects-grid-extra" data-dj-part="effects-extra" id="dj-effects-extra" hidden></div>
+            <div class="dj-pads" data-dj-part="pads-panel" id="dj-pads-panel" role="group" aria-label="{{ _('Cue points') }}" hidden>
+                {% for slot in ('A', 'B', 'C') %}
+                <button type="button" data-dj-pad="{{ loop.index0 }}" disabled><strong>{{ slot }}</strong><span>+</span></button>
+                {% endfor %}
+            </div>
+        </section>
+
+        <section class="dj-panel dj-transition" data-dj-block="transition" aria-labelledby="dj-transition-title">
+            <div class="dj-transition-controls">
+                <h2 class="dj-visually-hidden" id="dj-transition-title">{{ _('Smooth transition') }}</h2>
+                <label class="dj-switch">
+                    <input type="checkbox" role="switch" data-dj-part="transition-enabled" disabled>
+                    <span>{{ _('Smooth transition') }}</span>
+                </label>
+                <div class="dj-duration">
+                    <input type="range" min="1" max="12" step="1" value="4" aria-label="{{ _('Transition duration') }}" data-dj-part="duration" disabled>
+                    <output data-dj-part="duration-value" aria-hidden="true">4 s</output>
+                </div>
+                <button type="button" class="dj-transition-now" data-dj-part="transition-now" disabled hidden>{{ dj_icon('play_arrow') }} {{ _('Transition now') }}</button>
+                <button class="dj-icon-button dj-graph-toggle" type="button" data-dj-part="graph-toggle" aria-expanded="false"
+                    aria-controls="dj-transition-graph" aria-label="{{ _('Transition graph') }}" title="{{ _('Transition graph') }}">{{ dj_icon('show_chart') }}</button>
+            </div>
+            <div class="dj-transition-graph" id="dj-transition-graph" data-dj-part="graph" hidden>
+                <div class="dj-graph-tracks">
+                    <div class="dj-graph-track">
+                        <img data-dj-part="current-cover" alt="" hidden>
+                        <strong data-dj-part="current-title"></strong>
+                    </div>
+                    <div class="dj-graph-track">
+                        <img data-dj-part="next-cover" alt="" hidden>
+                        <strong data-dj-part="next-title"></strong>
+                    </div>
+                </div>
+                <svg class="dj-envelope" viewBox="0 0 800 88" preserveAspectRatio="none" aria-hidden="true">
+                    <defs>
+                        <linearGradient id="dj-fade-out-fill" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox">
+                            <stop stop-color="#7b29d9"/><stop offset="1" stop-color="#4f237d"/>
+                        </linearGradient>
+                        <linearGradient id="dj-fade-in-fill" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox">
+                            <stop stop-color="#ad76e9"/><stop offset="1" stop-color="#655078"/>
+                        </linearGradient>
+                    </defs>
+                    <path d="M0 2 C 230 2 300 86 400 86 H0 Z" fill="url(#dj-fade-out-fill)"/>
+                    <path d="M400 86 C 500 86 570 2 800 2 V86 Z" fill="url(#dj-fade-in-fill)"/>
+                    <path d="M0 2 C 230 2 300 86 400 86" fill="none" stroke="#af63fd" stroke-width="2" vector-effect="non-scaling-stroke"/>
+                    <path d="M400 86 C 500 86 570 2 800 2" fill="none" stroke="#e1bdff" stroke-width="2" vector-effect="non-scaling-stroke"/>
+                </svg>
+                <div class="dj-graph-captions">
+                    <span data-dj-part="fade-out"></span><span data-dj-part="fade-in"></span>
+                </div>
+            </div>
+        </section>
+
+        <section class="dj-panel dj-eq" data-dj-block="eq" aria-labelledby="dj-eq-title">
+            <div class="dj-panel-heading">
+                <h2 id="dj-eq-title">{{ _('Equalizer') }}</h2>
+                <div class="dj-panel-actions">
+                    <select aria-label="{{ _('Equalizer preset') }}" data-dj-part="eq-preset" disabled>
+                        <option value="custom" disabled selected>{{ _('Custom') }}</option>
+                        <option value="bass">{{ _('Bass') }}</option>
+                        <option value="voice">{{ _('Voice') }}</option>
+                        <option value="vCurve">{{ _('V shape') }}</option>
+                    </select>
+                    <select aria-label="{{ _('Equalizer controls') }}" data-dj-part="eq-mode">
+                        <option value="bands">{{ _('15 bands') }}</option>
+                        <option value="knobs">{{ _('3 knobs') }}</option>
+                    </select>
+                    <button type="button" data-dj-part="reset-eq" disabled>{{ _('Zero gains') }}</button>
+                </div>
+            </div>
+            <div class="dj-eq-plot" data-dj-part="bands">
+                <div class="dj-eq-scale" aria-hidden="true"><span>+100%</span><span>0%</span><span>−25%</span></div>
+                <div class="dj-eq-sliders">
+                    {% for hz in ('25', '40', '63', '100', '160', '250', '400', '630', '1k', '1.6k', '2.5k', '4k', '6.3k', '10k', '16k') %}
+                    <label class="dj-eq-band">
+                        <input type="range" min="-100" max="100" step="1" value="0" data-dj-band="{{ loop.index0 }}" aria-label="{{ hz }} Hz" disabled>
+                        <span>{{ hz.replace('.', ',') if language == 'pl' else hz }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="dj-knobs" data-dj-part="knobs" hidden>
+                {% for label in (_('Bass'), _('Mid'), _('Treble')) %}
+                <label class="dj-knob">
+                    <input type="range" min="-100" max="100" step="1" value="0" data-dj-knob="{{ loop.index0 }}" disabled aria-label="{{ label }}">
+                    <span class="dj-knob-face" aria-hidden="true"></span>
+                    <span>{{ label }}</span><output aria-hidden="true">0%</output>
+                </label>
+                {% endfor %}
+            </div>
+        </section>
+    </div>
+</section>

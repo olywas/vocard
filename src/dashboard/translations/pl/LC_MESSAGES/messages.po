@@ -1526,3 +1526,171 @@ msgstr "Odtwarzacz nie potwierdził dodania utworu. Przed ponowieniem sprawdź k
 
 msgid "An item is already being added to the queue. Try again when it finishes."
 msgstr "Trwa dodawanie do kolejki. Spróbuj ponownie po zakończeniu."
+
+msgid "DJ Console"
+msgstr "Konsola DJ"
+
+msgid "Edit layout"
+msgstr "Edytuj układ"
+
+msgid "Restore layout"
+msgstr "Przywróć układ"
+
+msgid "Move block"
+msgstr "Przenieś blok"
+
+msgid "Resize block"
+msgstr "Zmień rozmiar bloku"
+
+msgid "Full width"
+msgstr "Pełna szerokość"
+
+msgid "Column width"
+msgstr "Szerokość kolumny"
+
+msgid "Drag or use the arrow keys. You can also select this handle, then the destination block’s handle."
+msgstr "Przeciągnij lub użyj strzałek. Możesz też wybrać ten uchwyt, a potem uchwyt bloku docelowego."
+
+msgid "Drag sideways or use the left and right arrows to change width. Drag vertically or use the up and down arrows to change height."
+msgstr "Przeciągnij w bok lub użyj strzałek w lewo i w prawo, aby zmienić szerokość. Przeciągnij w pionie lub użyj strzałek w górę i w dół, aby zmienić wysokość."
+
+msgid "Vinyl"
+msgstr "Płyta winylowa"
+
+msgid "Playback position"
+msgstr "Pozycja odtwarzania"
+
+msgid "Drag the record sideways or use the arrow keys to seek."
+msgstr "Przeciągnij płytę na boki lub użyj strzałek, aby przewinąć utwór."
+
+msgid "Tempo and pitch"
+msgstr "Tempo i tonacja"
+
+msgid "Tempo"
+msgstr "Tempo"
+
+msgid "Pitch"
+msgstr "Tonacja"
+
+msgid "Decrease tempo"
+msgstr "Zmniejsz tempo"
+
+msgid "Increase tempo"
+msgstr "Zwiększ tempo"
+
+msgid "Lower pitch"
+msgstr "Obniż tonację"
+
+msgid "Raise pitch"
+msgstr "Podnieś tonację"
+
+msgid "st"
+msgstr "st"
+
+msgid "Effects"
+msgstr "Efekty"
+
+msgid "Cue points"
+msgstr "Punkty startowe"
+
+msgid "Turn effects off"
+msgstr "Wyłącz efekty"
+
+msgid "Smooth transition"
+msgstr "Łagodne przejście"
+
+msgid "Transition duration"
+msgstr "Czas przejścia"
+
+msgid "Transition graph"
+msgstr "Wykres przejścia"
+
+msgid "Transition now"
+msgstr "Przejdź teraz"
+
+msgid "Equalizer"
+msgstr "Korektor"
+
+msgid "Equalizer controls"
+msgstr "Tryb korektora"
+
+msgid "15 bands"
+msgstr "15 pasm"
+
+msgid "3 knobs"
+msgstr "3 pokrętła"
+
+msgid "Zero gains"
+msgstr "Wyzeruj"
+
+msgid "Bass"
+msgstr "Bas"
+
+msgid "Mid"
+msgstr "Środek"
+
+msgid "Treble"
+msgstr "Góra"
+
+msgid "No track"
+msgstr "Brak utworu"
+
+msgid "Fade out {0} s"
+msgstr "Wyciszenie {0} s"
+
+msgid "Fade in {0} s"
+msgstr "Wejście {0} s"
+
+msgid "Save current position"
+msgstr "Zapisz bieżącą pozycję"
+
+msgid "Connect the player to use the DJ controls."
+msgstr "Połącz odtwarzacz, aby sterować konsolą DJ."
+
+msgid "DJ controls require the DJ role or server administrator permissions."
+msgstr "Do sterowania konsolą potrzebna jest rola DJ lub uprawnienia administratora serwera."
+
+msgid "The player did not confirm the DJ change. Check the player before trying again."
+msgstr "Odtwarzacz nie potwierdził zmiany. Sprawdź jego stan przed ponowną próbą."
+
+msgid "DJ_MIXER_INVALID ({0}): check the equalizer, tempo and pitch values and try again."
+msgstr "DJ_MIXER_INVALID ({0}) · Sprawdź ustawienia korektora, tempa i tonacji, a następnie spróbuj ponownie."
+
+msgid "DJ_TRANSITION_INVALID ({0}): choose a transition duration between 1 and 12 seconds."
+msgstr "DJ_TRANSITION_INVALID ({0}) · Wybierz czas przejścia od 1 do 12 sekund."
+
+msgid "DJ_TRANSITION_UNAVAILABLE ({0}): play a song and queue another finite track before starting a transition."
+msgstr "DJ_TRANSITION_UNAVAILABLE ({0}) · Włącz utwór i dodaj następny o znanym czasie trwania do kolejki, aby rozpocząć przejście."
+
+msgid "DJ_TRANSITION_ACTIVE ({0}): wait for the current transition to finish."
+msgstr "DJ_TRANSITION_ACTIVE ({0}) · Poczekaj na zakończenie trwającego przejścia."
+
+msgid "DJ_CONTROL_FAILED ({0}): the audio setting could not be applied. Try again and share this reference if it persists."
+msgstr "DJ_CONTROL_FAILED ({0}) · Nie udało się zastosować ustawienia audio. Spróbuj ponownie. Jeśli problem wróci, przekaż ten kod."
+
+msgid "DJ_TRANSITION_FAILED ({0}): the audio transition could not finish. Check the player and try again."
+msgstr "DJ_TRANSITION_FAILED ({0}) · Nie udało się zakończyć przejścia. Sprawdź odtwarzacz i spróbuj ponownie."
+
+msgid "DJ_PERMISSION_DENIED ({0}): only the DJ or server admins can change these audio settings."
+msgstr "DJ_PERMISSION_DENIED ({0}) · Ustawienia audio może zmieniać DJ lub administrator serwera."
+
+msgid "Equalizer preset"
+msgstr "Preset korektora"
+
+msgid "Custom"
+msgstr "Własny"
+
+msgid "Voice"
+msgstr "Wokal"
+
+msgid "V shape"
+msgstr "Brzmienie V"
+
+msgid "More"
+msgstr "Więcej"
+
+msgid "Less"
+msgstr "Mniej"
+
+msgid "Additional effects are active"
+msgstr "Dodatkowe efekty są włączone"

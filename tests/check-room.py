@@ -109,6 +109,7 @@ async def login(client, stack, code):
         html = await response.text()
         assert response.status == 200 and '<html lang="pl">' in html
         assert 'id="search-source"' not in html and 'id="search-query"' in html and "search.min.js" in html
+        assert 'id="dj-page"' in html and "dj-console.min.js" in html and "dj-layout.min.js" in html
     if code == "test-only":
         await check_assets(client, headers, html)
     async with client.get(BASE + "/static/css/dashboard-style.css", headers=headers, allow_redirects=False) as response:
@@ -127,7 +128,36 @@ async def login(client, stack, code):
     assert replies["initUser"]["data"]["history"] == []
     state = replies["initPlayer"]
     assert state["guildId"] == GUILD and not state["tracks"]
+    assert state["mixer"] == {"equalizer": [0] * 15, "speed": 1, "pitch": 1}
+    assert state["transition"] == {"enabled": False, "duration": 4, "active": False}
+    assert state["isDj"] == (code == "test-only")
     return ws, stations
+
+
+async def check_dj(sockets):
+    """Only the DJ can change filters. Both sessions see the same confirmed mix."""
+    dj, listener = sockets
+    await listener.send_json({"op": "updateFilter", "type": "mixer", "pitch": 1.5})
+    await receive(listener, "errorMsg")
+    levels = [0.12, 0.08] + [0] * 13
+    for action, fields in [
+        ("mixer", {"equalizer": levels, "speed": 1.05}),
+        ("transition", {"enabled": True, "duration": 5}),
+        ("resetEffects", {}),
+        ("transition", {"enabled": False, "duration": 4}),
+        ("reset", {}),
+    ]:
+        request_id = "dj-room-" + action + str(fields.get("duration", ""))
+        await dj.send_json({"op": "updateFilter", "type": action, "requestId": request_id, **fields})
+        for observer in sockets:
+            data = await receive(observer, "updateFilter")
+            assert data["requestId"] == request_id and data["requesterId"] == LISTENERS["test-only"]
+            assert data["mixer"]["equalizer"] == (levels if action != "reset" else [0] * 15)
+            assert data["mixer"]["speed"] == (1.05 if action != "reset" else 1)
+            assert data["mixer"]["pitch"] == 1
+            if action == "transition":
+                assert data["transition"] == {**fields, "active": False}
+    print("OK: DJ permissions, request IDs, mixer and transitions in both sessions")
 
 
 async def search(ws, query):
@@ -258,6 +288,7 @@ async def run():
         sessions = [await login(client, stack, code) for code in LISTENERS]
         sockets = [ws for ws, _ in sessions]
         assert sessions[0][1] == sessions[1][1]
+        await check_dj(sockets)
         first, second = await asyncio.gather(
             search(sockets[0], "Daft Punk One More Time"),
             search(sockets[1], "The Weeknd Blinding Lights"),

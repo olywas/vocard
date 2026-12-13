@@ -1,0 +1,233 @@
+const assert = require("node:assert/strict")
+const fs = require("node:fs")
+const test = require("node:test")
+const vm = require("node:vm")
+
+const path = "src/dashboard/assets/js/dj-console.js"
+const source = fs.existsSync(path) ? fs.readFileSync(path, "utf8") : ""
+const timers = new Map()
+let timerId = 0
+const dj = vm.runInNewContext(source + `\n;({
+    mixer: typeof DjMixer === "undefined" ? null : DjMixer,
+    cues: typeof DjCues === "undefined" ? null : DjCues,
+    writes: typeof DjWrites === "undefined" ? null : DjWrites,
+    scrub: typeof djScrubPosition === "undefined" ? null : djScrubPosition,
+    next: typeof djNextTrack === "undefined" ? null : djNextTrack,
+    console: typeof DjConsole === "undefined" ? null : DjConsole,
+    effects: typeof djEffectGroups === "undefined" ? null : djEffectGroups,
+    effectChange: typeof djEffectChange === "undefined" ? null : djEffectChange,
+})`, {
+    setTimeout(callback) { timers.set(++timerId, callback); return timerId },
+    clearTimeout(id) { timers.delete(id) },
+})
+
+test("three knobs read and edit the same fifteen bands", () => {
+    assert.ok(dj.mixer, "DJ mixer is available")
+    const mixer = new dj.mixer({ equalizer: [0.2, 0, 0, 0, 0.3, ...Array(10).fill(0.1)] })
+    assert.equal(mixer.groupGain(0), 0.1)
+    const gain = mixer.changeGroup(0, -0.15)
+    assert.deepEqual(Array.from(gain), [-0.15, -0.15, -0.15, -0.15, -0.15, ...Array(10).fill(0.1)])
+    const updated = new dj.mixer({ equalizer: gain })
+    assert.deepEqual(Array.from(updated.changeBand(2, 0.65)).slice(0, 5), [-0.15, -0.15, 0.65, -0.15, -0.15])
+})
+
+test("tempo steps and semitones stay in the IPC range", () => {
+    assert.ok(dj.mixer, "DJ mixer is available")
+    const mixer = new dj.mixer({ speed: 1.99, pitch: 2 ** (3 / 12) })
+    assert.equal(mixer.step("speed", 1), 2)
+    assert.equal(mixer.semitones, 3)
+    assert.ok(Math.abs(mixer.step("pitch", -1) - 1.122462048) < 0.000001)
+    assert.equal(new dj.mixer({ pitch: 0.5 }).step("pitch", -1), 0.5)
+})
+
+test("equalizer presets send fifteen gains and a manual edit selects Custom", () => {
+    assert.ok(dj.mixer, "DJ mixer is available")
+    const mixer = new dj.mixer()
+    const bass = mixer.applyPreset("bass")
+    assert.equal(bass.length, 15)
+    assert.ok(bass[0] > bass[9] && bass[2] > bass[6])
+    const preset = new dj.mixer({ equalizer: bass })
+    assert.equal(preset.preset, "bass")
+    assert.equal(new dj.mixer({ equalizer: preset.changeBand(2, 0) }).preset, "custom")
+    assert.equal(mixer.applyPreset("custom"), null)
+})
+
+test("cue points follow a track occurrence through a history clear", () => {
+    assert.ok(dj.cues, "DJ cue controls are available")
+    const cues = new dj.cues()
+    const track = { trackId: "track", length: 60_000 }
+    cues.updateTrack(track, 2)
+    assert.equal(cues.activate(0, 12_345), null)
+    assert.equal(cues.activate(0, 25_000), 12_345)
+    cues.updateTrack(track, 0)
+    assert.equal(cues.activate(0, 25_000), 12_345)
+    cues.updateTrack({ ...track }, 3)
+    assert.equal(cues.activate(0, 25_000), null)
+    assert.equal(cues.activate(0, 20_000), 25_000)
+    cues.updateTrack({ ...track, isStream: true }, 3)
+    assert.equal(cues.activate(0, 20_000), null)
+    assert.equal(cues.points[0], null)
+})
+
+test("successive keyboard seeks accumulate before the server replies", () => {
+    const listeners = new Map()
+    const seeks = []
+    const deck = Object.create(dj.console.prototype)
+    const track = { trackId: "track", length: 60_000 }
+    deck.player = { guildId: "guild", isConnected: true, isDJ: true, currentTrack: track,
+        currentPosition: 10_000, seekTo: value => seeks.push(value) }
+    deck.ready = true
+    deck.renderPosition = () => {}
+    deck.nodes = { record: { addEventListener: (type, listener) => listeners.set(type, listener) } }
+    deck.bindDeck()
+    const right = { key: "ArrowRight", preventDefault() {}, stopPropagation() {} }
+    listeners.get("keydown")(right)
+    listeners.get("keydown")(right)
+    assert.deepEqual(seeks, [15_000, 20_000])
+    timers.clear()
+})
+
+test("vinyl scrubs proportionally to movement and never past the song", () => {
+    assert.ok(dj.scrub, "DJ scrub control is available")
+    assert.equal(dj.scrub({ startX: 400, startPosition: 60_000, width: 300, length: 180_000 }, 550), 150_000)
+    assert.equal(dj.scrub({ startX: 400, startPosition: 60_000, width: 300, length: 180_000 }, 600), 179_999)
+    assert.equal(dj.scrub({ startX: 400, startPosition: 60_000, width: 300, length: 180_000 }, 200), 0)
+})
+
+test("transition selects the next queued track and cannot run in repeat-one or beyond the queue", () => {
+    assert.ok(dj.next, "DJ next-track selection is available")
+    const queue = [{ trackId: "a" }, { trackId: "b" }]
+    assert.equal(dj.next({ queue, currentQueuePosition: 0, repeat: "off" }).trackId, "b")
+    assert.equal(dj.next({ queue, currentQueuePosition: 1, repeat: "queue" }), undefined)
+    assert.equal(dj.next({ queue, currentQueuePosition: 0, repeat: "track" }), undefined)
+    assert.equal(dj.next({ queue, currentQueuePosition: 1, repeat: "off" }), undefined)
+})
+
+test("rapid edits keep the latest values while the prior write is in flight", () => {
+    assert.ok(dj.writes, "DJ IPC queue is available")
+    const messages = []
+    const writes = new dj.writes(msg => messages.push(msg), () => {}, () => {})
+    try {
+        writes.submit("mixer", { speed: 1.01 })
+        writes.submit("mixer", { speed: 1.02 })
+        writes.submit("mixer", { pitch: 1.06 })
+        assert.equal(messages.length, 1)
+        assert.equal(writes.draft("mixer").speed, 1.02)
+        writes.accept({ requestId: "unrelated", type: "mixer" }, true)
+        assert.equal(messages.length, 1)
+        writes.accept({ requestId: messages[0].requestId, type: "mixer" })
+        assert.deepEqual({ ...messages[1], requestId: null }, {
+            op: "updateFilter", type: "mixer", requestId: null, speed: 1.02, pitch: 1.06,
+        })
+        writes.accept({ requestId: messages[1].requestId, type: "mixer" })
+        assert.deepEqual({ ...writes.draft("mixer") }, {})
+    } finally {
+        writes.reset()
+    }
+})
+
+test("a timed-out write is not replayed and the later edit is sent", () => {
+    const messages = []
+    const failures = []
+    const writes = new dj.writes(msg => messages.push(msg), () => {}, id => failures.push(id))
+    try {
+        writes.submit("mixer", { speed: 1.01 })
+        writes.submit("mixer", { pitch: 1.06 })
+        const [id, expire] = [...timers].at(-1)
+        timers.delete(id)
+        expire()
+        assert.deepEqual(failures, [messages[0].requestId])
+        assert.equal(messages.length, 2)
+        assert.equal(messages[1].pitch, 1.06)
+        assert.equal(messages[1].speed, undefined)
+        assert.equal(writes.accept({ requestId: messages[0].requestId }), false)
+    } finally {
+        writes.reset()
+    }
+})
+
+test("a stale queued command is discarded when playback is no longer available", () => {
+    const messages = []
+    let active = true
+    const writes = new dj.writes(msg => messages.push(msg), () => {}, () => {}, () => active)
+    try {
+        writes.submit("mixer", { speed: 1.01 })
+        writes.submit("transitionNow")
+        active = false
+        writes.accept({ requestId: messages[0].requestId })
+        assert.equal(messages.length, 1)
+        assert.equal(writes.has("transitionNow"), false)
+    } finally {
+        writes.reset()
+    }
+})
+
+function makeDeck(messages) {
+    const deck = Object.create(dj.console.prototype)
+    deck.player = { guildId: "guild", isConnected: true, isDJ: true, currentTrack: { trackId: "one", length: 60_000 } }
+    deck.ready = true
+    deck.cues = new dj.cues()
+    deck.writes = new dj.writes(msg => messages.push(msg), () => {}, () => {}, () => deck.canControl)
+    deck.syncPlayback()
+    return deck
+}
+
+test("switching tracks preserves queued mixer edits and discards a queued manual transition", () => {
+    const messages = []
+    const deck = makeDeck(messages)
+    try {
+        deck.writes.submit("mixer", { speed: 1.01 })
+        deck.writes.submit("transitionNow")
+        deck.writes.submit("mixer", { pitch: 1.06 })
+        deck.player.currentTrack = { trackId: "two", length: 125_000 }
+        deck.syncPlayback()
+        assert.equal(deck.writes.accept({ requestId: messages[0].requestId }), true)
+        assert.equal(messages.length, 2)
+        assert.equal(messages[1].type, "mixer")
+        assert.equal(messages[1].pitch, 1.06)
+    } finally {
+        deck.writes.reset()
+    }
+})
+
+test("an obsolete manual transition releases a pending settings write", () => {
+    const messages = []
+    const deck = makeDeck(messages)
+    try {
+        deck.writes.submit("transitionNow")
+        deck.writes.submit("transition", { enabled: true, duration: 6 })
+        deck.player.currentTrack = { trackId: "two", length: 125_000 }
+        deck.syncPlayback()
+        assert.equal(messages.length, 2)
+        assert.equal(messages[1].type, "transition")
+        assert.equal(messages[1].duration, 6)
+        assert.equal(deck.writes.accept({ requestId: messages[0].requestId }), false)
+    } finally {
+        deck.writes.reset()
+    }
+})
+
+test("an update from the legacy effects panel cannot confirm another action without an ID", () => {
+    const messages = []
+    const writes = new dj.writes(msg => messages.push(msg), () => {}, () => {})
+    try {
+        writes.submit("add", { tag: "rotation" })
+        writes.submit("add", { tag: "karaoke" })
+        assert.equal(writes.accept({ type: "add", filter: { tag: "karaoke" } }, true), false)
+        assert.equal(messages.length, 1)
+    } finally {
+        writes.reset()
+    }
+})
+
+test("the effects-off action preserves the manual mix", () => {
+    assert.ok(dj.effectChange)
+    assert.deepEqual({ ...dj.effectChange("none", false) }, { type: "resetEffects" })
+})
+
+test("six effects are featured and the others keep their server order", () => {
+    assert.ok(dj.effects)
+    const { primary, extra } = dj.effects(["8d", "rotation", "distortion", "vaporwave", "karaoke", "tremolo", "vibrato", "nightcore"])
+    assert.deepEqual(Array.from(primary), ["karaoke", "tremolo", "vibrato", "rotation", "nightcore", "vaporwave"])
+    assert.deepEqual(Array.from(extra), ["8d", "distortion"])
+})

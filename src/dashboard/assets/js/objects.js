@@ -341,7 +341,7 @@ const methods = {
     },
 
     initPlayer: function (player, data) {
-        player.init();
+        player.init({ keepDj: player.guildId === data.guildId });
         player.guildId = data.guildId;
         data["users"].forEach((user) => {
             player.addUser(user);
@@ -377,8 +377,8 @@ const methods = {
             : player.volumeBar.attr("disabled", "disabled");
         player.updateChannelMemberView();
 
-        player.availableFilters = data?.availableFilters;
-        player.filters = data?.filters;
+        player.availableFilters = data.availableFilters ?? [];
+        player.filters = data.filters ?? [];
         player.updateFilterView();
 
         $("#queue").sortable({
@@ -997,10 +997,20 @@ const methods = {
     },
 
     updateFilter: function (player, data) {
+        if (Array.isArray(data.filters)) {
+            player.filters = data.filters;
+            const tag = data.filter?.tag;
+            if (data.type === "reset" || data.type === "resetEffects") {
+                player.tm.showToast(data.requesterId, localeTexts.effects.reset);
+            } else if (tag && ["add", "remove"].includes(data.type)) {
+                player.tm.showToast(data.requesterId, formatString(localeTexts.effects[data.type], tag));
+            }
+            return player.updateFilterView();
+        }
         if (data?.type === "reset") {
             player.filters = [];
             player.tm.showToast(data["requesterId"], localeTexts.effects.reset);
-        } else {
+        } else if (data.filter) {
             let index = player.filters.findIndex(
                 (filter) => filter.tag === data.filter.tag
             );
@@ -1113,6 +1123,8 @@ class Player {
 
         if (validMethods.includes(op)) {
             methods[op](this, data);
+            if (["initPlayer", "updateFilter", "updatePosition", "errorMsg"].includes(op)) this.dj?.receive(data);
+            else this.dj?.render();
         } else {
             console.log(`Invalid action: ${op}`);
         }
@@ -1121,7 +1133,7 @@ class Player {
         return this.updateInfo();
     }
 
-    init() {
+    init({ keepDj = false } = {}) {
         this.isDJ = false;
         this.date = new Date();
         this.queue = [];
@@ -1139,6 +1151,7 @@ class Player {
         this.autoplay = false;
         this.channelName = "";
         this.filters = [];
+        if (!keepDj) this.dj?.reset();
 
         this.updateCurrentQueuePos();
         this.updateSelectedBotView();
@@ -1203,6 +1216,7 @@ class Player {
                     `<img src="${escapeHtml(imageUrl(bot.avatar, "/static/img/notFound.png"))}" alt=""><p>${escapeHtml(bot.name)}</p>`
                 );
                 this.send({ op: "updateSelectedBot", botId: botId });
+                if (this.selectedBot?.id !== bot.id) this.dj?.reset();
                 this.selectedBot = bot;
             } else {
                 this.tm.showToast("error", localeTexts.errors.selectBotError);
@@ -1444,7 +1458,7 @@ class Player {
         }
 
         if (!this.isPaused) {
-            this.currentPosition = Math.min(trackLength, this.currentPosition + elapsedMs);
+            this.currentPosition = Math.min(trackLength, this.currentPosition + elapsedMs * (this.dj?.mixer.speed ?? 1));
         }
         this.startTime.text(msToReadableTime(this.currentPosition));
 
@@ -1452,6 +1466,7 @@ class Player {
         const progress = (time / this.positionBar.attr("max")) * 100;
 
         this.updateBar(this.positionBar, time, progress);
+        this.dj?.renderPosition();
     }
 
     updateBar(bar, time, progress) {
