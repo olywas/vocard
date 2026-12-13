@@ -2,7 +2,7 @@
 
 Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkownicy logują się własnym kontem Discord, wyszukują muzykę i dodają ją do kolejki na kanale głosowym. Dźwięk słychać na Discordzie.
 
-**[YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml)** · [Newt w trybie host](deploy/docker/compose.truenas.host.yaml) · [Wzór vocard.env](deploy/docker/vocard.env.example) · [Co zmieniono](CHANGELOG.md) · [Budowanie i testy](docs/development.md) · [Licencje](NOTICE.md)
+**[YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml)** · [Wzór vocard.env](deploy/docker/vocard.env.example) · [Co zmieniono](CHANGELOG.md) · [Budowanie i testy](docs/development.md) · [Licencje](NOTICE.md)
 
 | Źródło | Jak korzystać |
 |---|---|
@@ -22,23 +22,21 @@ Potrzebujesz TrueNAS z Dockerem i Apps, procesora x86-64 z AVX, domeny HTTPS i r
 4. W **Installation → Guild Install** wybierz `bot` oraz `applications.commands`. Nadaj View Channels, Send Messages, Embed Links, Read Message History, Connect i Speak na potrzebnych kanałach. Zainstaluj bota na serwerze.
 5. W ustawieniach Discorda włącz tryb deweloperski. Kliknij ikonę serwera prawym przyciskiem i skopiuj jego ID.
 
-### 2. Wybierz YAML i wklej go w Apps
+### 2. Wklej [YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml) w Apps
 
-Utwórz pusty, prywatny katalog na dane. Przyznaj UID i GID `568` prawo odczytu i zapisu. Najprościej użyć datasetu z uprawnieniami POSIX. W pliku YAML zmień lewą stronę `/mnt/POOL/vocard:/config` na właściwą ścieżkę. Zachowaj `:/config`.
+W **Apps → Discover → ⋮ → [Install via YAML](https://apps.truenas.com/managing-apps/installing-custom-apps/)** wybierz nazwę `vocard`. Wklej plik i zmień dwie wartości.
 
-| Jak działa Twój Newt | Plik do wklejenia | Cel HTTP w Pangolinie |
-|---|---|---|
-| Własna sieć bridge na tym samym Dockerze | [compose.truenas.latest.yaml](deploy/docker/compose.truenas.latest.yaml) · wpisz nazwę istniejącej sieci w `name` | `http://vocard-web:8080` |
-| Tryb host na tym samym NAS | [compose.truenas.host.yaml](deploy/docker/compose.truenas.host.yaml) | `http://127.0.0.1:47825` |
+- `/mnt/POOL/vocard` — prywatny katalog danych na NAS z prawem odczytu i zapisu dla UID i GID `568`. Przy pierwszej instalacji użyj pustego katalogu. Zachowaj końcówkę `:/config`.
+- `192.168.1.50` — stały adres LAN Twojego NAS-a widoczny dla reverse proxy. Port `47825` musi być wolny.
 
-W **Apps → Discover → ⋮ → [Install via YAML](https://apps.truenas.com/managing-apps/installing-custom-apps/)** wybierz nazwę `vocard`. Wklej jeden wybrany plik. Przed pierwszym startem podaj pięć wymaganych wartości. Możesz to zrobić na dwa sposoby.
+Podaj pięć wymaganych wartości w jednym z dwóch miejsc.
 
-- **Prywatny plik na NAS** — pobierz [pusty wzór z opisem pól](deploy/docker/vocard.env.example), zmień nazwę na `vocard.env` i uzupełnij go w katalogu danych. Przy ścieżce z przykładu będzie to `/mnt/POOL/vocard/vocard.env`. W kontenerze ten sam plik jest widoczny jako `/config/vocard.env`. Wartości w YAML-u pozostaw puste. Przy zmianie tego pliku wystarczy ponowne uruchomienie aplikacji.
+- **Prywatny plik na NAS** — skopiuj [pusty wzór z opisem pól](deploy/docker/vocard.env.example), zmień nazwę na `vocard.env` i uzupełnij go w katalogu danych. Przy ścieżce z przykładu będzie to `/mnt/POOL/vocard/vocard.env`. W kontenerze ten sam plik jest widoczny jako `/config/vocard.env`. Wartości w YAML-u pozostaw puste. Przy zmianie tego pliku wystarczy ponowne uruchomienie aplikacji.
 - **Bezpośrednio w Apps** — wpisz wartości w cudzysłowach przy odpowiednich polach YAML-a. Niepuste wartości z Apps mają pierwszeństwo przed plikiem. Po zmianie zapisz konfigurację i ponownie wdróż aplikację.
 
 | Pole | Do czego służy | Skąd wziąć wartość |
 |---|---|---|
-| `VOCARD_DOMAIN` | Adres panelu i powrót z logowania | Domena zasobu w Pangolinie, np. `muzyka.example.org`, bez `https://` i ścieżki |
+| `VOCARD_DOMAIN` | Adres panelu i powrót z logowania | Domena panelu, np. `muzyka.example.org`, bez `https://` i ścieżki |
 | `VOCARD_GUILD_ID` | Wskazuje serwer, którego członkowie mogą się zalogować | [Discord → Ustawienia użytkownika → Zaawansowane → Tryb dewelopera](https://support.discord.com/hc/pl/articles/206346498-Gdzie-znajd%C4%99-ID-u%C5%BCytkownika-serwera-wiadomo%C5%9Bci). Kliknij prawym przyciskiem ikonę serwera i wybierz **Kopiuj ID serwera** |
 | `VOCARD_CLIENT_ID` | Identyfikuje aplikację bota i panelu | [Discord Developer Portal](https://discord.com/developers/applications) → aplikacja → General Information → Application ID |
 | `VOCARD_CLIENT_SECRET` | Logowanie do panelu przez Discord | Ta sama aplikacja → OAuth2 → Client Secret |
@@ -50,7 +48,9 @@ Uruchom aplikację. Przy pierwszym starcie powstaną baza i hasła wewnętrzne. 
 
 ### 3. Podłącz domenę i dodaj pierwszy utwór
 
-W [Pangolinie](https://docs.pangolin.net/manage/resources/public/targets) dodaj zasób HTTPS pod domeną z `VOCARD_DOMAIN`. Ustaw cel HTTP z tabeli. Zachowaj Host, Origin, parametry adresu i połączenia WebSocket na `/ws_user`. Panel działa od `/`. Na czas pierwszego testu ogranicz dostęp do testerów.
+W swoim reverse proxy skieruj **`https://muzyka.example.org` → `http://192.168.1.50:47825`**. Użyj domeny z `VOCARD_DOMAIN` i adresu LAN z YAML-a. Przekazuj całą ścieżkę od `/` z parametrami, oryginalne nagłówki `Host` i `Origin` oraz WebSocket na `/ws_user`. W Discordzie adres powrotu musi być taki sam jak publiczny adres panelu z dopisanym `/callback`.
+
+Port `47825` udostępnia HTTP w sieci lokalnej. Ogranicz dostęp do niego do swojej bramki i nie przekierowuj go z internetu. Użytkownikom podaj wyłącznie adres HTTPS.
 
 Otwórz domenę, zaloguj się przez Discord i wejdź na kanał głosowy. Wpisz tytuł, wybierz wynik i dodaj go do kolejki. Druga osoba na tym samym kanale zobaczy tę samą kolejkę. Możesz też użyć `/play` na Discordzie. Część operacji wymaga roli DJ lub uprawnień administratora serwera.
 
@@ -72,8 +72,10 @@ Po edycji `vocard.env` uruchom aplikację ponownie. Nie udostępniaj jej katalog
 
 ## Aktualizacja i kopia danych
 
+Przy aktualizacji samego obrazu możesz zachować działający YAML. Jeśli przechodzisz na nowy przykład, zachowaj katalog danych i ustawienia, a w reverse proxy zmień cel na `http://ADRES_LAN_NAS:47825`.
+
 1. Zatrzymaj aplikację. Wykonaj migawkę całego katalogu `/config` razem z ukrytym `.runtime-secrets.json`. Zachowaj również prywatne ustawienia z Apps.
 2. Pobierz nowszy obraz i ponownie wdróż aplikację z tym samym katalogiem. `pull_policy: always` wymusza sprawdzenie obrazu przy wdrożeniu. Samo opublikowanie kolejnej wersji nie podmienia działającego kontenera.
 3. Sprawdź logowanie i odsłuch na Discordzie. W razie potrzeby przywróć razem poprzedni obraz z tagiem SHA i odpowiadającą mu migawkę. Używaj jednej instancji na katalog.
 
-Przy błędzie `502` sprawdź sieć Newta i cel z tabeli. Przy zapętleniu logowania sprawdź zgodność domeny, HTTPS i adresu OAuth2. `/health` potwierdza dostęp do panelu. Gotowość połączenia z botem i bazą sprawdza dodatkowo Docker. Błędy startu zawierają kod i identyfikator `reference` w logach aplikacji.
+Przy błędzie `502` sprawdź z sieci reverse proxy, czy odpowiada `http://192.168.1.50:47825/health` po podstawieniu adresu NAS-a. Przy zapętleniu logowania sprawdź zgodność domeny, HTTPS i adresu OAuth2. `/health` potwierdza dostęp do panelu. Gotowość połączenia z botem i bazą sprawdza dodatkowo Docker. Błędy startu zawierają kod i identyfikator `reference` w logach aplikacji.

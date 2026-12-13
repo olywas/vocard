@@ -9,31 +9,29 @@ const assignments = template.split(/\r?\n/).filter(line => line && !line.startsW
 assert.deepEqual(assignments, [...required, ...spotify, "VOCARD_RADIO_URLS"].map(name => name + "="),
     "The public configuration example must contain empty fields only")
 
-for (const variant of ["latest", "host"]) {
-    const file = "deploy/docker/compose.truenas." + variant + ".yaml"
-    const yaml = fs.readFileSync(file, "utf8")
-    assert.ok(yaml.trim().split("\n").length <= 23, "Keep the TrueNAS example short")
-    assert.doesNotMatch(yaml, /\b(?:build|include|privileged|env_file):|docker\.sock|\$\{/)
-    const result = JSON.parse(execFileSync("docker", ["compose","-p","vocard-test","-f",file,"config","--format","json"]))
-    const services = Object.values(result.services)
-    assert.equal(services.length, 1)
-    const [app] = services
-    assert.match(app.image, /^ghcr\.io\/[a-z\d_.-]+\/[a-z\d_.-]+:latest$/)
-    assert.equal(app.pull_policy,"always")
-    assert.equal(app.restart,"unless-stopped")
-    assert.deepEqual(app.volumes.map(vol => vol.target), ["/config"])
-    assert.deepEqual(app.environment, Object.fromEntries(required.map(name => [name, ""])))
-    for (const name of [...required, ...spotify]) {
-        const prefix = spotify.includes(name) ? "# " : ""
-        assert.ok(yaml.split("\n").some(line => line.trim().startsWith(prefix + name + ': ""') && line.includes(" # ")),
-            "Explain field " + name)
-    }
-    if (variant === "latest") {
-        assert.equal(app.ports, undefined)
-        assert.equal(result.networks.default.external, true)
-        assert.ok(result.services["vocard-web"])
-    } else {
-        assert.deepEqual(app.ports.map(port => [port.host_ip, port.target]), [["127.0.0.1",8080]])
-    }
+const file = "compose.truenas.latest.yaml"
+assert.deepEqual(fs.readdirSync("deploy/docker").filter(name => /\.ya?ml$/i.test(name)), [file],
+    "Ship one TrueNAS Compose example")
+const path = "deploy/docker/" + file
+const yaml = fs.readFileSync(path, "utf8")
+assert.ok(yaml.trim().split("\n").length <= 23, "Keep the TrueNAS example short")
+assert.doesNotMatch(yaml, /\b(?:build|include|privileged|env_file):|docker\.sock|\$\{/)
+const result = JSON.parse(execFileSync("docker", ["compose","-p","vocard-test","-f",path,"config","--format","json"]))
+assert.deepEqual(Object.keys(result.services), ["vocard-web"])
+const app = result.services["vocard-web"]
+assert.match(app.image, /^ghcr\.io\/[a-z\d_.-]+\/[a-z\d_.-]+:latest$/)
+assert.equal(app.pull_policy,"always")
+assert.equal(app.restart,"unless-stopped")
+assert.deepEqual(app.volumes.map(vol => vol.target), ["/config"])
+assert.deepEqual(app.environment, Object.fromEntries(required.map(name => [name, ""])))
+for (const name of [...required, ...spotify]) {
+    const prefix = spotify.includes(name) ? "# " : ""
+    assert.ok(yaml.split("\n").some(line => line.trim().startsWith(prefix + name + ': ""') && line.includes(" # ")),
+        "Explain field " + name)
 }
+assert.equal(app.network_mode, undefined)
+assert.deepEqual(Object.keys(result.networks), ["default"])
+assert.ok(!result.networks.default.external)
+assert.deepEqual(app.ports.map(port => [port.host_ip, Number(port.published), port.target, port.protocol]),
+    [["192.168.1.50", 47825, 8080, "tcp"]])
 console.log("TrueNAS YAML OK")

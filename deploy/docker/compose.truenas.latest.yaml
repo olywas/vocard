@@ -4,20 +4,18 @@ services:
     pull_policy: always
     restart: unless-stopped
     stop_grace_period: 45s
-    environment:  # Wypełnij tutaj lub zostaw puste i użyj prywatnego pliku /config/vocard.env.
-      VOCARD_DOMAIN: ""         # Domena z Pangolina bez https://. W OAuth2 → Redirects dodaj https://TWOJA-DOMENA/callback
-      VOCARD_GUILD_ID: ""       # Discord → Tryb dewelopera → prawy klik na serwerze → Kopiuj ID serwera
-      # Wybierz jedną aplikację na https://discord.com/developers/applications dla trzech pól poniżej.
+    environment:  # Wpisz tutaj albo zostaw puste i użyj /config/vocard.env.
+      VOCARD_DOMAIN: ""         # Domena panelu bez https://, np. muzyka.example.org
+      VOCARD_GUILD_ID: ""       # Discord → prawy klik na serwerze → Kopiuj ID serwera
+      # Jedna aplikacja na https://discord.com/developers/applications
       VOCARD_CLIENT_ID: ""      # Bot i panel → General Information → Application ID
-      VOCARD_CLIENT_SECRET: ""  # Logowanie do panelu przez Discord → OAuth2 → Client Secret
-      VOCARD_TOKEN: ""          # Połączenie bota z Discordem → Bot → Token
-      # YouTube działa bez klucza API. Dostęp do ustawień daje uprawnienie „Zarządzanie serwerem” w Discordzie.
-      # Opcjonalne Spotify → https://developer.spotify.com/dashboard → aplikacja → Settings. Odkomentuj oba pola.
-      # SPOTIFY_CLIENT_ID: ""      # Wyszukiwanie w Spotify → Client ID
-      # SPOTIFY_CLIENT_SECRET: ""  # Dostęp do Spotify Web API → View client secret
+      VOCARD_CLIENT_SECRET: ""  # Logowanie do panelu → OAuth2 → Client Secret
+      VOCARD_TOKEN: ""          # Bot → Token
+      # YouTube działa bez klucza. Ustawienia serwera wymagają uprawnienia „Zarządzanie serwerem”.
+      # Opcjonalnie odkomentuj oba pola Spotify z https://developer.spotify.com/dashboard
+      # SPOTIFY_CLIENT_ID: ""      # Wyszukiwanie → Settings → Client ID
+      # SPOTIFY_CLIENT_SECRET: ""  # Dostęp do API → Settings → View client secret
     volumes:
-      - /mnt/POOL/vocard:/config  # Po lewej podaj prywatny katalog NAS z prawem zapisu dla UID 568.
-networks:
-  default:
-    external: true
-    name: vocard-newt  # Wpisz nazwę istniejącej sieci Newta. Cel Pangolina to http://vocard-web:8080
+      - /mnt/POOL/vocard:/config  # Podaj katalog danych z prawem zapisu dla UID 568.
+    ports:
+      - "192.168.1.50:47825:8080"  # Zastąp 192.168.1.50 adresem LAN serwera.

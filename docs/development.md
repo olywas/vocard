@@ -1,6 +1,6 @@
 # Budowanie i wydawanie
 
-Kod bota znajduje się w `src/bot`, a panelu w `src/dashboard`. Zmiany wprowadzaj w źródłach JS, SCSS i katalogach tłumaczeń. Nginx i konfiguracja usług są w `docker/`. Katalog `deploy/docker/` zawiera dwa samodzielne warianty Compose. Aplikacja działa na Linux/amd64. MongoDB wymaga procesora z AVX.
+Kod bota znajduje się w `src/bot`, a panelu w `src/dashboard`. Zmiany wprowadzaj w źródłach JS, SCSS i katalogach tłumaczeń. Nginx i konfiguracja usług są w `docker/`. Katalog `deploy/docker/` zawiera [jeden plik Compose](../deploy/docker/compose.truenas.latest.yaml) i [wzór prywatnych ustawień](../deploy/docker/vocard.env.example). Aplikacja działa na Linux/amd64. MongoDB wymaga procesora z AVX.
 
 ## Testy lokalne
 
@@ -22,7 +22,7 @@ Po wdrożeniu sprawdź zewnętrzne HTTPS, OAuth, odmowę dla osoby spoza serwera
 
 [GitHub Actions](../.github/workflows/image.yml) buduje obraz i wykonuje testy. Pull request nie publikuje obrazu. Po pomyślnym przebiegu na `main` do GitHub Container Registry trafia obraz z tagiem SHA, a bieżący commit dostaje także `latest`. Publikacja korzysta z tymczasowego tokenu GitHub Actions, bez kluczy administratora serwera Discord.
 
-Własny fork publikuje do `ghcr.io/właściciel/repozytorium`. Zmień w obu plikach YAML nazwę obrazu na swoją, małymi literami. Przy pierwszym wydaniu sprawdź [widoczność pakietu](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility). Publiczny kod i publiczny obraz mają odrębne ustawienia.
+Własny fork publikuje do `ghcr.io/właściciel/repozytorium`. Zmień w pliku YAML nazwę obrazu na swoją, małymi literami. Przy pierwszym wydaniu sprawdź [widoczność pakietu](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility). Publiczny kod i publiczny obraz mają odrębne ustawienia.
 
 ## Co zachować przy zmianach
 

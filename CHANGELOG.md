@@ -1,8 +1,13 @@
 # Zmiany w tym forku
 
+## 1.0.2 · 13 grudnia 2026
+
+- Jeden [YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml) udostępnia panel na adresie LAN serwera i porcie `47825`. Możesz użyć dowolnego reverse proxy z obsługą WebSocket. Podaj własny adres IP w YAML-u i w celu HTTP swojej bramki.
+- Dotychczasowy YAML może pozostać bez zmian. Aktualizacja obrazu nie wymaga zmiany kluczy ani przenoszenia danych.
+
 ## 1.0.1 · 13 grudnia 2026
 
-- Oba [pliki YAML dla TrueNAS](deploy/docker/) opisują teraz przeznaczenie pól i miejsce pobrania danych. Opcjonalne pola Spotify pozostają zakomentowane.
+- Komentarze w konfiguracji TrueNAS opisują przeznaczenie pól i miejsce pobrania danych. Opcjonalne pola Spotify pozostają zakomentowane.
 - Dodano [pusty wzór vocard.env](deploy/docker/vocard.env.example) oraz opis ustawień użytkownika, serwera i integracji. Dotychczasowa konfiguracja nadal działa. Nie musisz generować nowych kluczy.
 
 ## 1.0.0 · 13 grudnia 2026
@@ -23,6 +28,6 @@ Pierwsze łączne wydanie bota, panelu i instalacji TrueNAS. Wersja dotyczy fork
 - Użytkownicy mają dostęp do panelu przez nginx. Połączenie bota z panelem pozostaje wewnętrzne. Uruchomienie nie wymaga usługi aktualizacji autora pierwowzoru.
 - Jedna usługa Compose, jeden obraz `latest`, jeden katalog danych. Wewnątrz działają bot, panel, nginx, MongoDB, Lavalink i moduł YouTube. Hasła wewnętrzne powstają lokalnie. Baza ma osobnego użytkownika aplikacji.
 - Dodano kontrole gotowości, nadzór procesów, zamykanie po sygnale i blokadę równoczesnego użycia jednego katalogu przez dwie instancje.
-- Dodano przykłady dla dwóch trybów Newta, testy konfiguracji, panelu i bota oraz procedurę publikacji do GitHub Container Registry.
+- Dodano przykłady wdrożenia, testy konfiguracji, panelu i bota oraz procedurę publikacji do GitHub Container Registry.
 
 Instalacja zaczyna się od pustego katalogu. Nie ma automatycznej migracji wolumenów z innych instalacji Vocarda.
