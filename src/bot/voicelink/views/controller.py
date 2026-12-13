@@ -446,7 +446,7 @@ class Effects(ControlSelect):
 
         avalibable_filters = voicelink.Filters.get_available_filters()
         if self.values[0] == "None":
-            await self.player.reset_filter(requester=interaction.user)
+            await self.player.reset_filter(requester=interaction.user, reset_mixer=False)
             return await self.send(interaction, "effects.cleared")
 
         selected_filter: voicelink.Filter = avalibable_filters.get(self.values[0].lower())()

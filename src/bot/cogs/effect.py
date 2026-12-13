@@ -45,6 +45,9 @@ async def check_access(ctx: commands.Context):
             text = await LangHandler.get_lang(ctx.guild.id, "voice.connection.notInChannel")
             raise voicelink.exceptions.VoicelinkException(text.format(ctx.author.mention, player.channel.mention))
 
+    if not player.is_privileged(ctx.author, check_user_join=False):
+        raise voicelink.exceptions.VoicelinkException(player.get_msg("permissions.missingFunction"))
+
     return player
 
 class Effect(commands.Cog):
@@ -67,11 +70,8 @@ class Effect(commands.Cog):
         "Sets the player's playback speed"
         player = await check_access(ctx)
 
-        if player.filters.has_filter(filter_tag="speed"):
-            player.filters.remove_filter(filter_tag="speed")
-
         effect = voicelink.Timescale(tag="speed", speed=value)
-        await player.add_filter(effect, ctx.author)
+        await player.add_filter(effect, ctx.author, replace=True)
         await send_localized_message(ctx, "effects.added", effect.tag)
 
     @commands.hybrid_command(name="karaoke", aliases=get_aliases("karaoke"))
@@ -86,11 +86,8 @@ class Effect(commands.Cog):
         "Uses equalization to eliminate part of a band, usually targeting vocals."
         player = await check_access(ctx)
 
-        if player.filters.has_filter(filter_tag="karaoke"):
-            player.filters.remove_filter(filter_tag="karaoke")
-
         effect = voicelink.Karaoke(tag="karaoke", level=level, mono_level=monolevel, filter_band=filterband, filter_width=filterwidth)
-        await player.add_filter(effect, ctx.author)
+        await player.add_filter(effect, ctx.author, replace=True)
         await send_localized_message(ctx, "effects.added", effect.tag)
 
     @commands.hybrid_command(name="tremolo", aliases=get_aliases("tremolo"))
@@ -103,11 +100,8 @@ class Effect(commands.Cog):
         "Uses amplification to create a shuddering effect, where the volume quickly oscillates."
         player = await check_access(ctx)
 
-        if player.filters.has_filter(filter_tag="tremolo"):
-            player.filters.remove_filter(filter_tag="tremolo")
-
         effect = voicelink.Tremolo(tag="tremolo", frequency=frequency, depth=depth)
-        await player.add_filter(effect, ctx.author)
+        await player.add_filter(effect, ctx.author, replace=True)
         await send_localized_message(ctx, "effects.added", effect.tag)
 
     @commands.hybrid_command(name="vibrato", aliases=get_aliases("vibrato"))
@@ -120,11 +114,8 @@ class Effect(commands.Cog):
         "Similar to tremolo. While tremolo oscillates the volume, vibrato oscillates the pitch."
         player = await check_access(ctx)
 
-        if player.filters.has_filter(filter_tag="vibrato"):
-            player.filters.remove_filter(filter_tag="vibrato")
-
         effect = voicelink.Vibrato(tag="vibrato", frequency=frequency, depth=depth)
-        await player.add_filter(effect, ctx.author)
+        await player.add_filter(effect, ctx.author, replace=True)
         await send_localized_message(ctx, "effects.added", effect.tag)
 
     @commands.hybrid_command(name="rotation", aliases=get_aliases("rotation"))
@@ -134,11 +125,8 @@ class Effect(commands.Cog):
         "Rotates the sound around the stereo channels/user headphones aka Audio Panning."
         player = await check_access(ctx)
 
-        if player.filters.has_filter(filter_tag="rotation"):
-            player.filters.remove_filter(filter_tag="rotation")
-
         effect = voicelink.Rotation(tag="rotation", rotation_hertz=hertz)
-        await player.add_filter(effect, ctx.author)
+        await player.add_filter(effect, ctx.author, replace=True)
         await send_localized_message(ctx, "effects.added", effect.tag)
 
     @commands.hybrid_command(name="distortion", aliases=get_aliases("distortion"))
@@ -147,11 +135,8 @@ class Effect(commands.Cog):
         "Distortion effect. It can generate some pretty unique audio effects."
         player = await check_access(ctx)
 
-        if player.filters.has_filter(filter_tag="distortion"):
-            player.filters.remove_filter(filter_tag="distortion")
-
         effect = voicelink.Distortion(tag="distortion", sin_offset=0.0, sin_scale=1.0, cos_offset=0.0, cos_scale=1.0, tan_offset=0.0, tan_scale=1.0, offset=0.0, scale=1.0)
-        await player.add_filter(effect, ctx.author)
+        await player.add_filter(effect, ctx.author, replace=True)
         await send_localized_message(ctx, "effects.added", effect.tag)
 
     @commands.hybrid_command(name="lowpass", aliases=get_aliases("lowpass"))
@@ -161,11 +146,8 @@ class Effect(commands.Cog):
         "Filter which supresses higher frequencies and allows lower frequencies to pass."
         player = await check_access(ctx)
 
-        if player.filters.has_filter(filter_tag="lowpass"):
-            player.filters.remove_filter(filter_tag="lowpass")
-
         effect = voicelink.LowPass(tag="lowpass", smoothing=smoothing)
-        await player.add_filter(effect, ctx.author)
+        await player.add_filter(effect, ctx.author, replace=True)
         await send_localized_message(ctx, "effects.added", effect.tag)
 
     @commands.hybrid_command(name="channelmix", aliases=get_aliases("channelmix"))
@@ -180,11 +162,8 @@ class Effect(commands.Cog):
         "Filter which manually adjusts the panning of the audio."
         player = await check_access(ctx)
 
-        if player.filters.has_filter(filter_tag="channelmix"):
-            player.filters.remove_filter(filter_tag="channelmix")
-
         effect = voicelink.ChannelMix(tag="channelmix", left_to_left=left_to_left, right_to_right=right_to_right, left_to_right=left_to_right, right_to_left=right_to_left)
-        await player.add_filter(effect, ctx.author)
+        await player.add_filter(effect, ctx.author, replace=True)
         await send_localized_message(ctx, "effects.added", effect.tag)
 
     @commands.hybrid_command(name="nightcore", aliases=get_aliases("nightcore"))
@@ -226,9 +205,9 @@ class Effect(commands.Cog):
         player = await check_access(ctx)
 
         if effect:
-            await player.remove_filter(effect)
+            await player.remove_filter(effect, requester=ctx.author)
         else:
-            await player.reset_filter()
+            await player.reset_filter(requester=ctx.author, reset_mixer=False)
 
         await send_localized_message(ctx, "effects.cleared")
 

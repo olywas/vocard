@@ -53,6 +53,34 @@ class Filter:
 class Filters:
     def __init__(self) -> None:
         self._filters: List[Filter] = []
+        self._equalizer = (0,) * 15
+        self._speed = self._pitch = 1
+
+    def copy(self):
+        filters = Filters()
+        filters._filters = self._filters.copy()
+        filters._equalizer = self._equalizer
+        filters._speed = self._speed
+        filters._pitch = self._pitch
+        return filters
+
+    def set_mixer(self, values):
+        mixer = self.mixer
+        if "equalizer" in values:
+            self._equalizer = tuple(values["equalizer"])
+            self._filters = [filter for filter in self._filters if "equalizer" not in filter.payload]
+        if "speed" in values or "pitch" in values:
+            self._speed = values.get("speed", mixer["speed"])
+            self._pitch = values.get("pitch", mixer["pitch"])
+            self._filters = [filter for filter in self._filters if "timescale" not in filter.payload]
+
+    @property
+    def mixer(self):
+        payload = self.get_all_payloads()
+        equalizer = payload.get("equalizer")
+        timescale = payload.get("timescale", {})
+        return {"equalizer": [band["gain"] for band in equalizer] if equalizer else [0] * 15,
+                "speed": timescale.get("speed", 1), "pitch": timescale.get("pitch", 1)}
 
     def add_filter(self, *, filter: Filter) -> None:
         if self.has_filter(filter_tag=filter.tag):
@@ -70,11 +98,18 @@ class Filters:
     def has_filter(self, *, filter_tag: str) -> bool:
         return any(f for f in self._filters if f.tag == filter_tag)
 
-    def reset_filters(self) -> None:
+    def reset_filters(self, *, reset_mixer=True) -> None:
         self._filters = []
+        if reset_mixer:
+            self._equalizer = (0,) * 15
+            self._speed = self._pitch = 1
 
     def get_all_payloads(self) -> dict:
         payload = {}
+        if any(self._equalizer):
+            payload.update(Equalizer(levels=enumerate(self._equalizer)).payload)
+        if self._speed != 1 or self._pitch != 1:
+            payload.update(Timescale(speed=self._speed, pitch=self._pitch).payload)
         for filter in self._filters:
             payload.update(filter.payload)
         return payload

@@ -29,6 +29,8 @@ EVENTS = frozenset('''
     AUDIO_PLAYER_RECOVERY_FAILED AUDIO_VOICE_STATE AUDIO_VOICE_PING AUDIO_CONTROL AUDIO_FILTER_REFRESH_FAILED
     AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
     AUDIO_PREFETCH AUDIO_AUTOPLAY_FETCH_FAILED AUDIO_AUTOPLAY_QUEUE_FAILED AUDIO_LIVE_SAMPLE_FAILED
+    DJ_TRANSITION_FAILED DJ_CONTROL_FAILED DJ_PERMISSION_DENIED DJ_MIXER_INVALID
+    DJ_TRANSITION_INVALID DJ_TRANSITION_UNAVAILABLE DJ_TRANSITION_ACTIVE
 '''.split())
 ERRORS = frozenset('''
     AttributeError CancelledError ClientConnectionError ClientConnectorError ClientConnectorDNSError
@@ -40,16 +42,18 @@ ERRORS = frozenset('''
     ValueError WSServerHandshakeError PermissionError FileNotFoundError
 '''.split())
 ENUMS = {
-    'action': frozenset('play volume pause seek filter stop skip back force_play disconnect'.split()),
+    'action': frozenset('play volume pause seek filter stop skip back force_play disconnect transition'.split()),
     'component': frozenset('lavalink player voice discord ipc audio'.split()),
     'source': frozenset('http youtube youtubemusic spotify soundcloud other'.split()),
     'reason': ERRORS | frozenset('''
         finished stopped replaced loadFailed cleanup stuck exception unknown closed disconnected
         high_ping recovered BINARY PING PONG CLOSE CLOSING CLOSED ERROR CONTINUATION
+        dj_required mixer_values transition_values unavailable active effect_tag effect_values operation
     '''.split()),
-    'stage': frozenset('player voice audio udp prepare fallback enqueue cancel write system bot'.split()),
+    'stage': frozenset('player voice audio udp prepare fallback enqueue cancel write system bot wait out handoff in restore'.split()),
     'error': ERRORS,
     'origin': frozenset({'user', 'automatic'}),
+    'op': frozenset({'updateFilter'}),
     'outcome': frozenset({'requested', 'accepted', 'failed'}),
     'severity': frozenset({'common', 'suspicious', 'fault'}),
     'cause_category': frozenset('timeout network tls end_of_stream io interrupted source_unavailable unknown'.split()),

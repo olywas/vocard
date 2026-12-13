@@ -54,9 +54,10 @@ from .config import Config
 from .pool import Node, NodePool, sync_cadence
 from .objects import Track, Playlist
 from .filters import Filter, Filters
+from .dj_transition import DjTransition
 from .enums import SearchType, LoopType, RequestMethod, TrackRecType
 from .events import VoicelinkEvent, TrackEndEvent, TrackStartEvent, TrackExceptionEvent
-from .exceptions import VoiceAccessError, VoicelinkException, FilterInvalidArgument, TrackInvalidPosition, FilterTagAlreadyInUse, DuplicateTrack, NodeNotAvailable, NodeException
+from .exceptions import VoiceAccessError, VoicelinkException, TrackInvalidPosition, FilterTagAlreadyInUse, DuplicateTrack, NodeNotAvailable, NodeException
 from .placeholders import PlayerPlaceholder
 from .queue import Queue, QUEUE_TYPES
 from .mongodb import MongoDBHandler
@@ -206,6 +207,8 @@ class Player(VoiceProtocol):
         self._last_voice = None
         self._pending_voice = False
         self._filters: Filters = Filters()
+        self._tempo = 1.0
+        self._dj_transition = DjTransition(self)
         self._paused: bool = False
         self._is_connected: bool = False
         self._ping: float = 0.0
@@ -249,7 +252,7 @@ class Player(VoiceProtocol):
         elapsed = 0
         if not self.is_paused and self._last_update:
             elapsed = max(0, time.time() * 1000 - self._last_update)
-        return min(self._last_position + elapsed, self._current.length)
+        return min(self._last_position + elapsed * getattr(self, "_tempo", 1), self._current.length)
 
     @property
     def is_playing(self) -> bool:
@@ -390,12 +393,12 @@ class Player(VoiceProtocol):
 
         return PlayerPlaceholder.build_embed(embed_form, self._ph)
 
-    async def send(self, method: RequestMethod, query: str = None, data: Union[Dict, str] = {}) -> Dict:
+    async def send(self, method: RequestMethod, query: str = None, data: Union[Dict, str] = {}, *, log_volume=True) -> Dict:
         """Sends an HTTP request to the node with the given method, query, and data."""
         uri: str = f"sessions/{self._node._session_id}/players/{self._guild.id}" + (f"?{query}" if query else "")
         response = await self._node.send(method, query=uri, data=data)
         if method == RequestMethod.PATCH and "track" not in data:
-            if "volume" in data:
+            if "volume" in data and log_volume:
                 self._logger.info("AUDIO_CONTROL version=%s component=player action=volume volume=%s", RELEASE, data["volume"])
             elif "filters" in data:
                 self._logger.info("AUDIO_CONTROL version=%s component=player action=filter filters=%s", RELEASE, len(data["filters"]))
@@ -437,6 +440,8 @@ class Player(VoiceProtocol):
             self._peak_ping = max(self._peak_ping or 0, self._ping)
         self._prepare_recommendations(state.get("position"))
         self._prepare_audio(state.get("position"))
+        if transition := getattr(self, "_dj_transition", None):
+            transition.schedule()
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) update state with data {data}")
 
         if self.is_ipc_connected:
@@ -490,6 +495,9 @@ class Player(VoiceProtocol):
 
         if previous_channel_id != channel_id:
             if previous_channel_id:
+                if transition := getattr(self, "_dj_transition", None):
+                    async with self._play_lock:
+                        await transition.cancel()
                 self._ipc_connection = False
                 await self.send_ws({"op": "playerClose"})
             if self.channel and self.guild.id == Config().guild_id:
@@ -523,6 +531,8 @@ class Player(VoiceProtocol):
             self._log_track_event(event.reason, data)
             if event.reason != "replaced":
                 self._track_failed = event.reason == "loadFailed" or (self._track_failed and event.reason == "finished")
+                if transition := getattr(self, "_dj_transition", None):
+                    await transition.ended(event.reason)
                 task = self._recommendation_task
                 self._invalidate_recommendations()
                 if (event.reason == "finished" and not self._track_failed and self.autoplay
@@ -535,12 +545,16 @@ class Player(VoiceProtocol):
                 self._playback_end_ms = None
                 sync_cadence(self._node)
         elif isinstance(event, events.TrackStuckEvent):
+            if transition := getattr(self, "_dj_transition", None):
+                await transition.cancel()
             self._invalidate_recommendations()
             self._log_track_event("stuck", data)
         elif isinstance(event, TrackExceptionEvent):
             # The decoder can fail while buffered audio is still playing.
             # Wait for the matching end, even if Discord message delivery lags.
             self._track_failed = True
+            if transition := getattr(self, "_dj_transition", None):
+                await transition.cancel()
             self._invalidate_recommendations()
             self._log_track_event("exception", data, exception=event.exception)
 
@@ -554,6 +568,8 @@ class Player(VoiceProtocol):
 
         if isinstance(event, TrackStartEvent):
             self._ending_track = self._current
+            if transition := getattr(self, "_dj_transition", None):
+                transition.started()
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) dispatched event {event_type}.")
 
@@ -834,10 +850,15 @@ class Player(VoiceProtocol):
         async with self._play_lock:
             if self._playback_id != playback:
                 return
-            self._invalidate_recommendations()
-            await self._send_playback_control(action, "user", {"encodedTrack": None})
-            self._current = None
-            sync_cadence(self._node)
+            if transition := getattr(self, "_dj_transition", None):
+                await transition.cancel()
+            await self._stop_locked(action)
+
+    async def _stop_locked(self, action, *, origin="user"):
+        self._invalidate_recommendations()
+        await self._send_playback_control(action, origin, {"encodedTrack": None})
+        self._current = None
+        sync_cadence(self._node)
 
     async def disconnect(self, *, force: bool = False):
         """Disconnects the player from voice."""
@@ -846,6 +867,10 @@ class Player(VoiceProtocol):
             self._prefetch_job.cancel()
         self._recommendation_attempt = self._playback_id
         self._invalidate_recommendations()
+        if transition := getattr(self, "_dj_transition", None):
+            async with self._play_lock:
+                await transition.cancel(restore=False, notify=False)
+                transition.needs_restore = False
         try:
             await self.guild.change_voice_state(channel=None)
         finally:
@@ -889,23 +914,33 @@ class Player(VoiceProtocol):
         data = {
             "track": {"encoded": encoded, "userData": {"playbackId": playback}},
             "position": start_position,
-            "volume": self.volume,
         }
-        if restore_state:
-            data.update(paused=self._paused, filters=self.filters.get_all_payloads())
 
         end_position = int(end or track.end_time or 0)
         if end_position:
             data["endTime"] = str(end_position)
 
         async with self._play_lock:
-            await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
+            transition = getattr(self, "_dj_transition", None)
+            if ignore_if_playing and self._current:
+                return self._current
+            if restore_state:
+                data.update(paused=self._paused, filters=self.filters.get_all_payloads())
+            data["volume"] = await transition.volume_for_play(track, restore_state=restore_state) if transition else self.volume
+            try:
+                await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
+            except Exception:
+                if transition:
+                    transition.schedule()
+                raise
             self._invalidate_recommendations()
             self._current = track
             self._playback_id = playback
             self._playback_end_ms = end_position
             self._track_failed = False
             self._last_position, self._last_update = start_position, time.time() * 1000
+            if transition:
+                transition.played(data["volume"])
             sync_cadence(self._node)
         source = track.source if track.source in AUDIO_REPORT_SOURCES else "other"
         self._logger.info("AUDIO_PLAYBACK_START version=%s component=player playback=%s source=%s live=%s volume=%s restored=%s",
@@ -979,6 +1014,8 @@ class Player(VoiceProtocol):
         finally:
             if tracks:
                 self._invalidate_recommendations()
+                if transition := getattr(self, "_dj_transition", None):
+                    transition.schedule()
                 if self.channel.members and len([m for m in self.channel.members if not m.bot]) > 0:
                     self._cancel_inactive_cleanup_timer()
                 if self.is_ipc_connected:
@@ -1016,9 +1053,13 @@ class Player(VoiceProtocol):
                 return self.position
             await self.send(method=RequestMethod.PATCH, data={"position": position})
             self._invalidate_recommendations()
-        if self._current is not track:
-            return self.position
-        self._last_position, self._last_update = position, time.time() * 1000
+            if self._current is not track:
+                return self.position
+            self._last_position, self._last_update = position, time.time() * 1000
+            if transition := getattr(self, "_dj_transition", None):
+                await transition.cancel()
+                transition.attempted_playback = None
+                transition.schedule()
         if self.is_ipc_connected:
             await self.send_ws({"op": "updatePosition", "position": position}, requester)
 
@@ -1028,14 +1069,20 @@ class Player(VoiceProtocol):
     async def set_pause(self, pause: bool, requester: Member = None) -> bool:
         """Sets the pause state of the currently playing track."""
 
-        response = await self._send_playback_control("pause", "user" if requester is not None else "automatic", {"paused": pause})
-        state = response.get("state") if isinstance(response, dict) else None
-        confirmed_position = state.get("position") if isinstance(state, dict) else None
-        position = confirmed_position if type(confirmed_position) is int and confirmed_position >= 0 else self.position
-        self._last_position, self._last_update = position, time.time() * 1000
-        self._paused = pause
-        if pause:
-            self._invalidate_recommendations()
+        async with self._play_lock:
+            response = await self._send_playback_control("pause", "user" if requester is not None else "automatic", {"paused": pause})
+            state = response.get("state") if isinstance(response, dict) else None
+            confirmed_position = state.get("position") if isinstance(state, dict) else None
+            position = confirmed_position if type(confirmed_position) is int and confirmed_position >= 0 else self.position
+            self._last_position, self._last_update = position, time.time() * 1000
+            self._paused = pause
+            if pause:
+                self._invalidate_recommendations()
+            if transition := getattr(self, "_dj_transition", None):
+                if pause:
+                    await transition.cancel()
+                    transition.attempted_playback = None
+                transition.schedule()
         sync_cadence(self._node)
         self.pause_votes.clear() if pause else self.resume_votes.clear()
 
@@ -1047,8 +1094,14 @@ class Player(VoiceProtocol):
 
     async def set_volume(self, volume: int, requester: Member = None) -> int:
         """Sets the volume of the player as an integer. Lavalink accepts values from 0 to 500."""
-        await self.send(method=RequestMethod.PATCH, data={"volume": volume})
-        self._volume = volume
+        async with self._play_lock:
+            transition = getattr(self, "_dj_transition", None)
+            applied = transition.effective_volume(volume) if transition else volume
+            await self.send(method=RequestMethod.PATCH, data={"volume": applied})
+            self._volume = volume
+            if transition:
+                transition.applied_volume = applied
+                transition.needs_restore = applied != volume
 
         if self.is_ipc_connected:
             await self.send_ws({"op": "updateVolume", "volume": volume}, requester)
@@ -1104,6 +1157,8 @@ class Player(VoiceProtocol):
 
         self.queue._repeat.set_mode(mode)
         self._invalidate_recommendations()
+        if transition := getattr(self, "_dj_transition", None):
+            transition.schedule()
 
         if self.is_ipc_connected:
             await self.send_ws({"op": "repeatTrack", "repeatMode": mode.name.lower()}, requester)
@@ -1111,19 +1166,51 @@ class Player(VoiceProtocol):
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been update the repeat mode to {mode.name.lower()}.")
         return mode
 
-    async def _apply_filters(self, fast_apply: bool) -> None:
-        """Refresh pre-rendered audio only for the same, seekable playback."""
-        filters = self._filters.get_all_payloads()
+    def filter_state(self):
+        transition = getattr(self, "_dj_transition", None)
+        return {
+            "filters": [{"tag": effect.tag, "scope": effect.scope, "payload": effect.payload}
+                        for effect in self.filters.get_filters()],
+            "mixer": self.filters.mixer,
+            "transition": transition.state if transition else {"enabled": False, "duration": 4, "active": False},
+        }
+
+    async def send_filter_state(self, action, requester=None, *, filter=None, reply=None):
+        if not self.is_ipc_connected:
+            return
+        payload = {"op": "updateFilter", "type": action, **self.filter_state(), **(reply or {})}
+        if filter is not None:
+            payload["filter"] = filter
+        await self.send_ws(payload, requester)
+
+    async def _apply_filters(self, change, fast_apply):
         async with self._play_lock:
+            candidate = self._filters.copy()
+            change(candidate)
             node, track, playback = self._node, self._current, self._playback_id
+            previous_position = self.position
+            filters = candidate.get_all_payloads()
             result = await self.send(method=RequestMethod.PATCH, data={"filters": filters})
-            if (not fast_apply or not playback or not self.is_playing or node is not self._node
+            self._filters = candidate
+            timescale = filters.get("timescale", {})
+            tempo = timescale.get("speed", 1) * timescale.get("rate", 1)
+            if track is self._current and tempo != getattr(self, "_tempo", 1):
+                state = result.get("state") if isinstance(result, dict) else None
+                position = state.get("position") if isinstance(state, dict) else None
+                self._last_position = position if type(position) is int and position >= 0 else previous_position
+                self._last_update = time.time() * 1000
+            self._tempo = tempo
+            transition = getattr(self, "_dj_transition", None)
+            if transition:
+                transition.schedule()
+            if (not fast_apply or (transition and transition.phase) or not playback or not self.is_playing
+                    or node is not self._node
                     or track is not self._current or playback != self._playback_id
                     or track.source == "http" or track.is_stream or not track.is_seekable):
                 return
 
             # Lavalink applies position before filters in a combined PATCH.
-            # Use its confirmed playhead, not the dashboard's extrapolated time.
+            # Use its confirmed playhead for refreshing buffered audio.
             match result:
                 case {"track": {"userData": {"playbackId": remote_id},
                                 "info": {"isSeekable": True, "isStream": False, "length": length}},
@@ -1132,34 +1219,33 @@ class Player(VoiceProtocol):
                         return
                 case _:
                     return
-            # Avoid restarting a source that is already finishing its last second.
             if position + 1000 >= min(length, track.end_time or length):
                 return
             try:
                 async with asyncio.timeout(1):
                     await self.send(method=RequestMethod.PATCH, data={"position": position})
             except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError) as error:
-                # The filter was accepted. Let the old audio drain normally.
                 self._logger.warning("AUDIO_FILTER_REFRESH_FAILED id=%s version=%s component=player error=%s",
                                      uuid4().hex, RELEASE, type(error).__name__)
 
-    async def add_filter(self, filter: Filter, requester: Member = None, fast_apply: bool = True) -> Filters:
-        """Adds a filter to the player's audio stream."""
+    async def set_mixer(self, values, requester, reply):
+        await self._apply_filters(lambda filters: filters.set_mixer(values), fast_apply=True)
+        await self.send_filter_state("mixer", requester, reply=reply)
+
+    async def add_filter(self, filter: Filter, requester: Member = None, fast_apply: bool = True,
+                         *, replace=False, reply=None) -> Filters:
+        def change(filters):
+            if replace and filters.has_filter(filter_tag=filter.tag):
+                filters.remove_filter(filter_tag=filter.tag)
+            filters.add_filter(filter=filter)
+
         try:
-            self._filters.add_filter(filter=filter)
+            await self._apply_filters(change, fast_apply)
         except FilterTagAlreadyInUse:
             raise FilterTagAlreadyInUse(self.get_msg("effects.tagInUse"))
 
-        await self._apply_filters(fast_apply)
-
-        if self.is_ipc_connected:
-            await self.send_ws({
-                "op": "updateFilter",
-                "filter": {"tag": filter.tag, "scope": filter.scope, "payload": filter.payload},
-                "type": "add"
-            }, requester)
-
-        self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been applied a {filter.tag} filter.")
+        await self.send_filter_state("add", requester, reply=reply,
+                                     filter={"tag": filter.tag, "scope": filter.scope, "payload": filter.payload})
         return self._filters
 
     async def clear_queue(self, queue_type: str, requester: Member = None) -> None:
@@ -1177,35 +1263,16 @@ class Player(VoiceProtocol):
                 "queueType": queue_type
             }, requester)
 
-    async def remove_filter(self, filter_tag: str, requester: Member = None, fast_apply: bool = True) -> Filters:
-        self._filters.remove_filter(filter_tag=filter_tag)
-        await self._apply_filters(fast_apply)
-
-        if self.is_ipc_connected:
-            await self.send_ws({
-                "op": "updateFilter",
-                "filter": {"tag": filter_tag},
-                "type": "remove"
-            }, requester)
-
-        self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been removed a {filter_tag} filter.")
+    async def remove_filter(self, filter_tag: str, requester: Member = None, fast_apply: bool = True,
+                            *, reply=None) -> Filters:
+        await self._apply_filters(lambda filters: filters.remove_filter(filter_tag=filter_tag), fast_apply)
+        await self.send_filter_state("remove", requester, filter={"tag": filter_tag}, reply=reply)
         return self._filters
 
-    async def reset_filter(self, *, requester: Member = None, fast_apply: bool = True) -> None:
-        """Resets all filters applied to the player's audio stream."""
-        if not self._filters:
-            raise FilterInvalidArgument("You must have filters applied first in order to use this method.")
-
-        self._filters.reset_filters()
-        await self._apply_filters(fast_apply)
-
-        if self.is_ipc_connected:
-            await self.send_ws({
-                "op": "updateFilter",
-                "type": "reset"
-            }, requester)
-
-        self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been removed all filters.")
+    async def reset_filter(self, *, requester: Member = None, fast_apply: bool = True,
+                           reset_mixer=True, reply=None) -> None:
+        await self._apply_filters(lambda filters: filters.reset_filters(reset_mixer=reset_mixer), fast_apply)
+        await self.send_filter_state("reset" if reset_mixer else "resetEffects", requester, reply=reply)
 
     async def change_node(self, identifier: str = None) -> None:
         """Changes the audio processing node for the guild.."""
@@ -1215,6 +1282,9 @@ class Player(VoiceProtocol):
             return await self.teardown()
 
         self._invalidate_recommendations()
+        if transition := getattr(self, "_dj_transition", None):
+            async with self._play_lock:
+                await transition.cancel()
         self._node._players.pop(self.guild.id)
         sync_cadence(self._node)
         self._node = node

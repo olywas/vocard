@@ -7,6 +7,7 @@ import time, re
 import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
+from inspect import signature
 from hashlib import sha256
 from struct import error as StructError
 from time import monotonic
@@ -221,7 +222,7 @@ async def initPlayer(player: Player, member: Member, data: Dict) -> Dict:
         "isDj": player.is_privileged(member, check_user_join=False),
         "autoplay": player.settings.get("autoplay", False),
         "volume": player.volume,
-        "filters": [{"tag": filter.tag, "scope": filter.scope, "payload": filter.payload} for filter in player.filters.get_filters()],
+        **player.filter_state(),
         "availableFilters": available_filters
     }
 
@@ -463,29 +464,89 @@ async def toggleAutoplay(player: Player, member: Member, data: Dict) -> Dict:
         "requesterId": str(member.id)
     }
 
-@require_permission()
-async def updateFilter(player: Player, member: Member, data: Dict) -> None:
-    updateType = data.get("type", "add")
-    filter_tag = data.get("tag")
+DJ_ERRORS = {
+    "DJ_PERMISSION_DENIED":
+        "DJ_PERMISSION_DENIED ({0}): only the DJ or server admins can change these audio settings.",
+    "DJ_MIXER_INVALID":
+        "DJ_MIXER_INVALID ({0}): check the equalizer, tempo and pitch values and try again.",
+    "DJ_TRANSITION_INVALID":
+        "DJ_TRANSITION_INVALID ({0}): choose a transition duration between 1 and 12 seconds.",
+    "DJ_TRANSITION_UNAVAILABLE":
+        "DJ_TRANSITION_UNAVAILABLE ({0}): play a song and queue another finite track before starting a transition.",
+    "DJ_TRANSITION_ACTIVE":
+        "DJ_TRANSITION_ACTIVE ({0}): wait for the current transition to finish.",
+    "DJ_CONTROL_FAILED":
+        "DJ_CONTROL_FAILED ({0}): the audio setting could not be applied. Try again and share this reference if it persists.",
+}
 
-    if updateType == "add":
-        available_filters = Filters.get_available_filters()
-        filter_cls = available_filters.get(filter_tag)
-        if not filter_cls:
-            return
 
-        payload = {}
-        if "payload" in data:
-            payload = data.get("payload").get(list(data.get("payload").keys()[0]), {})
-        if player.filters.has_filter(filter_tag=filter_tag):
-            player.filters.remove_filter(filter_tag=filter_tag)
-        await player.add_filter(filter=filter_cls(**payload), requester=member)
+def _dj_error(code, reason, member, reply):
+    reference = uuid4().hex
+    IPC_LOGGER.warning("%s id=%s version=%s component=ipc op=updateFilter reason=%s",
+                       code, reference, os.getenv("VOCARD_RELEASE", "dev"), reason)
+    return {**error_msg(DJ_ERRORS[code], reference, user_id=member.id, level="error"), **reply}
 
-    elif updateType == "remove":
-        await player.remove_filter(filter_tag=filter_tag, requester=member)
 
-    else:
-        await player.reset_filter(requester=member)
+def _dj_number(value, minimum, maximum):
+    return type(value) in (int, float) and minimum <= value <= maximum
+
+
+async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[Dict]:
+    action = data.get("type", "add")
+    reply = {"requestId": request_id} if _valid_panel_request_id(request_id := data.get("requestId")) else {}
+    if not player.is_privileged(member):
+        return _dj_error("DJ_PERMISSION_DENIED", "dj_required", member, reply)
+
+    try:
+        if action == "mixer":
+            values = {key: data[key] for key in ("equalizer", "speed", "pitch") if key in data}
+            bands = values.get("equalizer", [])
+            if (not values
+                    or ("equalizer" in values and (type(bands) is not list or len(bands) != 15
+                        or not all(_dj_number(gain, -0.25, 1) for gain in bands)))
+                    or any(not _dj_number(values[key], 0.5, 2) for key in ("speed", "pitch") if key in values)):
+                return _dj_error("DJ_MIXER_INVALID", "mixer_values", member, reply)
+            await player.set_mixer(values, member, reply)
+        elif action == "transition":
+            enabled, duration = data.get("enabled"), data.get("duration")
+            if type(enabled) is not bool or not _dj_number(duration, 1, 12):
+                return _dj_error("DJ_TRANSITION_INVALID", "transition_values", member, reply)
+            await player._dj_transition.configure(enabled, duration, member, reply)
+        elif action == "transitionNow":
+            if reason := await player._dj_transition.start(member, reply):
+                return _dj_error(f"DJ_TRANSITION_{reason.upper()}", reason, member, reply)
+        elif action in ("reset", "resetEffects"):
+            await player.reset_filter(requester=member, reset_mixer=action == "reset", reply=reply)
+        elif action == "add":
+            tag = data.get("tag")
+            factory = Filters.get_available_filters().get(tag) if isinstance(tag, str) else None
+            if factory is None:
+                return _dj_error("DJ_CONTROL_FAILED", "effect_tag", member, reply)
+            payload = data.get("payload", {})
+            effect = factory()
+            if payload:
+                aliases = {
+                    "monoLevel": "mono_level", "filterBand": "filter_band", "filterWidth": "filter_width",
+                    "rotationHz": "rotation_hertz", "sinOffset": "sin_offset", "sinScale": "sin_scale",
+                    "cosOffset": "cos_offset", "cosScale": "cos_scale", "tanOffset": "tan_offset",
+                    "tanScale": "tan_scale",
+                }
+                key = next(iter(effect.payload))
+                requested = payload.get(key) if isinstance(payload, dict) else None
+                if (not isinstance(requested, dict) or set(payload) != {key}
+                        or any(name not in effect.scope or not _dj_number(value, *effect.scope[name])
+                               or aliases.get(name, name) not in signature(factory).parameters
+                               for name, value in requested.items())):
+                    return _dj_error("DJ_CONTROL_FAILED", "effect_values", member, reply)
+                effect = factory(**{aliases.get(name, name): value for name, value in requested.items()})
+            await player.add_filter(filter=effect, requester=member, replace=True, reply=reply)
+        elif action == "remove" and isinstance(tag := data.get("tag"), str):
+            await player.remove_filter(filter_tag=tag, requester=member, reply=reply)
+        else:
+            return _dj_error("DJ_CONTROL_FAILED", "operation", member, reply)
+    except Exception as error:
+        return _dj_error("DJ_CONTROL_FAILED", type(error).__name__, member, reply)
+
 
 async def _loadPlaylist(playlist: Dict) -> Optional[List[Track]]:
     if playlist.get("type") == "link":
