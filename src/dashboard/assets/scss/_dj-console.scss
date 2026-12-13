@@ -130,6 +130,12 @@
         inset: 0;
         transform: rotate(calc(5deg + var(--dj-scrub)));
         pointer-events: none;
+    }
+
+    .dj-vinyl-marker {
+        position: absolute;
+        inset: 0;
+        animation: dj-vinyl-turn 12s linear infinite paused;
         &::before {
             content: "";
             position: absolute;
@@ -141,6 +147,11 @@
             background: linear-gradient(90deg, #9e9da4, #fafafa 48%, #cac9cf);
             box-shadow: 0 1px 3px #000e;
         }
+    }
+
+    .dj-record[data-dj-spinning="true"] .dj-vinyl-marker { animation-play-state: running; }
+    @media (prefers-reduced-motion: reduce) {
+        .dj-vinyl-marker { animation: none; }
     }
 
     .dj-vinyl-spindle {
@@ -413,6 +424,10 @@
         }
     }
 
+}
+
+@keyframes dj-vinyl-turn {
+    to { transform: rotate(1turn); }
 }
 
 .light-theme .main-container #dj-page {

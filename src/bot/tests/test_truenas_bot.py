@@ -995,6 +995,9 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_play_honors_saved_volume_and_reconnect_is_atomic(self):
         player = self.make_timed_player()
+        player.queue = Queue(30, False, player.get_msg)
+        player.queue.put(player.current)
+        player.queue.get()
         player._volume = 37
         await player.play(player.current)
         initial = player.send.await_args.kwargs["data"]

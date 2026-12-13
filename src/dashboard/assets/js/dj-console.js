@@ -67,8 +67,8 @@ class DjCues {
         this.active = null;
     }
 
-    updateTrack(track) {
-        const identity = djSeekable(track) ? track : null;
+    updateTrack(track, playbackId) {
+        const identity = djSeekable(track) ? playbackId ?? track : null;
         if (identity === this.identity) return;
         this.identity = identity;
         this.length = identity === null ? 0 : track.length;
@@ -207,6 +207,8 @@ class DjConsole {
 
     reset() {
         this.ready = false;
+        this.playbackToken = null;
+        this.playbackTrack = null;
         this.mixer = new DjMixer();
         this.transition = { enabled: false, duration: 4, active: false };
         this.previewGain = null;
@@ -232,6 +234,10 @@ class DjConsole {
 
     get currentTrack() {
         return this.ready ? this.player.currentTrack : null;
+    }
+
+    get playbackId() {
+        return this.currentTrack === this.playbackTrack ? this.playbackToken : null;
     }
 
     get canSeek() {
@@ -260,7 +266,9 @@ class DjConsole {
 
     syncPlayback() {
         const track = this.currentTrack;
-        const trackChanged = this.playback !== track;
+        const playbackId = this.playbackId;
+        const playback = playbackId ?? track;
+        const trackChanged = this.playback !== playback;
         const canControl = this.canControl;
         if (!canControl) {
             this.previewGain = null;
@@ -273,14 +281,25 @@ class DjConsole {
             this.gesture = null;
             this.clearSeek();
         }
-        this.playback = track;
-        this.cues.updateTrack(track);
+        this.playback = playback;
+        this.cues.updateTrack(track, playbackId);
     }
 
     receive(data) {
         if (data.op === "initPlayer") {
             this.ready = Boolean(data.mixer && data.transition);
             if (!this.ready) this.reset();
+        }
+        if (data.op === "initPlayer" || data.op === "trackUpdate") {
+            const track = this.currentTrack;
+            const matches = data.op === "initPlayer" || data.trackId === track?.trackId;
+            if (track && matches && typeof data.playbackId === "string" && data.playbackId.length) {
+                this.playbackTrack = track;
+                this.playbackToken = data.playbackId;
+            } else {
+                this.playbackTrack = null;
+                this.playbackToken = null;
+            }
         }
         if (data.mixer) this.mixer = new DjMixer(data.mixer);
         if (data.transition) this.transition = data.transition;
@@ -336,7 +355,7 @@ class DjConsole {
             } else if (djPart === "graph-toggle") {
                 this.showGraph(this.nodes.graph.hidden);
             } else if (djPart === "transition-now" && this.canTransition()) {
-                this.submit("transitionNow");
+                this.submit("transitionNow", { playbackId: this.playbackId });
             }
         });
 
@@ -401,6 +420,7 @@ class DjConsole {
                 length: this.currentTrack.length,
                 startPosition: this.deckPosition,
             };
+            this.renderPosition();
         });
         record.addEventListener("pointermove", event => {
             if (this.gesture?.id !== event.pointerId || !this.canSeek) return;
@@ -488,6 +508,8 @@ class DjConsole {
         const position = djClamp(start ?? this.deckPosition, 0, length);
         const text = msToReadableTime(position);
         const max = String(Math.floor(length / 1000));
+        const spinning = Boolean(this.currentTrack && this.player.isConnected && !this.player.isPaused && !this.gesture);
+        this.nodes.record.setAttribute("data-dj-spinning", String(spinning));
         this.nodes.record.setAttribute("aria-valuemax", max);
         this.nodes.record.setAttribute("aria-valuenow", String(Math.floor(position / 1000)));
         this.nodes.record.setAttribute("aria-valuetext", text);
@@ -588,7 +610,7 @@ class DjConsole {
     }
 
     canTransition() {
-        return this.canSeek && !this.player.isPaused && !this.transition.active && !this.writes.has("transitionNow")
+        return this.canSeek && Boolean(this.playbackId) && !this.player.isPaused && !this.transition.active && !this.writes.has("transitionNow")
             && djSeekable(djNextTrack(this.player));
     }
 

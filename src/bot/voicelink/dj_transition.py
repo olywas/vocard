@@ -97,9 +97,12 @@ class DjTransition:
             self.schedule()
             await self.player.send_filter_state("transition", requester, reply=reply)
 
-    async def start(self, requester, reply):
+    async def start(self, requester, reply, *, playback_id):
         """Return a failure reason or broadcast the accepted request."""
         async with self.player._play_lock:
+            current_id = self.player._playback_id
+            if not current_id or not isinstance(playback_id, str) or playback_id != current_id:
+                return "unavailable"
             if self.phase:
                 return "active"
             target = self._candidate()

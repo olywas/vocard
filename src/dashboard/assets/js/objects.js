@@ -1123,7 +1123,7 @@ class Player {
 
         if (validMethods.includes(op)) {
             methods[op](this, data);
-            if (["initPlayer", "updateFilter", "updatePosition", "errorMsg"].includes(op)) this.dj?.receive(data);
+            if (["initPlayer", "trackUpdate", "updateFilter", "updatePosition", "errorMsg"].includes(op)) this.dj?.receive(data);
             else this.dj?.render();
         } else {
             console.log(`Invalid action: ${op}`);

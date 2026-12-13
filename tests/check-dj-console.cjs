@@ -19,6 +19,7 @@ const dj = vm.runInNewContext(source + `\n;({
 })`, {
     setTimeout(callback) { timers.set(++timerId, callback); return timerId },
     clearTimeout(id) { timers.delete(id) },
+    msToReadableTime: position => `${position} ms`,
 })
 
 test("three knobs read and edit the same fifteen bands", () => {
@@ -53,18 +54,22 @@ test("equalizer presets send fifteen gains and a manual edit selects Custom", ()
 })
 
 test("cue points follow a track occurrence through a history clear", () => {
-    assert.ok(dj.cues, "DJ cue controls are available")
-    const cues = new dj.cues()
-    const track = { trackId: "track", length: 60_000 }
-    cues.updateTrack(track, 2)
+    const deck = makeDeck([])
+    const cues = deck.cues
+    const track = deck.player.currentTrack
+    deck.player.currentQueuePosition = 2
+    deck.syncPlayback()
     assert.equal(cues.activate(0, 12_345), null)
     assert.equal(cues.activate(0, 25_000), 12_345)
-    cues.updateTrack(track, 0)
+    deck.player.currentQueuePosition = 0
+    deck.syncPlayback()
     assert.equal(cues.activate(0, 25_000), 12_345)
-    cues.updateTrack({ ...track }, 3)
+    deck.player.currentTrack = { ...track }
+    deck.syncPlayback()
     assert.equal(cues.activate(0, 25_000), null)
     assert.equal(cues.activate(0, 20_000), 25_000)
-    cues.updateTrack({ ...track, isStream: true }, 3)
+    deck.player.currentTrack = { ...track, isStream: true }
+    deck.syncPlayback()
     assert.equal(cues.activate(0, 20_000), null)
     assert.equal(cues.points[0], null)
 })
@@ -92,6 +97,25 @@ test("vinyl scrubs proportionally to movement and never past the song", () => {
     assert.equal(dj.scrub({ startX: 400, startPosition: 60_000, width: 300, length: 180_000 }, 550), 150_000)
     assert.equal(dj.scrub({ startX: 400, startPosition: 60_000, width: 300, length: 180_000 }, 600), 179_999)
     assert.equal(dj.scrub({ startX: 400, startPosition: 60_000, width: 300, length: 180_000 }, 200), 0)
+})
+
+test("the vinyl marker spins during playback and stops for a pause, touch gesture, or missing track", () => {
+    const deck = makeDeck([])
+    const attributes = new Map()
+    deck.nodes = { record: { setAttribute: (key, value) => attributes.set(key, value), style: { setProperty() {} } }, "scrub-time": {} }
+    deck.renderPosition()
+    assert.equal(attributes.get("data-dj-spinning"), "true")
+    deck.player.isPaused = true
+    deck.renderPosition()
+    assert.equal(attributes.get("data-dj-spinning"), "false")
+    deck.player.isPaused = false
+    deck.gesture = { id: 1 }
+    deck.renderPosition()
+    assert.equal(attributes.get("data-dj-spinning"), "false")
+    deck.gesture = null
+    deck.player.currentTrack = null
+    deck.renderPosition()
+    assert.equal(attributes.get("data-dj-spinning"), "false")
 })
 
 test("transition selects the next queued track and cannot run in repeat-one or beyond the queue", () => {
@@ -171,6 +195,59 @@ function makeDeck(messages) {
     deck.syncPlayback()
     return deck
 }
+
+test("the manual button requires the current playback ID and sends it with the queued action", () => {
+    const messages = []
+    const deck = makeDeck(messages)
+    deck.player.queue = [deck.player.currentTrack, { trackId: "next", length: 60_000 }]
+    deck.player.currentQueuePosition = 0
+    deck.render = () => {}
+    deck.showIssue = () => {}
+    const listeners = new Map()
+    deck.page = { addEventListener: (type, listener) => listeners.set(type, listener) }
+    deck.bands = []
+    deck.knobs = []
+    deck.nodes = new Proxy({}, { get: () => ({ addEventListener() {} }) })
+    deck.bind()
+    const click = () => listeners.get("click")({ target: { closest: () => ({ dataset: { djPart: "transition-now" } }) } })
+    try {
+        deck.receive({ op: "initPlayer", mixer: {}, transition: { active: false } })
+        assert.equal(deck.canTransition(), false)
+        click()
+        assert.equal(messages.length, 0)
+        deck.receive({ op: "initPlayer", mixer: {}, transition: { active: false }, playbackId: "one-1" })
+        assert.equal(deck.canTransition(), true)
+        deck.writes.submit("mixer", { speed: 1.01 })
+        click()
+        assert.equal(messages.length, 1)
+        deck.writes.accept({ requestId: messages[0].requestId })
+        assert.equal(messages[1].type, "transitionNow")
+        assert.equal(messages[1].playbackId, "one-1")
+        deck.writes.accept({ requestId: messages[1].requestId })
+        deck.receive({ op: "trackUpdate", trackId: "different-track", playbackId: "different-1" })
+        assert.equal(deck.canTransition(), false)
+    } finally {
+        deck.writes.reset()
+    }
+})
+
+test("a new playback ID invalidates a transition and cues for the same track", () => {
+    const messages = []
+    const deck = makeDeck(messages)
+    deck.render = () => {}
+    try {
+        deck.receive({ op: "initPlayer", mixer: {}, transition: { active: false }, playbackId: "one-1" })
+        deck.cues.activate(0, 15_000)
+        deck.writes.submit("mixer", { speed: 1.01 })
+        deck.writes.submit("transitionNow", { playbackId: "one-1" })
+        deck.receive({ op: "trackUpdate", trackId: "one", playbackId: "one-2" })
+        assert.equal(deck.cues.points[0], null)
+        deck.writes.accept({ requestId: messages[0].requestId })
+        assert.equal(messages.length, 1)
+    } finally {
+        deck.writes.reset()
+    }
+})
 
 test("switching tracks preserves queued mixer edits and discards a queued manual transition", () => {
     const messages = []

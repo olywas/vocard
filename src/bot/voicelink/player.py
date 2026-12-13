@@ -712,17 +712,24 @@ class Player(VoiceProtocol):
         await self.invoke_controller()
         await self.update_voice_status()
 
-        if self.is_ipc_connected and track is self._current:
-            position = self.position
-            if track is not None and not self.is_connected:
-                position = self._last_position
-            await self.send_ws({
-                "op": "trackUpdate",
-                "currentQueuePosition": self.queue._position if track else self.queue._position + 1,
-                "trackId": track.track_id if track else None,
-                "isPaused": self._paused,
-                "currentPosition": int(position),
-            })
+        if track is self._current:
+            await self._send_track_update()
+
+    async def _send_track_update(self, *, position=None):
+        if not self.is_ipc_connected:
+            return
+
+        track = self._current
+        if position is None:
+            position = self._last_position if track is not None and not self.is_connected else self.position
+        await self.send_ws({
+            "op": "trackUpdate",
+            "currentQueuePosition": self.queue._position if track else self.queue._position + 1,
+            "trackId": track.track_id if track else None,
+            "playbackId": self._playback_id if track else None,
+            "isPaused": self._paused,
+            "currentPosition": int(position),
+        })
 
     async def invoke_controller(self):
         """Sends or updates the music controller message in the designated channel."""
@@ -945,6 +952,8 @@ class Player(VoiceProtocol):
         source = track.source if track.source in AUDIO_REPORT_SOURCES else "other"
         self._logger.info("AUDIO_PLAYBACK_START version=%s component=player playback=%s source=%s live=%s volume=%s restored=%s",
                           RELEASE, playback, source, track.is_stream, self.volume, restore_state)
+        if restore_state:
+            await self._send_track_update(position=start_position)
         if self._node.yt_ratelimit:
             await self._node.yt_ratelimit.handle_request()
 

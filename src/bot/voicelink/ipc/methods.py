@@ -217,6 +217,7 @@ async def initPlayer(player: Player, member: Member, data: Dict) -> Dict:
         "channelName": player.channel.name,
         "currentQueuePosition": player.queue._position + (0 if player.is_playing else 1),
         "currentPosition": 0 or player.position if player.is_playing else 0,
+        "playbackId": getattr(player, "_playback_id", None),
         "isPlaying": player.is_playing,
         "isPaused": player.is_paused,
         "isDj": player.is_privileged(member, check_user_join=False),
@@ -513,7 +514,7 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
                 return _dj_error("DJ_TRANSITION_INVALID", "transition_values", member, reply)
             await player._dj_transition.configure(enabled, duration, member, reply)
         elif action == "transitionNow":
-            if reason := await player._dj_transition.start(member, reply):
+            if reason := await player._dj_transition.start(member, reply, playback_id=data.get("playbackId")):
                 return _dj_error(f"DJ_TRANSITION_{reason.upper()}", reason, member, reply)
         elif action in ("reset", "resetEffects"):
             await player.reset_filter(requester=member, reset_mixer=action == "reset", reply=reply)

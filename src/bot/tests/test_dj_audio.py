@@ -75,6 +75,8 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         return first, second
 
     async def change(self, **data):
+        if data.get("type") == "transitionNow":
+            data.setdefault("playbackId", self.player._playback_id)
         return await updateFilter(self.player, self.member, data)
 
     async def state(self):
@@ -359,3 +361,76 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         next_play = next(data for data in self.patches if data.get("track", {}).get("encoded") == "encoded-second")
         self.assertEqual(next_play["volume"], 0)
         self.assertEqual(self.fade_volumes()[-1], 80)
+
+    async def test_old_request_cannot_skip_a_new_play_of_the_same_track(self):
+        track, _ = await self.start_queue()
+        old_id = self.player._playback_id
+        await self.player.play(track)
+        new_id = self.player._playback_id
+        self.assertNotEqual(old_id, new_id)
+
+        missing = await updateFilter(self.player, self.member, {"type": "transitionNow"})
+        self.assertIn("DJ_TRANSITION_UNAVAILABLE", missing["msg"])
+        stale = await self.change(type="transitionNow", playbackId=old_id, requestId="dj-old")
+        self.assertIn("DJ_TRANSITION_UNAVAILABLE", stale["msg"])
+        self.assertEqual(stale["requestId"], "dj-old")
+        self.assertEqual(self.fade_volumes(), [])
+        self.assertFalse((await self.state())["transition"]["active"])
+
+        accepted = await self.change(type="transitionNow", playbackId=new_id, requestId="dj-new")
+        self.assertIsNone(accepted)
+        self.assertIs((await self.state())["transition"]["active"], True)
+        self.assertEqual(self.player._ipc_client.send.await_args.args[0]["requestId"], "dj-new")
+
+    async def test_playback_id_is_validated_when_the_request_obtains_the_lock(self):
+        track, _ = await self.start_queue()
+        previous = self.player._playback_id
+        play_sent, play_ready = asyncio.Event(), asyncio.Event()
+
+        async def hold_handoff(method, query, data):
+            if "track" in data:
+                play_sent.set()
+                await play_ready.wait()
+            return await self.node_request(method, query, data)
+
+        self.node.send.side_effect = hold_handoff
+        replacement = asyncio.create_task(self.player.play(track))
+        async with asyncio.timeout(2):
+            await play_sent.wait()
+            old_request = asyncio.create_task(self.change(type="transitionNow", playbackId=previous))
+            await asyncio.sleep(0)
+            play_ready.set()
+            await replacement
+            rejected = await old_request
+        self.assertIn("DJ_TRANSITION_UNAVAILABLE", rejected["msg"])
+        self.assertEqual(self.fade_volumes(), [])
+        self.assertFalse((await self.state())["transition"]["active"])
+
+    async def test_init_and_track_update_publish_the_current_playback_id(self):
+        self.player.bot.loop = asyncio.get_running_loop()
+        self.addCleanup(self.player._cancel_inactive_cleanup_timer)
+        self.assertIsNone((await self.state())["playbackId"])
+        self.player.queue.put(self.track("first"))
+        await self.player.do_next()
+        current = self.player._playback_id
+        self.assertEqual((await self.state())["playbackId"], current)
+        self.assertEqual(self.player._ipc_client.send.await_args.args[0]["playbackId"], current)
+        await self.end_track("finished")
+        await asyncio.gather(*self.pending)
+        idle_update = self.player._ipc_client.send.await_args.args[0]
+        self.assertEqual(idle_update["op"], "trackUpdate")
+        self.assertIsNone(idle_update["playbackId"])
+
+    async def test_player_recovery_publishes_the_new_playback_id(self):
+        track, _ = await self.start_queue()
+        original = self.player._playback_id
+        self.player._paused = True
+        await self.player.play(track, start=12_000, restore_state=True)
+        recovered = self.player._playback_id
+        self.assertNotEqual(original, recovered)
+        notice = self.player._ipc_client.send.await_args.args[0]
+        self.assertEqual(notice["op"], "trackUpdate")
+        self.assertEqual(notice["playbackId"], recovered)
+        self.assertEqual(notice["trackId"], track.track_id)
+        self.assertEqual(notice["currentPosition"], 12_000)
+        self.assertTrue(notice["isPaused"])
