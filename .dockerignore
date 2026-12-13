@@ -17,6 +17,8 @@
 !docker/soundcloud/**
 !docker/prefetch/
 !docker/prefetch/**
+!docker/telemetry/
+!docker/telemetry/**
 !tests/
 tests/*
 !tests/SoundCloudCheck.java

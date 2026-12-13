@@ -74,7 +74,7 @@ Gdy źródło zgłosi błąd, bot pozwala wybrzmieć dźwiękowi z bufora. Po za
 ## Co można ustawić w przeglądarce?
 
 - **Profil → Ustawienia** — język panelu, tryb ciemny i kolor interfejsu. Panel domyślnie otwiera się po polsku.
-- **Profil → Ustawienia → Diagnostyka audio** — dla osób zarządzających serwerem. Wybierz 15 minut lub godzinę, rozwiń zdarzenie albo użyj **Pobierz raport**. Wykresy i 50 ostatnich zdarzeń w wybranym okresie odświeżają się co 30 sekund, kiedy sekcja jest otwarta i widoczna. Czasy na ekranie są lokalne. Plik JSONL obejmuje całą dostępną historię w UTC.
+- **Awatar → Ustawienia → Diagnostyka audio** — dla osób zarządzających serwerem. Wybierz ostatnią minutę, 5, 15 lub 60 minut. Otwórz **Więcej pomiarów**, rozwiń zdarzenie albo użyj **Pobierz raport**. Bot zbiera próbki co około sekundę także przy zamkniętym panelu. Widoczny panel pobiera kolejne pomiary na żywo. Czasy na ekranie są lokalne, a plik JSONL używa UTC.
 - **Serwer → wybierz kartę serwera** — język wiadomości bota, prefiks komend, tryb kolejki, rola DJ-a, tryb 24/7, głosowania i obsługa duplikatów. Kartę znajdziesz w sekcji **Moje serwery** lub, gdy już słuchasz, w **Słuchasz na kanale**. Zatwierdź przez **Zapisz zmiany**. Język bota możesz też zmienić na Discordzie przez `/settings language`, wybierając `PL`.
 - **Dostęp do ustawień serwera** wynika z uprawnień konta na Discordzie. Ma go właściciel, administrator oraz osoba z uprawnieniem **Zarządzanie serwerem**. Nie zakładasz osobnego konta administratora Vocarda. Sama rola DJ-a nie daje tych uprawnień.
 
@@ -108,7 +108,13 @@ Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewij
 python /opt/bot/audio_report.py | tail -n 40
 ```
 
-Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techniczne bez nagrań, tytułów, adresów strumieni, tokenów i identyfikatorów użytkowników. Dane są rotowane w katalogu tymczasowym kontenera. Na zdarzenia przeznaczono 2 MiB, a na dzienniki Javy około 1 MiB. Zapisz wynik przed wymianą kontenera. Aby sprawdzić wersję, kliknij swój awatar i wybierz **Ustawienia → Wersja aplikacji**.
+Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techniczne bez nagrań, tytułów, adresów strumieni, tokenów i identyfikatorów użytkowników. Dane są rotowane w katalogu tymczasowym kontenera. Na zdarzenia przeznaczono 2 MiB, na dzienniki Javy około 1 MiB, a na godzinę pomiarów 864 000 bajtów. Eksport z panelu zawiera też próbki `AUDIO_LIVE`. Wersja konsolowa domyślnie pokazuje tylko zdarzenia. Zapisz raport przed wymianą kontenera. Aby sprawdzić wersję, kliknij swój awatar i wybierz **Ustawienia → Wersja aplikacji**.
+
+**Jak odczytać spadek na wykresie**
+
+- Dane ze źródła często przychodzą porcjami. Jeżeli odczyt spada do zera, a bufor jest pełny i wychodzi około 50 ramek Opus na sekundę, odtwarzanie może być zupełnie płynne. Luka na wykresie oznacza brak pomiaru.
+- Gdy bufor pustoszeje i rośnie liczba pustych odczytów, sprawdź w tym samym czasie transfer ze źródła i najdłuższy czas kodowania. Przy zgodnym Opus możliwe jest przesyłanie bez ponownego kodowania. Liczniki źródła i kodowania obejmują też przygotowanie następnego nagrania.
+- Jeżeli ramki są gotowe, a wysyłka UDP staje, porównaj odstęp między odczytami licznika, pauzy Javy i użycie CPU. Licznik UDP dotyczy całego kontenera. Wykresy nie pokazują odbioru pakietów przez słuchacza. Pingi odświeżają się w rytmie raportów Discorda i Lavalinka.
 
 - `AUDIO_UDP_WINDOW` co około 30 sekund odtwarzania i po pauzie podaje liczbę datagramów, błędy bufora wysyłki, najdłuższy zaobserwowany brak ruchu (`quiet_max_ms`) i odstęp między pomiarami (`sample_max_ms`). Duży odstęp ogranicza dokładność. `throttled_ms` dotyczy ograniczeń CPU, a `cpu_pressure_ms` i `memory_pressure_ms` czasu oczekiwania na zasoby w cgroup v2. `memory_bytes` obejmuje także pamięć podręczną.
 - `AUDIO_UDP_GAP` to co najmniej 60 ms bez przyrostu licznika między wysyłkami. Wpis pojawia się po powrocie ruchu, najwyżej raz na 10 sekund. Licznik obejmuje cały ruch UDP kontenera, więc inny ruch może zamaskować przerwę. Nie mierzy dostarczenia pakietów ani strat po drodze. `AUDIO_UDP_UNAVAILABLE` oznacza brak pomiaru. Sprawdź dostęp do liczników w `/proc/net` bez rozszerzania uprawnień kontenera.

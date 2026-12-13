@@ -1213,6 +1213,12 @@ msgstr "Połączenie z serwerem audio przywrócone"
 msgid "UDP measurements unavailable"
 msgstr "Pomiary UDP niedostępne"
 
+msgid "Java pause log unavailable. Check the container logs."
+msgstr "Dziennik pauz Javy jest niedostępny. Sprawdź logi kontenera."
+
+msgid "Measurement incomplete. Check the container logs."
+msgstr "Pomiar jest niepełny. Sprawdź logi kontenera."
+
 msgid "Track finished"
 msgstr "Koniec utworu"
 
@@ -1272,3 +1278,153 @@ msgstr "Brak nowych zdarzeń w tym okresie."
 
 msgid "Peak"
 msgstr "Maksimum"
+
+msgid "Last minute"
+msgstr "Ostatnia minuta"
+
+msgid "Last 5 minutes"
+msgstr "Ostatnie 5 minut"
+
+msgid "Discord latency"
+msgstr "Opóźnienia Discorda"
+
+msgid "Bot gateway ping"
+msgstr "Ping bota do bramy Discorda"
+
+msgid "Transmission gaps"
+msgstr "Przerwy w wysyłce dźwięku"
+
+msgid "Longest gap between audio frames"
+msgstr "Najdłuższa przerwa między ramkami audio"
+
+msgid "Audio buffer"
+msgstr "Bufor audio"
+
+msgid "Audio ready to send"
+msgstr "Dźwięk gotowy do wysłania"
+
+msgid "Transmission errors and empty reads"
+msgstr "Błędy wysyłki i puste odczyty"
+
+msgid "Empty audio frame reads"
+msgstr "Puste odczyty ramek audio"
+
+msgid "UDP send buffer errors"
+msgstr "Błędy bufora wysyłki UDP"
+
+msgid "Data transfer"
+msgstr "Transfer danych"
+
+msgid "Container download"
+msgstr "Dane pobierane przez kontener"
+
+msgid "Container upload"
+msgstr "Dane wysyłane przez kontener"
+
+msgid "Media source read rate"
+msgstr "Odczyt ze źródła dźwięku"
+
+msgid "Opus audio before encryption"
+msgstr "Dźwięk Opus przed szyfrowaniem"
+
+msgid "Opus frames"
+msgstr "Ramki Opus"
+
+msgid "frames/s"
+msgstr "ramek/s"
+
+msgid "Ready to send"
+msgstr "Gotowe do wysłania"
+
+msgid "Encoded"
+msgstr "Zakodowane"
+
+msgid "Passed through without re-encoding"
+msgstr "Przekazane bez ponownego kodowania"
+
+msgid "Opus encoding time"
+msgstr "Czas kodowania Opus"
+
+msgid "Total time spent encoding"
+msgstr "Łączny czas kodowania"
+
+msgid "Gaps indicate missing measurements. Both pings use the last reported latency and may update less often than once per second."
+msgstr "Luki oznaczają brak pomiaru. Oba pingi pokazują ostatnie zgłoszone opóźnienie i mogą się zmieniać rzadziej niż co sekundę."
+
+msgid "Source reads cover recognized HTTP media streams. Reads and encoding include track preparation. Container transfer includes other traffic."
+msgstr "Odczyt źródła obejmuje rozpoznane strumienie multimediów HTTP. Odczyt i kodowanie uwzględniają przygotowanie kolejnego utworu. Transfer kontenera obejmuje też pozostały ruch."
+
+msgid "More measurements"
+msgstr "Więcej pomiarów"
+
+msgid "Voice connection reports"
+msgstr "Raporty połączenia głosowego"
+
+msgid "Time since the last Lavalink ping report"
+msgstr "Czas od ostatniego raportu o pingu z Lavalinka"
+
+msgid "Outgoing UDP packets"
+msgstr "Wychodzące pakiety UDP"
+
+msgid "packets/s"
+msgstr "pakietów/s"
+
+msgid "Container packet rate"
+msgstr "Pakiety wysyłane przez kontener"
+
+msgid "UDP counter sampling"
+msgstr "Odczyty licznika UDP"
+
+msgid "Longest interval between counter reads"
+msgstr "Najdłuższy odstęp między odczytami licznika"
+
+msgid "Slowest Opus frame encoding"
+msgstr "Najwolniej zakodowana ramka Opus"
+
+msgid "Encoding time for the slowest frame"
+msgstr "Czas kodowania najwolniejszej ramki"
+
+msgid "Bot event loop"
+msgstr "Pętla zdarzeń bota"
+
+msgid "Scheduling delay"
+msgstr "Opóźnienie obsługi zdarzeń"
+
+msgid "Container CPU usage"
+msgstr "Użycie procesora przez kontener"
+
+msgid "CPU usage relative to one core"
+msgstr "Użycie CPU względem jednego rdzenia"
+
+msgid "Container memory usage"
+msgstr "Użycie pamięci przez kontener"
+
+msgid "Memory in use"
+msgstr "Zajęta pamięć"
+
+msgid "Connecting to live measurements…"
+msgstr "Łączenie ze strumieniem pomiarów…"
+
+msgid "Live measurements"
+msgstr "Pomiary na żywo"
+
+msgid "Reconnecting to live measurements…"
+msgstr "Ponowne łączenie ze strumieniem pomiarów…"
+
+msgid "Live measurements are unavailable. The report refreshes periodically."
+msgstr "Pomiary na żywo są niedostępne. Raport odświeża się okresowo."
+
+msgid "Live measurements were interrupted. Reconnecting automatically."
+msgstr "Przerwano odbiór pomiarów na żywo. Trwa ponawianie połączenia."
+
+msgid "Playback active"
+msgstr "Trwa odtwarzanie"
+
+msgid "No active playback"
+msgstr "Brak aktywnego odtwarzania"
+
+msgid "Possible interruption"
+msgstr "Możliwa przerwa w dźwięku"
+
+msgid "Minimum"
+msgstr "Minimum"

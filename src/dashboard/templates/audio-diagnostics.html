@@ -1,3 +1,20 @@
+{% macro audio_chart(key, title, unit, metrics) %}
+    <figure data-audio-chart data-unit="{{ unit }}">
+        <figcaption id="audio-{{ key }}-title">{{ title }}</figcaption>
+        <dl class="audio-series" id="audio-{{ key }}-summary">
+            {% for field, label, scale, minimum in metrics %}
+                <div data-field="{{ field }}" data-scale="{{ scale }}"{% if minimum %} data-minimum{% endif %}>
+                    <dt>{{ label }}</dt>
+                    <dd></dd>
+                </div>
+            {% endfor %}
+        </dl>
+        <div class="plot">
+            <canvas id="audio-{{ key }}" role="img" aria-labelledby="audio-{{ key }}-title" aria-describedby="audio-{{ key }}-summary" hidden></canvas>
+            <span class="desc">{{ _('Waiting for measurements') }}</span>
+        </div>
+    </figure>
+{% endmacro %}
 <details id="audio-diagnostics">
     <summary class="settings-row">
         <span class="info">
@@ -9,36 +26,84 @@
     <div class="audio-body">
         <div class="audio-tools">
             <select id="audio-range" aria-label="{{ _('Time range') }}">
-                <option value="60">{{ _('Last hour') }}</option>
+                <option value="1">{{ _('Last minute') }}</option>
+                <option value="5" selected>{{ _('Last 5 minutes') }}</option>
                 <option value="15">{{ _('Last 15 minutes') }}</option>
+                <option value="60">{{ _('Last hour') }}</option>
             </select>
             <button type="button" id="audio-refresh" title="{{ _('Refresh') }}" aria-label="{{ _('Refresh') }}"><span class="material-symbols-outlined" aria-hidden="true">refresh</span></button>
             <button type="button" id="audio-download"><span class="material-symbols-outlined" aria-hidden="true">download</span>{{ _('Download report') }}</button>
         </div>
-        <p id="audio-status" class="desc" role="status"></p>
+        <div class="audio-status">
+            <p id="audio-status" class="desc" role="status"></p>
+            <p id="audio-playback" class="desc"></p>
+            <p id="audio-updated" class="desc"></p>
+        </div>
         <p id="audio-error" role="alert" hidden></p>
         <div id="audio-results" hidden>
             <div class="audio-charts">
-                <figure>
-                    <figcaption>{{ _('Discord voice ping') }}</figcaption>
-                    <p id="audio-ping-summary"></p>
-                    <div class="plot">
-                        <canvas id="audio-ping" role="img" aria-label="{{ _('Discord voice ping') }}" aria-describedby="audio-ping-summary"></canvas>
-                        <span class="desc" hidden>{{ _('Waiting for measurements') }}</span>
-                    </div>
-                </figure>
-                <figure>
-                    <figcaption>{{ _('Longest UDP silence') }}</figcaption>
-                    <p id="audio-udp-summary"></p>
-                    <div class="plot">
-                        <canvas id="audio-udp" role="img" aria-label="{{ _('Longest UDP silence') }}" aria-describedby="audio-udp-summary"></canvas>
-                        <span class="desc" hidden>{{ _('Waiting for measurements') }}</span>
-                    </div>
-                </figure>
+                {{ audio_chart("ping", _('Discord latency'), "ms", [
+                    ("discord_ping_ms", _('Discord voice ping'), 1, false),
+                    ("bot_ping_ms", _('Bot gateway ping'), 1, false)
+                ]) }}
+                {{ audio_chart("udp", _('Transmission gaps'), "ms", [
+                    ("quiet_max_ms", _('Longest UDP silence'), 1, false),
+                    ("max_gap_ms", _('Longest gap between audio frames'), 1, false)
+                ]) }}
+                {{ audio_chart("buffer", _('Audio buffer'), "ms", [
+                    ("buffer_ms", _('Audio ready to send'), 1, true)
+                ]) }}
+                {{ audio_chart("errors", _('Transmission errors and empty reads'), "", [
+                    ("frame_misses", _('Empty audio frame reads'), 1, false),
+                    ("sndbuf_errors", _('UDP send buffer errors'), 1, false)
+                ]) }}
+                {{ audio_chart("transfer", _('Data transfer'), "kB/s", [
+                    ("rx_bps", _('Container download'), 0.001, false),
+                    ("tx_bps", _('Container upload'), 0.001, false),
+                    ("source_bps", _('Media source read rate'), 0.001, false),
+                    ("opus_bps", _('Opus audio before encryption'), 0.001, false)
+                ]) }}
+                {{ audio_chart("frames", _('Opus frames'), _('frames/s'), [
+                    ("opus_fps", _('Ready to send'), 1, false),
+                    ("encode_fps", _('Encoded'), 1, false),
+                    ("passthrough_fps", _('Passed through without re-encoding'), 1, false)
+                ]) }}
+                {{ audio_chart("encode", _('Opus encoding time'), "ms/s", [
+                    ("encode_ms", _('Total time spent encoding'), 1, false)
+                ]) }}
             </div>
             <p class="desc">{{ _('UDP shows time without an increase in the container’s outgoing packet counter. It does not measure losses at the listener.') }}</p>
+            <p class="desc">{{ _('Gaps indicate missing measurements. Both pings use the last reported latency and may update less often than once per second.') }}</p>
+            <p class="desc">{{ _('Source reads cover recognized HTTP media streams. Reads and encoding include track preparation. Container transfer includes other traffic.') }}</p>
             <h4>{{ _('Recent audio events') }}</h4>
-            <div id="audio-events"></div>
+            <p id="audio-no-events" class="desc" hidden>{{ _('No new events in this period.') }}</p>
+            <div id="audio-events" hidden></div>
+            <details id="audio-more" class="audio-more">
+                <summary>{{ _('More measurements') }}</summary>
+                <div class="audio-charts">
+                    {{ audio_chart("voice-age", _('Voice connection reports'), "ms", [
+                        ("voice_age_ms", _('Time since the last Lavalink ping report'), 1, false)
+                    ]) }}
+                    {{ audio_chart("udp-rate", _('Outgoing UDP packets'), _('packets/s'), [
+                        ("udp_pps", _('Container packet rate'), 1, false)
+                    ]) }}
+                    {{ audio_chart("udp-sample", _('UDP counter sampling'), "ms", [
+                        ("sample_max_ms", _('Longest interval between counter reads'), 1, false)
+                    ]) }}
+                    {{ audio_chart("encode-peak", _('Slowest Opus frame encoding'), "ms", [
+                        ("peak_opus_encode_ms", _('Encoding time for the slowest frame'), 1, false)
+                    ]) }}
+                    {{ audio_chart("loop", _('Bot event loop'), "ms", [
+                        ("loop_lag_ms", _('Scheduling delay'), 1, false)
+                    ]) }}
+                    {{ audio_chart("cpu", _('Container CPU usage'), "%", [
+                        ("cpu_pct", _('CPU usage relative to one core'), 1, false)
+                    ]) }}
+                    {{ audio_chart("memory", _('Container memory usage'), "MiB", [
+                        ("memory_bytes", _('Memory in use'), 0.00000095367431640625, false)
+                    ]) }}
+                </div>
+            </details>
         </div>
         <p class="desc">{{ _('The JSONL file contains the full available audio log. Download it before replacing the container.') }}</p>
     </div>
@@ -49,6 +114,14 @@
         waiting: {{ _('Waiting for measurements') | tojson }},
         loading: {{ _('Loading the report…') | tojson }},
         updated: {{ _('Updated at') | tojson }},
+        connecting: {{ _('Connecting to live measurements…') | tojson }},
+        live: {{ _('Live measurements') | tojson }},
+        reconnecting: {{ _('Reconnecting to live measurements…') | tojson }},
+        polling: {{ _('Live measurements are unavailable. The report refreshes periodically.') | tojson }},
+        liveLost: {{ _('Live measurements were interrupted. Reconnecting automatically.') | tojson }},
+        playing: {{ _('Playback active') | tojson }},
+        idle: {{ _('No active playback') | tojson }},
+        interruption: {{ _('Possible interruption') | tojson }},
         retry: {{ _('Could not load the audio report. Check the connection and try again.') | tojson }},
         signIn: {{ _('Your session has expired. Sign in again.') | tojson }},
         denied: {{ _('Server management permission is required.') | tojson }},
@@ -69,6 +142,8 @@
         AUDIO_NODE_DISCONNECTED: {{ _('Audio server disconnected') | tojson }},
         AUDIO_NODE_RECOVERED: {{ _('Audio server reconnected') | tojson }},
         AUDIO_UDP_UNAVAILABLE: {{ _('UDP measurements unavailable') | tojson }},
+        AUDIO_JVM_REPORT_UNAVAILABLE: {{ _('Java pause log unavailable. Check the container logs.') | tojson }},
+        AUDIO_LIVE_SAMPLE_FAILED: {{ _('Measurement incomplete. Check the container logs.') | tojson }},
         finished: {{ _('Track finished') | tojson }},
         early: {{ _('Possible early end') | tojson }},
         stopped: {{ _('Playback stopped') | tojson }},
@@ -87,7 +162,7 @@
         failed: {{ _('Command failed') | tojson }},
         filter: {{ _('Audio effect changed') | tojson }},
         seek: {{ _('Playback position changed') | tojson }},
-        noEvents: {{ _('No new events in this period.') | tojson }},
         max: {{ _('Peak') | tojson }},
+        min: {{ _('Minimum') | tojson }},
     };
 </script>

@@ -28,7 +28,7 @@ EVENTS = frozenset('''
     AUDIO_NODE_RETRY_FAILED AUDIO_NODE_EVENT_FAILED AUDIO_PLAYER_PENDING_FAILED
     AUDIO_PLAYER_RECOVERY_FAILED AUDIO_VOICE_STATE AUDIO_VOICE_PING AUDIO_CONTROL AUDIO_FILTER_REFRESH_FAILED
     AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
-    AUDIO_PREFETCH AUDIO_AUTOPLAY_FETCH_FAILED AUDIO_AUTOPLAY_QUEUE_FAILED
+    AUDIO_PREFETCH AUDIO_AUTOPLAY_FETCH_FAILED AUDIO_AUTOPLAY_QUEUE_FAILED AUDIO_LIVE_SAMPLE_FAILED
 '''.split())
 ERRORS = frozenset('''
     AttributeError CancelledError ClientConnectionError ClientConnectorError ClientConnectorDNSError
@@ -47,7 +47,7 @@ ENUMS = {
         finished stopped replaced loadFailed cleanup stuck exception unknown closed disconnected
         high_ping recovered BINARY PING PONG CLOSE CLOSING CLOSED ERROR CONTINUATION
     '''.split()),
-    'stage': frozenset('player voice audio udp prepare fallback enqueue cancel'.split()),
+    'stage': frozenset('player voice audio udp prepare fallback enqueue cancel write system bot'.split()),
     'error': ERRORS,
     'origin': frozenset({'user', 'automatic'}),
     'outcome': frozenset({'requested', 'accepted', 'failed'}),
@@ -173,14 +173,19 @@ def _append_line(fd, size, line):
         raise OSError('Incomplete audio report write')
 
 
-def read_report(path=REPORT_DIR):
+def _read_lines(fd, size, tail_bytes):
+    offset = max(0, size - tail_bytes) if tail_bytes else 0
+    lines = os.pread(fd, size - offset, offset).splitlines(keepends=True)
+    return lines[1:] if offset else lines
+
+
+def read_report(path=REPORT_DIR, *, tail_bytes=None):
     """Return a snapshot in chronological order, including the previous rotation."""
     lines = []
     with suppress(FileNotFoundError), _report_directory(path) as (directory, owner):
         for name in (PREVIOUS_LOG, LOG_FILE):
             with suppress(FileNotFoundError), _log_file(directory, owner, name) as (fd, size):
-                with os.fdopen(os.dup(fd), 'rb') as file:
-                    lines.extend(file.read(size).splitlines(keepends=True))
+                lines.extend(_read_lines(fd, size, tail_bytes))
     for line in lines:
         if len(line) > LINE_LIMIT or not line.endswith(b'\n'):
             continue
@@ -203,13 +208,12 @@ PAUSE = re.compile(
 )
 
 
-def read_pauses(path=JVM_DIR, version=None):
+def read_pauses(path=JVM_DIR, version=None, *, tail_bytes=None):
     """Extract only timestamp, stage and duration. Never export arbitrary JVM messages."""
     with suppress(FileNotFoundError), _report_directory(path) as (directory, owner):
         for name in ('pauses.log.0', 'pauses.log'):
             with suppress(FileNotFoundError), _log_file(directory, owner, name, jvm=True) as (fd, size):
-                with os.fdopen(os.dup(fd), 'rb') as file:
-                    lines = file.read(size).splitlines(keepends=True)
+                lines = _read_lines(fd, size, tail_bytes)
                 for line in lines:
                     if len(line) > LINE_LIMIT or not (match := PAUSE.fullmatch(line)):
                         continue

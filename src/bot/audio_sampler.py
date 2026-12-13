@@ -1,0 +1,171 @@
+"""Passive one-second samples collected independently of dashboard traffic."""
+
+import asyncio
+import logging
+import math
+import os
+from time import monotonic, monotonic_ns, time
+from uuid import uuid4
+
+from audio_cadence import PROC_NET, SECOND, _cgroup_path, _number, _resource_text
+
+LOG = logging.getLogger("vocard")
+SAMPLE_SECONDS = 1.0
+
+
+def _read_network(path):
+    rows = path.read_text(encoding="ascii").splitlines()
+    if len(rows) < 2:
+        raise ValueError("Missing interface counters")
+    interfaces = {}
+    for row in rows[2:]:
+        name, separator, counters = row.rpartition(":")
+        name = name.strip()
+        if name == "lo":
+            continue
+        columns = counters.split()
+        if not separator or not name or len(columns) < 16:
+            raise ValueError("Missing interface counters")
+        received, sent = _number(columns[0]), _number(columns[8])
+        if received is None or sent is None:
+            raise ValueError("Invalid interface byte counter")
+        interfaces[name] = (received, sent)
+    return interfaces
+
+
+class _SystemSampler:
+    def __init__(self, network, cgroup):
+        self.network = network
+        self.cgroup = cgroup
+        self.previous_network = self.previous_cpu = self.previous_time = None
+
+    def sample(self, now):
+        try:
+            network = _read_network(self.network)
+        except (OSError, ValueError):
+            network = None
+        cpu = None
+        for line in _resource_text(self.cgroup, "cpu.stat").splitlines():
+            name, _, value = line.partition(" ")
+            if name == "usage_usec":
+                cpu = _number(value.strip())
+                break
+
+        metrics = {}
+        memory = _number(_resource_text(self.cgroup, "memory.current").strip())
+        if memory is not None:
+            metrics["memory_bytes"] = memory
+        if self.previous_time is not None and now > self.previous_time:
+            elapsed = (now - self.previous_time) / SECOND
+            if cpu is not None and self.previous_cpu is not None and cpu >= self.previous_cpu:
+                # One core running for the whole interval accounts for 100 percent.
+                metrics["cpu_pct"] = (cpu - self.previous_cpu) / 10_000 / elapsed
+            metrics.update(self._network_rates(network, elapsed))
+        self.previous_network, self.previous_cpu, self.previous_time = network, cpu, now
+        return metrics
+
+    def _network_rates(self, current, elapsed):
+        previous = self.previous_network
+        if previous is None or current is None or previous.keys() != current.keys():
+            return {}
+        metrics = {}
+        # Aggregate every non-loopback interface in the container namespace.
+        # Detect counter resets before summing, so traffic elsewhere cannot hide a reset.
+        for index, key in enumerate(("rx_bps", "tx_bps")):
+            deltas = [current[name][index] - previous[name][index] for name in current]
+            if all(delta >= 0 for delta in deltas):
+                metrics[key] = sum(deltas) / elapsed
+        return metrics
+
+
+def _bot_metrics(node, now, voice_max_age_ms):
+    players = node.players.values()
+    metrics = {"playing": any(p.is_playing and not p.is_paused for p in players)}
+    if node.bot.ws is not None and node.bot.ws.open:
+        latency = node.bot.latency
+        if math.isfinite(latency) and latency >= 0:
+            metrics["bot_ping_ms"] = latency * 1_000
+    if not node.is_connected:
+        return metrics
+
+    latest = None
+    for player in players:
+        if not player.is_connected:
+            continue
+        ping, updated = player._ping, player._last_ping_update
+        if type(ping) is int and ping >= 0 and updated > 0 and 0 <= now - updated <= voice_max_age_ms:
+            if latest is None or updated > latest[0]:
+                latest = (updated, ping)
+    if latest is not None:
+        updated, ping = latest
+        metrics.update(discord_ping_ms=ping, voice_age_ms=now - updated)
+    return metrics
+
+
+class _Sampler:
+    def __init__(self, cadence):
+        self.cadence = cadence
+        self.system = None
+        self.version = os.getenv("VOCARD_RELEASE", "dev")
+        self.next_warning = {}
+
+    def write(self, metrics, bot_error):
+        if bot_error is not None:
+            self.warn("bot", bot_error)
+        try:
+            if self.system is None:
+                self.system = _SystemSampler(PROC_NET / "dev", _cgroup_path())
+            metrics.update(self.system.sample(monotonic_ns()))
+        except Exception as error:
+            self.warn("system", error)
+        if metrics.get("playing"):
+            try:
+                metrics.update(self.cadence.live_metrics())
+            except Exception as error:
+                self.warn("udp", error)
+        try:
+            from audio_live import write_sample
+            write_sample(metrics)
+        except Exception as error:
+            self.warn("write", error)
+
+    def warn(self, stage, error):
+        now = monotonic()
+        if now >= self.next_warning.get(stage, 0):
+            self.next_warning[stage] = now + 60
+            LOG.warning("AUDIO_LIVE_SAMPLE_FAILED id=%s version=%s component=audio stage=%s error=%s",
+                        uuid4().hex, self.version, stage, type(error).__name__)
+
+
+def _first_delay(now):
+    # Aim for the middle of a UTC slot. Sub-millisecond scheduling noise around
+    # the second boundary would otherwise overwrite adjacent good measurements.
+    return SAMPLE_SECONDS * 1.5 - now % SAMPLE_SECONDS
+
+
+async def run_audio_sampler(node, voice_max_age_ms):
+    loop = asyncio.get_running_loop()
+    sampler = _Sampler(node._cadence)
+    deadline = loop.time() + _first_delay(time())
+    while True:
+        await asyncio.sleep(max(0, deadline - loop.time()))
+        metrics = {"loop_lag_ms": max(0, loop.time() - deadline) * 1_000}
+        bot_error = None
+        try:
+            metrics.update(_bot_metrics(node, time() * 1_000, voice_max_age_ms))
+        except Exception as error:
+            bot_error = error
+
+        # Filesystem and procfs reads stay outside the bot's event loop.
+        worker = asyncio.create_task(asyncio.to_thread(sampler.write, metrics, bot_error))
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            await worker
+            raise
+
+        deadline += SAMPLE_SECONDS
+        overdue = loop.time() - deadline
+        if overdue >= 0:
+            # Missed intervals remain missing. Do not write a burst of catch-up samples.
+            deadline += (int(overdue / SAMPLE_SECONDS) + 1) * SAMPLE_SECONDS

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import secrets
+from threading import Lock
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 from urllib.parse import urlencode, urlsplit
@@ -14,6 +15,7 @@ from hypercorn.asyncio import serve
 from quart import Quart, Response, jsonify, redirect, render_template, request, session, url_for, websocket
 from quart_babel import Babel, gettext as _
 
+from audio_live import read_samples
 from audio_report import JVM_DIR as JVM_REPORT_DIR, REPORT_DIR as AUDIO_REPORT_DIR, read_pauses, read_report
 from objects import BotPool, Settings, User, UserPool, is_snowflake
 from utils import (
@@ -27,6 +29,7 @@ SESSION_TTL = 3600
 MEMBERSHIP_TTL = 300
 AUDIO_REPORT_TTL = 5
 AUDIO_REPORT_TIMEOUT = 3
+LIVE_ACCESS_SECONDS = 30
 # View Channel, Send Messages, Embed Links, Read Message History, Connect, Speak.
 BOT_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 14) | (1 << 16) | (1 << 20) | (1 << 21)
 
@@ -34,6 +37,8 @@ load_dotenv()
 SETTINGS = Settings()
 pending_logins: dict[str, float] = {}
 _audio_report_task = None
+_pause_warning_lock = Lock()
+_pause_warning = None
 
 app = Quart(__name__)
 app.jinja_env.globals["asset_version"] = os.getenv("VOCARD_RELEASE") or "dev"
@@ -137,11 +142,32 @@ async def has_access(user: User, *, refresh: bool = False) -> bool:
         return True
 
 
+def _pause_rows(version, *, tail_bytes=None):
+    global _pause_warning
+    try:
+        return [json.loads(line) for line in read_pauses(JVM_REPORT_DIR, version=version, tail_bytes=tail_bytes)]
+    except OSError as error:
+        # JVM logging is optional. Report one incident per minute without
+        # withholding unrelated bot measurements or falling back to raw logs.
+        with _pause_warning_lock:
+            now = monotonic()
+            if _pause_warning is None or now >= _pause_warning[0]:
+                code = "AUDIO_JVM_REPORT_UNAVAILABLE"
+                problem = _audio_problem(code, 503, "read_pauses", type(error).__name__)
+                _pause_warning = now + 60, {
+                    "event": code, "id": problem["reference"], "component": "jvm", "stage": "read_pauses",
+                    "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                    "version": app.jinja_env.globals["asset_version"],
+                }
+            return [_pause_warning[1]]
+
+
 def _read_audio_snapshot():
     recent = []
     events = [json.loads(line) for line in read_report(AUDIO_REPORT_DIR)]
     version = next((row["version"] for row in reversed(events) if "version" in row), None)
-    events.extend(json.loads(line) for line in read_pauses(JVM_REPORT_DIR, version=version))
+    events.extend(_pause_rows(version))
+    events.extend(read_samples(AUDIO_REPORT_DIR))
     events.sort(key=lambda row: row["time"])
 
     generated = datetime.now(timezone.utc)
@@ -171,16 +197,74 @@ async def _audio_snapshot():
     return overview, download
 
 
-def _audio_error(code, status, stage, cause):
+def _audio_problem(code, status, stage, cause):
     reference = secrets.token_hex(16)
     # Expected access denials can be triggered without a session.
     if status >= 500:
         LOGGER.warning("dashboard %s reference=%s version=%s component=audio_report stage=%s cause=%s",
                        code, reference, app.jinja_env.globals["asset_version"], stage, cause)
-    return jsonify({"code": code, "reference": reference}), status
+    return {"code": code, "reference": reference}
+
+
+def _audio_error(code, status, stage, cause):
+    return jsonify(_audio_problem(code, status, stage, cause)), status
+
+
+def _live_batch():
+    # Bound per-second work independently of the size of the hourly report.
+    rows = [json.loads(line) for line in read_report(AUDIO_REPORT_DIR, tail_bytes=16384)]
+    version = next((row["version"] for row in reversed(rows) if "version" in row), None)
+    rows.extend(_pause_rows(version, tail_bytes=16384))
+    rows.extend(read_samples(AUDIO_REPORT_DIR, seconds=15))
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=15)
+    return now, [row for row in rows if cutoff <= datetime.fromisoformat(row["time"]) <= now]
+
+
+def _problem_event(code, status, stage, cause):
+    problem = _audio_problem(code, status, stage, cause)
+    return f"event: problem\ndata: {json.dumps(dict(status=status, **problem))}\n\n".encode()
+
+
+async def _audio_stream(user):
+    # The first short replay overlaps the cached snapshot. Later ticks send deltas.
+    checked = monotonic()
+    previous = set()
+    while True:
+        started = monotonic()
+        if started - checked >= LIVE_ACCESS_SECONDS:
+            try:
+                async with asyncio.timeout(10):
+                    allowed = await has_access(user, refresh=True)
+            except (GuildAccessUnavailable, TimeoutError) as error:
+                yield _problem_event("AUDIO_REPORT_ACCESS_UNAVAILABLE", 503, "access", type(error).__name__)
+                return
+            if not allowed or not user.can_manage_guild:
+                yield _problem_event("AUDIO_REPORT_ACCESS_DENIED", 403, "access", "insufficient_permissions")
+                return
+            checked = monotonic()
+        try:
+            async with asyncio.timeout(AUDIO_REPORT_TIMEOUT):
+                generated, rows = await asyncio.to_thread(_live_batch)
+        except (OSError, ValueError, RecursionError) as error:
+            yield _problem_event("AUDIO_REPORT_READ_FAILED", 503, "read", type(error).__name__)
+            return
+        if UserPool.get(session_id=user.session_id) is not user or monotonic() >= user.expires_at:
+            yield _problem_event("AUDIO_REPORT_SIGN_IN_REQUIRED", 401, "access", "session_changed")
+            return
+        if not user.can_manage_guild:
+            yield _problem_event("AUDIO_REPORT_ACCESS_DENIED", 403, "access", "insufficient_permissions")
+            return
+        current = {json.dumps(row, sort_keys=True): row for row in rows}
+        fresh = [row for key, row in current.items() if key not in previous]
+        previous = set(current)
+        payload = {"events": sorted(fresh, key=lambda row: row["time"]), "generated_at": generated.isoformat()}
+        yield f"data: {json.dumps(payload, separators=(',', ':'))}\n\n".encode()
+        await asyncio.sleep(max(0.1, 1 - (monotonic() - started)))
 
 
 @app.route("/api/audio-report", methods=["GET"])
+@app.route("/api/audio-report/live", methods=["GET"])
 @app.route("/api/audio-report/download", methods=["GET"], defaults={"download": True})
 async def audio_diagnostics(download=False):
     user = UserPool.get(session_id=session.get("session_id"))
@@ -193,6 +277,12 @@ async def audio_diagnostics(download=False):
         return _audio_error("AUDIO_REPORT_ACCESS_UNAVAILABLE", 503, "access", type(error).__name__)
     if not allowed or not user.can_manage_guild:
         return _audio_error("AUDIO_REPORT_ACCESS_DENIED", 403, "access", "insufficient_permissions")
+
+    if request.path.endswith("/live"):
+        response = Response(_audio_stream(user), content_type="text/event-stream; charset=utf-8",
+                            headers={"X-Accel-Buffering": "no"})
+        response.timeout = None
+        return response
 
     try:
         overview, attachment = await _audio_snapshot()

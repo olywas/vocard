@@ -1,4 +1,8 @@
 #audio-diagnostics {
+    --audio-series-1: var(--primary);
+    --audio-series-2: var(--text-muted);
+    --audio-series-3: #61c2d2;
+    --audio-series-4: #e9a364;
     background: var(--bg);
     border-radius: .5rem;
     min-width: 0;
@@ -13,6 +17,9 @@
     }
     .settings-row .material-symbols-outlined { transition: transform .2s ease-out; }
     &[open] .settings-row .material-symbols-outlined { transform: rotate(180deg); }
+    @media (prefers-reduced-motion: reduce) {
+        .settings-row .material-symbols-outlined { transition: none; }
+    }
     .audio-body {
         display: flex;
         flex-direction: column;
@@ -24,6 +31,16 @@
     .desc { color: var(--text-muted); }
     .audio-body .desc { font-size: .83rem; }
     #audio-error { overflow-wrap: anywhere; }
+    .audio-status {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: .125rem .875rem;
+        &:has(p:not(:empty)) { min-height: 1.25rem; }
+        p:empty { display: none; }
+        #audio-status[data-state="live"] { color: var(--text); font-weight: 500; }
+        #audio-updated { font-variant-numeric: tabular-nums; }
+    }
     .audio-tools {
         display: flex;
         align-items: center;
@@ -60,14 +77,52 @@
         border-radius: .5rem;
         padding: .875rem;
         figcaption { font-weight: 500; }
-        p { color: var(--text-muted); font-size: .8125rem; margin: .25rem 0 .75rem; }
+    }
+    .audio-series {
+        display: grid;
+        gap: .2rem;
+        margin: .35rem 0 .65rem;
+        font-size: .8125rem;
+        color: var(--text-muted);
+        > div {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 0 .5rem;
+            --line-color: var(--audio-series-1);
+            --line-style: solid;
+            &:nth-child(2) { --line-color: var(--audio-series-2); --line-style: dashed; }
+            &:nth-child(3) { --line-color: var(--audio-series-3); --line-style: dotted; }
+            &:nth-child(4) { --line-color: var(--audio-series-4); --line-style: dashed; }
+        }
+        dt {
+            display: inline-flex;
+            align-items: center;
+            gap: .35rem;
+            overflow-wrap: anywhere;
+            &::before {
+                content: "";
+                display: inline-block;
+                width: .9rem;
+                flex: 0 0 .9rem;
+                border-top: 2px var(--line-style) var(--line-color);
+            }
+        }
+        dd { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; }
     }
     .plot {
         height: 8.5rem;
         position: relative;
-        .desc { display: grid; height: 100%; place-content: center; }
+        .desc { display: grid; height: 100%; place-content: center; text-align: center; }
     }
+    #audio-results > .desc + .desc { margin-block-start: .25rem; }
     h4 { font-size: 1rem; margin: 1.125rem 0 .5rem; }
+    .audio-more {
+        margin-block-start: .875rem;
+        > summary { padding: .5rem 0; font-weight: 500; }
+        .audio-charts { margin-block-start: .5rem; }
+    }
     #audio-events {
         max-height: 18rem;
         overflow: auto;
@@ -83,6 +138,15 @@
         }
         details[open] summary::after { content: "−"; }
         time { color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .audio-risk {
+            display: inline-block;
+            margin-inline-start: .45rem;
+            padding: .1rem .35rem;
+            border-radius: .25rem;
+            background: var(--alert-color-red);
+            color: var(--text);
+            font-size: .75rem;
+        }
         pre {
             white-space: pre-wrap;
             overflow-wrap: anywhere;
@@ -96,4 +160,9 @@
         #audio-download { width: 100%; }
         #audio-events summary { gap: .5rem; font-size: .8125rem; }
     }
+}
+
+.light-theme #audio-diagnostics {
+    --audio-series-3: #087c8f;
+    --audio-series-4: #9c5417;
 }

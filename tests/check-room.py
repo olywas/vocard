@@ -69,7 +69,8 @@ async def check_audio_reports(client):
     listener = await session_headers(client, "test-only")
     overview = "/api/audio-report"
     download = overview + "/download"
-    for path in (overview, download):
+    live = overview + "/live"
+    for path in (overview, download, live):
         for headers, status, code in (
             ({"Host": HOST}, 401, "AUDIO_REPORT_SIGN_IN_REQUIRED"),
             (listener, 403, "AUDIO_REPORT_ACCESS_DENIED"),
@@ -83,6 +84,19 @@ async def check_audio_reports(client):
         assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
         report = await response.json()
         assert isinstance(report["events"], list) and report["generated_at"].endswith("+00:00")
+    async with client.get(BASE + live, headers=manager, allow_redirects=False) as response:
+        assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+        assert response.content_type == "text/event-stream"
+        timestamps = []
+        for _ in range(2):
+            line = await asyncio.wait_for(response.content.readline(), timeout=4)
+            assert line.startswith(b"data: ")
+            tick = json.loads(line[6:])
+            assert isinstance(tick["events"], list)
+            timestamps.append(tick["generated_at"])
+            assert await asyncio.wait_for(response.content.readline(), timeout=4) == b"\n"
+        assert timestamps[1] > timestamps[0]
+        print("OK: 2 SSE ticks through nginx", flush=True)
     async with client.get(BASE + download, headers=manager, allow_redirects=False) as response:
         assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
         assert response.headers["Content-Disposition"] == 'attachment; filename="vocard-audio-report.jsonl"'

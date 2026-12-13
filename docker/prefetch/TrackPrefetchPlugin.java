@@ -46,6 +46,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import vocard.telemetry.AudioTelemetry;
 
 @Configuration
 public class TrackPrefetchPlugin {
@@ -65,6 +66,7 @@ public class TrackPrefetchPlugin {
     private final ScheduledExecutorService expiry = Executors.newSingleThreadScheduledExecutor(
         task -> daemon(task, "vocard-prepare-expiry")
     );
+    private final AudioTelemetry.Exporter telemetry = new AudioTelemetry.Exporter();
     private ExecutionManager executionManager;
 
     public TrackPrefetchPlugin() {
@@ -113,6 +115,7 @@ public class TrackPrefetchPlugin {
 
     @PreDestroy
     public void close() {
+        telemetry.close();
         expiry.shutdownNow();
         Preparation preparation = pending.get();
         if (preparation != null) {
@@ -253,6 +256,7 @@ public class TrackPrefetchPlugin {
         PrefetchPlayer(ExecutionManager manager) {
             super(manager);
             this.manager = manager;
+            AudioTelemetry.register(this);
         }
 
         synchronized boolean prepare(InternalAudioTrack track, int volume) throws IOException {
@@ -371,6 +375,9 @@ public class TrackPrefetchPlugin {
 
         @Override
         public synchronized void setPaused(boolean paused) {
+            if (isPaused() != paused) {
+                AudioTelemetry.resetVoice(this);
+            }
             if (paused) {
                 cancelCurrentPreparation();
             }
@@ -381,6 +388,15 @@ public class TrackPrefetchPlugin {
         public void stopTrack() {
             cancelCurrentPreparation();
             super.stopTrack();
+        }
+
+        @Override
+        public void destroy() {
+            try {
+                super.destroy();
+            } finally {
+                AudioTelemetry.unregister(this);
+            }
         }
 
         synchronized void cancelCurrentPreparation() {

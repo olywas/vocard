@@ -1,5 +1,11 @@
 # Zmiany w tym forku
 
+## 1.1.8 · 13 grudnia 2026
+
+- **Awatar → Ustawienia → Diagnostyka audio** pokazuje 14 wykresów. Zakresy obejmują 1, 5, 15 i 60 minut. Po otwarciu widoku bieżące dane napływają co około sekundę. Bot przechowuje ostatnią godzinę również po zamknięciu strony.
+- Można porównać opóźnienie bota i głosu, tempo odczytu ze źródła, ruch kontenera, bufor, ramki Opus, koszt kodowania i przerwy w wysyłce. W eksporcie JSONL są próbki i zdarzenia techniczne.
+- Utrata uprawnień przerywa strumień. Wersja nie zmienia ustawień audio ani YAML-a. Przed wymianą kontenera pobierz raport, jeśli chcesz go zachować.
+
 ## 1.1.7 · 13 grudnia 2026
 
 - **Awatar → Ustawienia → Diagnostyka audio**. Właściciel, administrator i osoby zarządzające serwerem mogą zobaczyć wykresy pingu i przerw w wysyłaniu UDP, rozwinąć zdarzenia i pobrać raport JSONL. Każde pobranie wymaga ponownego potwierdzenia uprawnień przez serwer aplikacji.

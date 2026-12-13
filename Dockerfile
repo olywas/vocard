@@ -14,8 +14,13 @@ RUN javac --release 17 -cp 'BOOT-INF/lib/*' -d BOOT-INF/classes src/*.java && \
     javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d check SoundCloudCheck.java && \
     java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' com.sedmelluq.discord.lavaplayer.source.soundcloud.SoundCloudCheck && \
     jar uf Lavalink.jar BOOT-INF/classes
+COPY docker/telemetry/ telemetry/
+RUN javac --release 17 -cp 'BOOT-INF/lib/*' -d telemetry-tool telemetry/PatchAudioTelemetry.java && \
+    java -cp 'telemetry-tool:BOOT-INF/lib/*' PatchAudioTelemetry Lavalink.jar BOOT-INF/lib/lavaplayer-2.2.7.jar BOOT-INF/classes && \
+    javac --release 17 -cp 'BOOT-INF/lib/*' -d BOOT-INF/classes telemetry/AudioTelemetry.java telemetry/NativeOpusTelemetry.java && \
+    jar uf Lavalink.jar BOOT-INF/classes
 COPY docker/prefetch/ prefetch/
-RUN javac --release 17 -cp 'BOOT-INF/lib/*' -d plugin prefetch/TrackPrefetchPlugin.java && \
+RUN javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d plugin prefetch/TrackPrefetchPlugin.java && \
     jar --create --file vocard-prefetch.jar -C plugin . -C prefetch lavalink-plugins
 
 FROM python AS web
@@ -60,6 +65,7 @@ COPY src/bot /opt/bot/
 COPY docker/bot.config.json /opt/bot/settings.json
 COPY src/dashboard /opt/dashboard/
 COPY src/bot/audio_report.py /opt/dashboard/audio_report.py
+COPY src/bot/audio_live.py /opt/dashboard/audio_live.py
 COPY --from=web /build/static/vendor /opt/dashboard/static/vendor
 COPY docker/dashboard.config.json /opt/dashboard/settings.json
 RUN PYTHONPATH=/opt/dashboard-deps /opt/dashboard-deps/bin/pybabel compile -d /opt/dashboard/translations \

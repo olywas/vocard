@@ -140,6 +140,7 @@ class Node:
 
         self._players: Dict[int, Player] = {}
         self._cadence = None
+        self._audio_sample_task = None
         if sys.platform == "linux" and (release := os.getenv("VOCARD_RELEASE")):
             from audio_cadence import AudioCadence
             self._cadence = AudioCadence(release)
@@ -442,6 +443,14 @@ class Node:
             except (aiohttp.ClientError, TimeoutError) as error:
                 raise NodeConnectionFailure(f"Could not open Lavalink session: {type(error).__name__}.") from error
             self._task = self._bot.loop.create_task(self._listen(replay))
+            if self._cadence is not None and (
+                self._audio_sample_task is None or self._audio_sample_task.done()
+            ) and (self._pool is None or not any(
+                node._audio_sample_task is not None and not node._audio_sample_task.done()
+                for node in self._pool._nodes.values()
+            )):
+                from audio_sampler import run_audio_sampler
+                self._audio_sample_task = asyncio.create_task(run_audio_sampler(self, AUDIO_PING_MAX_AGE_MS))
             self._logger.info("Node [%s] is connected!", self._identifier)
             return self
 
@@ -451,12 +460,17 @@ class Node:
         """
         async with self._connection_lock:
             self._closing = True
+            if self._audio_sample_task is not None:
+                self._audio_sample_task.cancel()
             try:
                 for player in self.players.copy().values():
                     await player.teardown()
             finally:
                 if self._cadence is not None:
                     self._cadence.set_active(False)
+                if self._audio_sample_task is not None:
+                    await asyncio.gather(self._audio_sample_task, return_exceptions=True)
+                    self._audio_sample_task = None
                 if self._task is not None:
                     self._task.cancel()
                     await asyncio.gather(self._task, return_exceptions=True)

@@ -1,6 +1,7 @@
 """Passive diagnostics for the container's aggregate UDP egress during playback."""
 
 import logging
+from collections import deque
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from os import pread
@@ -154,6 +155,50 @@ class _Window:
         return gap
 
 
+class _LiveWindow:
+    """Keep enough counter reads for a one-second view, plus an ongoing quiet interval."""
+
+    def __init__(self, first):
+        self.samples = deque([(first, 0, 0)])
+        self.quiet_since = first.after
+        self.quiet = 0
+
+    def observe(self, sample):
+        previous = self.samples[-1][0]
+        if sample.out == previous.out:
+            self.quiet = sample.before - self.quiet_since
+            quiet = self.quiet
+        else:
+            # Keep the last confirmed duration on the read that found new traffic.
+            quiet = self.quiet
+            self.quiet_since = sample.after
+            self.quiet = 0
+        self.samples.append((sample, quiet, sample.after - previous.after))
+        while self.samples[0][0].after < sample.after - SECOND:
+            self.samples.popleft()
+
+    def metrics(self, now):
+        since = now - SECOND
+        recent = [entry for entry in self.samples if entry[0].after >= since]
+        latest = self.samples[-1][0]
+        metrics = {
+            # Also show a stalled probe, without treating its unmeasured time as silence.
+            'sample_max_ms': max(now - latest.after, max((interval for _, _, interval in recent), default=0)) / MS,
+        }
+        quiet = max((value for _, value, interval in recent if interval > 0), default=None)
+        if quiet is not None:
+            metrics['quiet_max_ms'] = quiet / MS
+        if len(recent) >= 2:
+            first = recent[0][0]
+            elapsed = latest.after - first.after
+            if elapsed > 0:
+                metrics['udp_pps'] = (latest.out - first.out) * SECOND / elapsed
+            errors = _delta(first.errors, latest.errors)
+            if isinstance(errors, int):
+                metrics['sndbuf_errors'] = errors
+        return metrics
+
+
 class AudioCadence:
     """Set active while any local player is playing and unpaused."""
 
@@ -162,6 +207,7 @@ class AudioCadence:
         self._lock = Lock()
         self._thread = None
         self._session = None
+        self._live = None
         self._closed = False
         self._next_gap = self._next_error = 0
 
@@ -188,10 +234,15 @@ class AudioCadence:
             self._closed = True
             self._stop()
 
+    def live_metrics(self):
+        with self._lock:
+            return self._live.metrics(monotonic_ns()) if self._live is not None else {}
+
     def _stop(self):
         if self._session is not None:
             self._session.set()
             self._session = None
+        self._live = None
 
     def _run(self):
         cgroup = _cgroup_path()
@@ -205,6 +256,9 @@ class AudioCadence:
                 with _udp_reader() as read:
                     self._observe(stop, cgroup, read)
             except (OSError, ValueError) as error:
+                with self._lock:
+                    if self._session is stop:
+                        self._live = None
                 if not stop.is_set():
                     self._unavailable(error)
                     stop.wait(5)
@@ -214,12 +268,19 @@ class AudioCadence:
         if stop.is_set():
             return
         window = _Window(_sample(read))
+        live = _LiveWindow(window.last)
+        with self._lock:
+            if self._session is not stop:
+                return
+            self._live = live
         try:
             while not stop.wait(0.01):
                 sample = _sample(read)
                 if stop.is_set():
                     break
                 gap = window.observe(sample)
+                with self._lock:
+                    live.observe(sample)
                 if gap is not None and sample.after >= self._next_gap:
                     self._next_gap = sample.after + 10 * SECOND
                     LOG.warning('AUDIO_UDP_GAP version=%s component=audio stage=udp id=%s gap_ms=%s '

@@ -106,6 +106,70 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Content-Disposition", response.headers)
 
+    async def test_stream_requires_membership_and_discord_verification(self):
+        path = AUDIO_REPORT + "/live"
+        await self.assert_report_error(path, 401, "AUDIO_REPORT_SIGN_IN_REQUIRED")
+        await self.login()
+        self.guilds[0]["permissions"] = "0"
+        await self.assert_report_error(path, 403, "AUDIO_REPORT_ACCESS_DENIED")
+        with patch.object(main, "discord_guild", return_value=(None, False)):
+            await self.assert_report_error(path, 503, "AUDIO_REPORT_ACCESS_UNAVAILABLE")
+
+    async def test_live_history_download_and_stream_revoke(self):
+        from audio_live import write_sample
+        audio, jvm = self.report_directories()
+        await self.login()
+        write_sample({"quiet_max_ms": 229, "token": "private", "playing": True}, path=audio, jvm=jvm)
+        history = await self.client.get(AUDIO_REPORT, scheme="https")
+        row, = (await history.get_json())["events"]
+        self.assertEqual(row["event"], "AUDIO_LIVE")
+        self.assertEqual(row["quiet_max_ms"], 229)
+        self.assertNotIn("token", row)
+        download = await self.client.get(AUDIO_DOWNLOAD, scheme="https")
+        self.assertEqual(json.loads(await download.get_data()), row)
+        async with self.client.request(AUDIO_REPORT + "/live", method="GET", scheme="https",
+                                       headers={"Accept": "text/event-stream"}) as stream:
+            await stream.send_complete()
+            with patch.object(main, "LIVE_ACCESS_SECONDS", 0):
+                data = await asyncio.wait_for(stream.receive(), 2)
+                self.assertEqual(stream.status_code, 200)
+                self.assertIn("text/event-stream", stream.headers["content-type"])
+                self.assertEqual(stream.headers["cache-control"], "no-store")
+                self.assertIn(row, json.loads(data.decode().removeprefix("data:"))["events"])
+                self.guilds[0] = {**self.guilds[0], "permissions": "0"}
+                failure = await asyncio.wait_for(stream.receive(), 2)
+                self.assertIn(b"event: problem", failure)
+                self.assertIn(b"AUDIO_REPORT_ACCESS_DENIED", failure)
+                self.assertNotIn(b"AUDIO_LIVE", failure)
+
+    async def test_unavailable_optional_pause_log_keeps_sample_stream_and_export(self):
+        from audio_live import write_sample
+        audio, jvm = self.report_directories()
+        await self.login()
+        write_sample({"quiet_max_ms": 229}, path=audio, jvm=jvm)
+        bad = jvm / "pauses.log"
+        bad.write_text("private")
+        bad.chmod(0o664)
+        overview = await self.client.get(AUDIO_REPORT, scheme="https")
+        self.assertEqual(overview.status_code, 200)
+        rows = (await overview.get_json())["events"]
+        self.assertEqual({row["event"] for row in rows}, {"AUDIO_LIVE", "AUDIO_JVM_REPORT_UNAVAILABLE"})
+        self.assertNotIn("private", json.dumps(rows))
+        download = await self.client.get(AUDIO_DOWNLOAD, scheme="https")
+        self.assertEqual(rows, [json.loads(line) for line in (await download.get_data()).splitlines()])
+        self.assertEqual(rows, sorted(main._live_batch()[1], key=lambda row: row["time"]))
+
+    async def test_live_stream_stops_on_local_logout(self):
+        self.report_directories()
+        await self.login()
+        async with self.client.request(AUDIO_REPORT + "/live", method="GET", scheme="https",
+                                       headers={"Accept": "text/event-stream"}) as stream:
+            await stream.send_complete()
+            await asyncio.wait_for(stream.receive(), 2)
+            UserPool.remove(next(iter(UserPool._sessions.values())))
+            failure = await asyncio.wait_for(stream.receive(), 2)
+            self.assertIn(b"AUDIO_REPORT_SIGN_IN_REQUIRED", failure)
+
     async def test_audio_report_requires_a_session_on_both_routes(self):
         for url in (AUDIO_REPORT, AUDIO_DOWNLOAD):
             with self.subTest(url=url):
