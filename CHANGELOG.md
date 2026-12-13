@@ -1,10 +1,36 @@
-# Zmiany w tym forku
+# Zmiany w tym forku / Release notes
+
+**Podgląd lokalny / Local preview**
+
+**Polski**
+
+- Wybierz **Konsola DJ** w menu. Płytą przewiniesz utwór, a przyciskami zmienisz tempo i tonację. Zapisz pozycję pod A, B lub C i naciśnij ponownie, żeby do niej wrócić. Punkty znikają przy zmianie utworu.
+- Korektor ma 15 pasm i widok trzech pokręteł. Oba pokazują te same ustawienia. W trybie edycji możesz przesuwać bloki, zmieniać ich rozmiary i przywrócić układ domyślny. Przeglądarka zapamiętuje układ osobno dla każdego konta.
+- Rozwiń wykres przejścia, żeby sprawdzić, co zagra dalej. Połowa ustawionego czasu przypada na wyciszenie utworu, a druga połowa na wejście kolejnego. Funkcja wymaga następnego utworu w kolejce. Radio na żywo nie obsługuje przejść.
+- Widok demonstracyjny używa przykładowej kolejki. Konsola czeka na ocenę i nie jest jeszcze dostępna w `latest`.
+
+**English**
+
+- Open **DJ Console** in the sidebar. Drag the record to seek and use the controls to adjust tempo and pitch. Press A, B or C to save a cue point and press it again to jump back. Cue points clear when the track changes.
+- Switch between 15 equalizer bands and three knobs. Both views share the same settings. In layout editing mode you can move or resize blocks and restore the default layout. Your browser saves a separate layout for each account.
+- Expand the transition graph to see what's next. Half the duration fades out the current track and the other half fades in the next one. Transitions require another track in the queue and are unavailable for live radio.
+- The visual demo uses a sample queue. The console is awaiting review and isn't included in `latest` yet.
+
+---
 
 ## 1.1.10 · 14 grudnia 2026
+
+### Polski
 
 - Przeciągnij pełny link Spotify na panel, żeby go wyszukać. Upuść link do utworu na prawą kolejkę, żeby dodać go na końcu. Link do playlisty zawsze otwiera podgląd z wyborem utworów.
 - Po potwierdzeniu dodania utworu lub importu panel czyści użyte zapytanie. Jeśli w międzyczasie wpiszesz coś nowego, wyszukiwarka zachowa nowy tekst.
 - Podczas przeciągania panel podświetla cel. Zmiana kolejności utworów w kolejce nadal działa po staremu.
+
+### English
+
+- Drag a full Spotify link onto the dashboard to search. Drop a track link onto the queue on the right to add it to the end. Playlist links always open a preview where you can select tracks.
+- Once the bot confirms the addition or import, the dashboard clears the search it used. It keeps any new text you typed while waiting.
+- The dashboard highlights the drop target. You can still drag tracks to reorder the queue.
 
 ## 1.1.9 · 13 grudnia 2026
 

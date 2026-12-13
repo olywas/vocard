@@ -31,6 +31,8 @@ Lokalny budżet IPC wynosi 500 punktów na użytkownika i odnawia się o 5 punkt
 
 ## Publikacja
 
+Przy każdym wydaniu dodaj sekcje **Polski** i **English** w [historii zmian](../CHANGELOG.md) oraz w opisie wydania na GitHubie. W obu językach uwzględnij te same zmiany, ograniczenia i instrukcje aktualizacji. Funkcje dostępne tylko lokalnie trzymaj poza opisem stabilnego wydania.
+
 [GitHub Actions](../.github/workflows/image.yml) buduje obraz i wykonuje testy. Pull request nie publikuje obrazu. Po pomyślnym przebiegu na `main` do GitHub Container Registry trafia obraz z tagiem SHA, a bieżący commit dostaje także `latest`. Publikacja korzysta z tymczasowego tokenu GitHub Actions, bez kluczy administratora serwera Discord.
 
 ### Kodowanie z libopus 1.6.1
