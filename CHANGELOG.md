@@ -1,5 +1,10 @@
 # Zmiany w tym forku
 
+## 1.0.9 · 13 grudnia 2026
+
+- Jeśli kolejka odrzuci żądanie natychmiastowego odtwarzania, bieżący utwór gra dalej. Dotyczy komendy `/forceplay` oraz panelu, gdy wszystkie wybrane utwory są duplikatami.
+- Wydanie zachowuje poprawki uruchamiania panelu z 1.0.8. Obraz działa z dotychczasowym plikiem YAML i ustawieniami audio.
+
 ## 1.0.8 · 13 grudnia 2026
 
 - Panel uruchamia się bez czekania na czcionki. Skrypty, style i czcionki interfejsu pochodzą z tego samego kontenera. Adresy skryptów i stylów zmieniają się wraz z wydaniem, aby przeglądarka nie łączyła różnych wersji panelu.

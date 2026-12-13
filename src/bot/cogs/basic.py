@@ -329,20 +329,27 @@ class Basic(commands.Cog):
         if not tracks:
             return await send_localized_message(ctx, "player.errors.noTrackFound")
 
+        playlist = tracks if isinstance(tracks, voicelink.Playlist) else None
+        tracks_to_add = playlist.tracks if playlist is not None else tracks[0]
+        if not tracks_to_add:
+            return await send_localized_message(ctx, "player.errors.noTrackFound")
+        position = await player.add_track(
+            tracks_to_add, start_time=format_to_ms(start), end_time=format_to_ms(end), at_front=True,
+        )
+        if position is None:
+            return await send_localized_message(ctx, "queue.errors.duplicateTrack")
+
         try:
-            if isinstance(tracks, voicelink.Playlist):
-                index = await player.add_track(tracks.tracks, start_time=format_to_ms(start), end_time=format_to_ms(end), at_front=True)
-                await send_localized_message(ctx, "player.playback.playlistLoad", tracks.name, index)
+            if playlist is not None:
+                await send_localized_message(ctx, "player.playback.playlistLoad", playlist.name, position)
             else:
+                track = tracks[0]
                 texts = await LangHandler.get_lang(ctx.guild.id, "common.status.live", "player.playback.trackLoad")
-                await player.add_track(tracks[0], start_time=format_to_ms(start), end_time=format_to_ms(end), at_front=True)
-
-                stream_content = f"`{texts[0]}`" if tracks[0].is_stream else ""
-
+                stream_content = f"`{texts[0]}`" if track.is_stream else ""
                 await dispatch_message(
                     ctx,
                     stream_content + texts[1],
-                    tracks[0].title, tracks[0].uri, tracks[0].author, tracks[0].formatted_length,
+                    track.title, track.uri, track.author, track.formatted_length,
                 )
         finally:
             if player.queue._repeat.mode == voicelink.LoopType.TRACK:

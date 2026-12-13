@@ -273,13 +273,17 @@ async def addTracks(player: Player, member: Member, data: Dict) -> None:
         validate_track_source(info, track_id)
         tracks.append(Track(track_id=track_id, info=info, requester=member))
     if not tracks:
+        if _type == "forcePlay":
+            return error_msg(player.get_msg("player.errors.noTrackFound"), user_id=member.id, level="error")
         return
 
     if _type == "addToQueue":
         await player.add_track(tracks)
 
     elif _type == "forcePlay":
-        await player.add_track(tracks, at_front=True)
+        position = await player.add_track(tracks, at_front=True)
+        if position is None:
+            return error_msg(player.get_msg("queue.errors.duplicateTrack"), user_id=member.id, level="error")
         if player.is_playing:
             return await player.stop()
 

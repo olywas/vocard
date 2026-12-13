@@ -21,9 +21,12 @@ from cogs.basic import Basic
 from cogs.listeners import Listeners
 from cogs.settings import Settings
 from voicelink import Config, IPCClient, MongoDBHandler, Node, Player, Track, VoicelinkException
-from voicelink.enums import RequestMethod, SearchType
+from voicelink.enums import LoopType, RequestMethod, SearchType
+from voicelink.exceptions import DuplicateTrack
 from voicelink.ipc.methods import METHODS, addTracks, process_methods, updateVolume
+from voicelink.objects import Playlist
 from voicelink.placeholders import PlayerPlaceholder
+from voicelink.queue import Queue
 from voicelink.transformer import encode
 
 GUILD_ID = 123456789012345678
@@ -469,6 +472,124 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         for votes in ("pause", "resume", "skip", "previous", "shuffle", "stop"):
             setattr(player, f"{votes}_votes", set())
         return player
+
+    def make_forceplay_case(self):
+        player = self.make_timed_player()
+        player._ipc_connection = False
+        player.settings = {}
+        player.is_privileged = Mock(return_value=True)
+        player.queue = Queue(30, False, player.get_msg)
+        player.queue.put(player.current)
+        player.queue.get()
+        player.queue._repeat.set_mode(LoopType.TRACK)
+        player.do_next = AsyncMock()
+        player.guild.voice_client = player
+        context = SimpleNamespace(guild=player.guild, author=player.current.requester, interaction=None)
+        return player, context
+
+    async def test_forceplay_rejected_duplicate_preserves_the_current_track_and_repeat(self):
+        player, context = self.make_forceplay_case()
+        current = player.current
+        player.get_tracks = AsyncMock(return_value=[current])
+        with patch("cogs.basic.LangHandler.get_lang", new=AsyncMock(return_value=["Live", "Playing"])):
+            with self.assertRaises(DuplicateTrack):
+                await Basic.forceplay.callback(None, context, query=current.uri)
+
+        self.assertIs(player.current, current)
+        self.assertEqual(player.queue._repeat.mode, LoopType.TRACK)
+        player.send.assert_not_awaited()
+        player.do_next.assert_not_awaited()
+
+    async def test_forceplay_playlist_with_no_new_tracks_does_not_report_success_or_start_playback(self):
+        player, context = self.make_forceplay_case()
+        current, player._current = player.current, None
+        player.get_tracks = AsyncMock(return_value=Playlist(
+            playlist_info={"name": "Duplicate playlist"},
+            tracks=[{"encoded": "first", "info": current.info}, {"encoded": "second", "info": current.info}],
+            requester=context.author,
+        ))
+        with patch("cogs.basic.send_localized_message", new_callable=AsyncMock) as notify:
+            await Basic.forceplay.callback(None, context, query="duplicate playlist")
+
+        self.assertEqual(player.queue._repeat.mode, LoopType.TRACK)
+        player.send.assert_not_awaited()
+        player.do_next.assert_not_awaited()
+        notify.assert_awaited_once_with(context, "queue.errors.duplicateTrack")
+
+    async def test_forceplay_switches_at_position_zero_when_discord_confirmation_fails(self):
+        player, context = self.make_forceplay_case()
+        replacement = Track(track_id="next", requester=context.author, info={
+            **player.current.info, "identifier": "next", "uri": "https://youtu.be/next",
+        })
+        player.get_tracks = AsyncMock(return_value=[replacement])
+        put_at_front = player.queue.put_at_front
+
+        def insert_at_zero(track):
+            put_at_front(track)
+            return 0
+
+        with (
+            patch.object(player.queue, "put_at_front", side_effect=insert_at_zero),
+            patch("cogs.basic.LangHandler.get_lang", new=AsyncMock(return_value=["Live", "Playing"])),
+            patch("cogs.basic.dispatch_message", new=AsyncMock(side_effect=RuntimeError("notification failed"))),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "notification failed"):
+                await Basic.forceplay.callback(None, context, query=replacement.uri)
+
+        self.assertEqual(player.queue._repeat.mode, LoopType.OFF)
+        self.assertIs(player.queue.get(), replacement)
+        player.send.assert_awaited_once_with(method=RequestMethod.PATCH, data={"encodedTrack": None})
+
+    async def test_panel_forceplay_with_no_new_tracks_keeps_the_player_and_returns_an_error(self):
+        for playing in (True, False):
+            with self.subTest(playing=playing):
+                player, _ = self.make_forceplay_case()
+                current = player.current
+                if not playing:
+                    player._current = None
+                member = SimpleNamespace(id=MEMBER_ID)
+
+                with patch.object(Track, "decode", return_value=current.info):
+                    response = await addTracks(player, member, {"type": "forcePlay", "tracks": ["first", "second"]})
+
+                self.assertIs(player.current, current if playing else None)
+                self.assertEqual(player.queue._repeat.mode, LoopType.TRACK)
+                player.send.assert_not_awaited()
+                player.do_next.assert_not_awaited()
+                self.assertEqual(response["op"], "errorMsg")
+                self.assertEqual(response["userId"], str(MEMBER_ID))
+
+    async def test_panel_forceplay_without_tracks_reports_the_existing_error(self):
+        player, _ = self.make_forceplay_case()
+        member = SimpleNamespace(id=MEMBER_ID)
+
+        response = await addTracks(player, member, {"type": "forcePlay", "tracks": []})
+
+        self.assertEqual(response["op"], "errorMsg")
+        self.assertEqual(response["userId"], str(MEMBER_ID))
+        player.send.assert_not_awaited()
+        player.do_next.assert_not_awaited()
+
+    async def test_panel_forceplay_accepts_position_zero(self):
+        player, _ = self.make_forceplay_case()
+        member = SimpleNamespace(id=MEMBER_ID)
+        put_at_front = player.queue.put_at_front
+
+        def insert_at_zero(track):
+            put_at_front(track)
+            return 0
+
+        with (
+            patch.object(Track, "decode", return_value={
+                **player.current.info, "identifier": "next", "uri": "https://youtu.be/next",
+            }),
+            patch.object(player.queue, "put_at_front", side_effect=insert_at_zero),
+        ):
+            response = await addTracks(player, member, {"type": "forcePlay", "tracks": ["next"]})
+
+        self.assertIsNone(response)
+        self.assertEqual(player.queue.count, 1)
+        player.send.assert_awaited_once_with(method=RequestMethod.PATCH, data={"encodedTrack": None})
 
     async def test_seek_returns_the_requested_position_and_reanchors_before_the_next_sample(self):
         player = self.make_timed_player()
