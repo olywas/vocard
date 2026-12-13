@@ -3,6 +3,7 @@
 .env.*
 *.env
 *.env.*
+!/deploy/docker/vocard.env.example
 /config/
 /data/
 **/settings.json

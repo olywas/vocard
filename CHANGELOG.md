@@ -1,5 +1,10 @@
 # Zmiany w tym forku
 
+## 1.0.1 · 13 grudnia 2026
+
+- Oba [pliki YAML dla TrueNAS](deploy/docker/) opisują teraz przeznaczenie pól i miejsce pobrania danych. Opcjonalne pola Spotify pozostają zakomentowane.
+- Dodano [pusty wzór vocard.env](deploy/docker/vocard.env.example) oraz opis ustawień użytkownika, serwera i integracji. Dotychczasowa konfiguracja nadal działa. Nie musisz generować nowych kluczy.
+
 ## 1.0.0 · 13 grudnia 2026
 
 Pierwsze łączne wydanie bota, panelu i instalacji TrueNAS. Wersja dotyczy forka. [Źródła i licencje](NOTICE.md).

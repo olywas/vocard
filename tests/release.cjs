@@ -2,6 +2,13 @@ const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const {execFileSync} = require("node:child_process")
 
+const required = ["VOCARD_DOMAIN","VOCARD_GUILD_ID","VOCARD_CLIENT_ID","VOCARD_CLIENT_SECRET","VOCARD_TOKEN"]
+const spotify = ["SPOTIFY_CLIENT_ID","SPOTIFY_CLIENT_SECRET"]
+const template = fs.readFileSync("deploy/docker/vocard.env.example", "utf8")
+const assignments = template.split(/\r?\n/).filter(line => line && !line.startsWith("#"))
+assert.deepEqual(assignments, [...required, ...spotify, "VOCARD_RADIO_URLS"].map(name => name + "="),
+    "The public configuration example must contain empty fields only")
+
 for (const variant of ["latest", "host"]) {
     const file = "deploy/docker/compose.truenas." + variant + ".yaml"
     const yaml = fs.readFileSync(file, "utf8")
@@ -15,8 +22,12 @@ for (const variant of ["latest", "host"]) {
     assert.equal(app.pull_policy,"always")
     assert.equal(app.restart,"unless-stopped")
     assert.deepEqual(app.volumes.map(vol => vol.target), ["/config"])
-    for (const name of ["VOCARD_DOMAIN","VOCARD_TOKEN","VOCARD_CLIENT_SECRET","VOCARD_GUILD_ID","VOCARD_CLIENT_ID"])
-        assert.equal(app.environment[name], "")
+    assert.deepEqual(app.environment, Object.fromEntries(required.map(name => [name, ""])))
+    for (const name of [...required, ...spotify]) {
+        const prefix = spotify.includes(name) ? "# " : ""
+        assert.ok(yaml.split("\n").some(line => line.trim().startsWith(prefix + name + ': ""') && line.includes(" # ")),
+            "Explain field " + name)
+    }
     if (variant === "latest") {
         assert.equal(app.ports, undefined)
         assert.equal(result.networks.default.external, true)
