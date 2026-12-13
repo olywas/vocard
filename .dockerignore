@@ -12,6 +12,8 @@
 !docker/dashboard.config.json
 !docker/run.py
 !docker/cipher.py
+!docker/dashboard_assets.py
+src/dashboard/static/vendor/
 !docs/
 !docs/development.md
 !README.md

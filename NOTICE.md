@@ -1,5 +1,7 @@
 # Pochodzenie kodu i licencje
 
+Obraz zawiera lokalne kopie zasobów panelu. Wersje i sumy kontrolne określa [skrypt budowania](docker/dashboard_assets.py). Biblioteki [jQuery](https://github.com/jquery/jquery), [SortableJS](https://github.com/SortableJS/Sortable), [jquery-sortablejs](https://github.com/SortableJS/jquery-sortablejs) i [Color Thief](https://github.com/lokesh/color-thief) korzystają z licencji MIT. [Font Awesome Free](https://fontawesome.com/license/free) używa CC BY 4.0, SIL OFL i MIT. [Roboto](https://fontsource.org/fonts/roboto) korzysta z SIL OFL, a [Material Symbols](https://github.com/marella/material-symbols) z Apache 2.0. Nazwa rodziny Roboto w CSS jest dopasowana do stylów panelu.
+
 Fork rozwija dwa niezależne projekty. Zmiany z 13 grudnia 2026 opisuje [historia wydania](CHANGELOG.md).
 
 | Składnik | Źródło i warunki |

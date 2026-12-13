@@ -25,6 +25,7 @@ with patch.dict(os.environ, {
     "CLIENT_SECRET_ID": "fixture-discord-client-secret",
     "SECRET_KEY": "fixture-quart-secret-for-integration-tests",
     "REDIRECT_URL": f"{ORIGIN}/callback",
+    "VOCARD_RELEASE": "dev",
 }):
     import main
     from objects import BotPool, UserPool
@@ -258,6 +259,33 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("#bot-not-found", await css.get_data(as_text=True))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(await response.get_json(), {"status": "ok"})
+
+    async def test_dashboard_links_release_assets_and_identifies_startup_failures(self):
+        await self.login()
+        reference = "a" * 32
+        response = await self.client.get("/", scheme="https", headers={"X-Request-ID": reference})
+        html = await response.get_data(as_text=True)
+        for script in ("utils", "search", "library", "websocket", "objects", "action", "transformer"):
+            self.assertIn(f'src="/static/js/{script}.min.js?v=dev"', html)
+        self.assertIn('href="/static/css/dashboard-style.css?v=dev"', html)
+        self.assertIn("DASHBOARD_START_FAILED", html)
+        self.assertIn(reference, html)
+
+    async def test_startup_error_is_private_and_reported_once_per_page(self):
+        await self.login()
+        reference = "b" * 32
+        await self.client.get("/", scheme="https", headers={"X-Request-ID": reference})
+        report = {"Origin": ORIGIN, "X-Vocard-Reference": reference}
+        async def send(client, headers):
+            return (await client.post("/startup-error", headers=headers, scheme="https")).status_code
+        self.assertEqual(await send(main.app.test_client(), report), 403)
+        self.assertEqual(await send(self.client, {**report, "Origin": "https://example.net"}), 403)
+        self.assertEqual(await send(self.client, {**report, "X-Vocard-Reference": "c" * 32}), 403)
+        with self.assertLogs("dashboard", "WARNING") as events:
+            self.assertEqual(await send(self.client, report), 204)
+        self.assertIn(f"DASHBOARD_START_FAILED reference={reference}", events.output[0])
+        self.assertNotIn(USER_ID, events.output[0])
+        self.assertEqual(await send(self.client, report), 403)
 
     async def test_ipc_readiness_tracks_only_the_configured_bot_across_reconnections(self):
         self.assertEqual((await self.client.get("/internal/ready")).status_code, 503)

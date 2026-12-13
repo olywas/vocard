@@ -69,6 +69,7 @@ class User:
         self.guild = None
         self.init_deadline = None
         self.profile_request = None
+        self.startup_reference = None
 
     @property
     def can_manage_guild(self):

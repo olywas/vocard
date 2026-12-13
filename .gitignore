@@ -29,5 +29,6 @@ __pycache__/
 .vscode/
 .idea/
 .superpowers/
+/src/dashboard/static/vendor/
 PROJECT*.md
 BACKLOG.md

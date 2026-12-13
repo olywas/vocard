@@ -1,6 +1,9 @@
 """Exercise the actual production panels, IPC and queue. No Discord login or audio."""
 import asyncio
+import base64
+import hashlib
 import os
+import re
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -24,6 +27,24 @@ async def receive(ws, op):
     return data
 
 
+async def check_assets(client, headers, html):
+    head = html.split("</head>", 1)[0]
+    resources = re.findall(r'<(?:script|link)\b[^>]+(?:src|href)="([^"]+)"[^>]*>', head)
+    assert resources and all(path.startswith("/static/") for path in resources), "Non-local dashboard dependency"
+    assets = [path for path in resources if path.split("?")[0].endswith((".js", ".css"))]
+    assert len(assets) >= 15 and all("?v=" in path for path in assets)
+    for path in assets:
+        async with client.get(BASE + path, headers=headers, allow_redirects=False) as response:
+            assert response.status == 200 and response.content_type in (
+                "text/javascript", "application/javascript", "text/css"), path
+            data = await response.read()
+            assert data
+            if "/vendor/" in path and path.split("?")[0].endswith(".js"):
+                tag = next(t for t in re.findall(r"<script[^>]+>", head) if path in t)
+                algorithm, digest = re.search(r'integrity="(sha\d+)-([^"]+)"', tag).groups()
+                assert base64.b64encode(hashlib.new(algorithm, data).digest()).decode() == digest
+
+
 async def login(client, stack, code):
     headers = {"Host": HOST}
     async with client.get(BASE + "/login", headers=headers, allow_redirects=False) as response:
@@ -38,6 +59,8 @@ async def login(client, stack, code):
         html = await response.text()
         assert response.status == 200 and '<html lang="pl">' in html
         assert 'id="search-source"' not in html and 'id="search-query"' in html and "search.min.js" in html
+    if code == "test-only":
+        await check_assets(client, headers, html)
     async with client.get(BASE + "/static/css/dashboard-style.css", headers=headers, allow_redirects=False) as response:
         assert response.status == 200 and "#bot-not-found" in await response.text()
     ws = await stack.enter_async_context(client.ws_connect(BASE + "/ws_user", headers=headers, origin="https://" + HOST))

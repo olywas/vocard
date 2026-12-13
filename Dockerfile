@@ -3,6 +3,11 @@ FROM mongo:8@sha256:cfdf8c0faa29e1c50bc05925ce0851a5f358c43fe0ae352f605e6c17b196
 FROM ghcr.io/lavalink-devs/lavalink:4.3.0@sha256:8fa81eeb4d7599536a4dfc2a4f1faab1b963280f63ae8c96805bc48672a85a8d AS audio
 FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python
 
+FROM python AS web
+WORKDIR /build
+COPY docker/dashboard_assets.py .
+RUN python dashboard_assets.py
+
 FROM python AS deps
 COPY src/bot/requirements.lock /tmp/bot.lock
 COPY src/dashboard/requirements.lock /tmp/dashboard.lock
@@ -38,6 +43,7 @@ COPY docker/nginx.conf /etc/nginx/nginx.conf
 COPY src/bot /opt/bot/
 COPY docker/bot.config.json /opt/bot/settings.json
 COPY src/dashboard /opt/dashboard/
+COPY --from=web /build/static/vendor /opt/dashboard/static/vendor
 COPY docker/dashboard.config.json /opt/dashboard/settings.json
 RUN PYTHONPATH=/opt/dashboard-deps /opt/dashboard-deps/bin/pybabel compile -d /opt/dashboard/translations \
     && install -d -o 568 -g 568 /opt/dashboard/static/css /opt/dashboard/static/js

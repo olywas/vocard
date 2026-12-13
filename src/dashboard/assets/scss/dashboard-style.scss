@@ -117,6 +117,27 @@ body {
 		border: 0.125rem solid var(--text);
 		scale: 2;
 	}
+	[hidden] {
+		display: none;
+	}
+	.startup-error {
+		margin: auto;
+		padding: 1.5rem;
+		text-align: center;
+		display: grid;
+		gap: 0.75rem;
+		justify-items: center;
+		&[hidden] {
+			display: none;
+		}
+		code {
+			overflow-wrap: anywhere;
+		}
+		a {
+			color: var(--text);
+			text-decoration: underline;
+		}
+	}
 }
 
 .track-info p.description {

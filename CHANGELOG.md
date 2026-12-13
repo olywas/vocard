@@ -1,5 +1,11 @@
 # Zmiany w tym forku
 
+## 1.0.8 · 13 grudnia 2026
+
+- Panel uruchamia się bez czekania na czcionki. Skrypty, style i czcionki interfejsu pochodzą z tego samego kontenera. Adresy skryptów i stylów zmieniają się wraz z wydaniem, aby przeglądarka nie łączyła różnych wersji panelu.
+- Gdy panel nie uruchomi się w ciągu 15 sekund, można odświeżyć stronę i odczytać identyfikator błędu. Jeśli inicjalizacja zakończy się później, panel wyświetli się automatycznie.
+- Aktualizacja zachowuje dotychczasowe ustawienia dźwięku, YAML i katalog danych.
+
 ## 1.0.7 · 13 grudnia 2026
 
 - Gdy panel widzi jednego bota, pokazuje jego ikonę i nazwę bez strzałki. Najechanie kursorem lub dotknięcie nazwy już nie rozwija pustej listy ani nie przesuwa menu.

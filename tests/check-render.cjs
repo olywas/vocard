@@ -2,6 +2,43 @@ const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const vm = require("node:vm")
 
+const dashboardTemplate = fs.readFileSync("src/dashboard/templates/index.html", "utf8")
+const startupScript = dashboardTemplate.match(/<script[^>]+id="dashboard-startup"[^>]*>([\s\S]*?)<\/script>/)
+assert.ok(startupScript, "startup recovery must run independently of the application bundle")
+for (const ready of [true, false]) {
+    const window = new EventTarget()
+    const failure = { hidden: true }
+    const spinner = { hidden: false }
+    let removed = false
+    let watchdog
+    const reports = []
+    const loader = {
+        dataset: { reference: "a".repeat(32) },
+        querySelector: selector => ({ ".loader": spinner, ".startup-error": failure })[selector],
+        remove() { removed = true },
+    }
+    vm.runInNewContext(startupScript[1], {
+        document: { getElementById: () => loader }, window,
+        async fetch(path, options) { reports.push([path, options.headers["X-Vocard-Reference"]]) },
+        setTimeout(callback) { watchdog = callback; return 1 },
+        clearTimeout() { watchdog = undefined },
+    })
+    if (ready) {
+        window.dispatchEvent(new Event("vocard:dashboard-ready"))
+        assert.equal(removed, true)
+        assert.equal(watchdog, undefined)
+        assert.equal(failure.hidden, true)
+        assert.deepEqual(reports, [])
+    } else {
+        watchdog()
+        assert.equal(spinner.hidden, true)
+        assert.equal(failure.hidden, false)
+        assert.deepEqual(reports, [["/startup-error", loader.dataset.reference]])
+        window.dispatchEvent(new Event("vocard:dashboard-ready"))
+        assert.equal(removed, true, "a late start should still reveal the working dashboard")
+    }
+}
+
 const source = ["utils", "search", "action", "objects", "transformer", "websocket"].map(name =>
     fs.readFileSync(`src/dashboard/assets/js/${name}.js`, "utf8")
 ).join("\n")

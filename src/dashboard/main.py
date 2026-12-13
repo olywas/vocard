@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import secrets
 from datetime import timedelta
 from time import monotonic
@@ -30,6 +31,7 @@ SETTINGS = Settings()
 pending_logins: dict[str, float] = {}
 
 app = Quart(__name__)
+app.jinja_env.globals["asset_version"] = os.getenv("VOCARD_RELEASE") or "dev"
 app.config.update(
     SECRET_KEY=SETTINGS.secret_key,
     SESSION_COOKIE_NAME="__Host-vocard_session",
@@ -150,14 +152,33 @@ async def home():
             "guild_id": SETTINGS.guild_id, "disable_guild_select": "true",
         })
         install_url = f"https://discord.com/oauth2/authorize?{params}"
+    reference = request.headers.get("X-Request-ID", "")
+    if not re.fullmatch(r"[a-f0-9]{32}", reference):
+        reference = secrets.token_hex(16)
+    user.startup_reference = reference
     body = await render_template("index.html", user=user, languages=LANGUAGES, language=get_locale(),
-                                 csp_nonce=nonce, install_url=install_url)
+                                 csp_nonce=nonce, install_url=install_url, dashboard_reference=reference)
     response = Response(body, content_type="text/html; charset=utf-8")
     response.headers["Content-Security-Policy"] = (
         f"script-src 'nonce-{nonce}' 'strict-dynamic'; object-src 'none'; "
         "base-uri 'none'; frame-ancestors 'none'; script-src-attr 'none'; form-action 'self'"
     )
     return response
+
+
+@app.route("/startup-error", methods=["POST"])
+async def startup_error():
+    # Accept only our own page reference, once, without client-provided log text.
+    user = UserPool.get(session_id=session.get("session_id"))
+    reference = request.headers.get("X-Vocard-Reference")
+    if (user is None or monotonic() >= min(user.expires_at, user.membership_expires_at)
+            or request.headers.getlist("Origin") != [public_origin()]
+            or not matching_nonce(reference, user.startup_reference)):
+        return "", 403
+    user.startup_reference = None
+    LOGGER.warning("dashboard DASHBOARD_START_FAILED reference=%s version=%s stage=browser_ready timeout=15",
+                   reference, app.jinja_env.globals["asset_version"])
+    return "", 204
 
 
 @app.route("/login", methods=["GET"])

@@ -662,11 +662,6 @@ $(document).ready(function () {
 
     updatePrimaryColor(preferences.getItem("primaryColor") ?? "purple")
 
-    // Fade out the screen loader when fonts is loaded
-    document.fonts.ready.then(() => {
-        $("#screen-loader").delay(2000).fadeOut()
-    })
-
     $("#main-page").on("scroll", function () { player.library.more(this) })
 
     $(".queue-container .scrollbar").on("scroll", function () {
@@ -1923,4 +1918,6 @@ $(document).ready(function () {
             closeAllOverlays()
         }
     })
+
+    window.dispatchEvent(new Event("vocard:dashboard-ready"))
 })

@@ -1073,3 +1073,9 @@ msgstr "Za dużo zapytań (HTTP 429). Spróbuj ponownie później."
 
 msgid "Enter a track title or paste a valid music link."
 msgstr "Wpisz tytuł utworu lub wklej prawidłowy link do muzyki."
+
+msgid "The dashboard did not finish starting. Reload the page to try again."
+msgstr "Panel nie uruchomił się do końca. Odśwież stronę, aby spróbować ponownie."
+
+msgid "Reload dashboard"
+msgstr "Odśwież panel"

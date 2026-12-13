@@ -105,6 +105,8 @@ Przy błędzie `502` sprawdź z sieci reverse proxy, czy odpowiada `http://192.1
 
 ## Typowe problemy z uruchomieniem
 
+Jeśli po aktualizacji widać tylko czarny ekran z kółkiem, odśwież kartę klawiszami **Ctrl + Shift + R**. Od wersji 1.0.8 panel ładuje własne skrypty i czcionki z kontenera. Przy problemie ze startem po 15 sekundach pokaże link **Odśwież panel**, kod `DASHBOARD_START_FAILED` i identyfikator. Gdy połączenie z serwerem działa, ten sam identyfikator znajdziesz w logach aplikacji w TrueNAS. Do zgłoszenia wystarczą kod i identyfikator. Zachowaj dla siebie nagłówki, ciasteczka i tokeny.
+
 - **`IPC_GUILD_UNAVAILABLE`** — sprawdź ID serwera, instalację bota i połączenie z Discordem. **`IPC_MEMBER_UNAVAILABLE`** oznacza, że bot nie potwierdził członkostwa zalogowanego konta.
 - **`IPC_INIT_TIMEOUT`** lub **`IPC_INIT_FAILED`** — panel czeka na bota albo nie udało się rozpocząć sesji. Spróbuje ponownie. W logach aplikacji wyszukaj identyfikator z komunikatu. Nie udostępniaj nagłówków, ciasteczek ani tokenów.
 

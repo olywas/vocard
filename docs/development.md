@@ -4,6 +4,8 @@ Kod bota znajduje się w `src/bot`, a panelu w `src/dashboard`. Zmiany wprowadza
 
 ## Testy lokalne
 
+Docker pobiera pliki interfejsu przy budowie. `docker/dashboard_assets.py` sprawdza sumy SHA-512 archiwów z rejestru npm i kopiuje wskazane pliki bez uruchamiania skryptów pakietów. Przy uruchomieniu panelu poza Dockerem wykonaj `python ../../docker/dashboard_assets.py` z katalogu `src/dashboard`. Ustaw `VOCARD_RELEASE` na numer wydania, gdy udostępniasz panel poza środowiskiem testowym. Zmiana numeru odświeża odnośniki do skryptów i stylów w przeglądarce.
+
 W czystej kopii repozytorium z Dockerem, Compose, Node.js i powłoką POSIX uruchom poniższe polecenia. Nie wkładaj do katalogu roboczego plików wdrożenia.
 
 ```sh
