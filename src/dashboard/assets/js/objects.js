@@ -467,6 +467,7 @@ const methods = {
             player.queue.push(...tracks);
         }
         player.updateCurrentQueuePos();
+        player.search?.selectionAdded(data);
     },
 
     getTracks: function (player, data) {
@@ -1208,7 +1209,7 @@ class Player {
             }
         }
         this.updateSelectedBotView();
-        this.search?.spotify?.connectionChanged();
+        this.search?.connectionChanged();
         this.library?.renderRadioStations();
     }
 

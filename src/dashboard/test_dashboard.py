@@ -357,10 +357,12 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         await self.login()
         home = await self.client.get("/", scheme="https")
         html = await home.get_data(as_text=True)
-        search_markup = html.split('<div class="search-bar">', 1)[1].split('<div class="header-btn">', 1)[0]
+        search_markup = html.split('id="search-bar">', 1)[1].split('<div class="header-btn">', 1)[0]
         self.assertIn('id="search-query"', search_markup)
         self.assertIn('id="search-submit" aria-label="Szukaj"', search_markup)
         self.assertIn('id="search-result-tracks"', search_markup)
+        self.assertIn('Upuść link Spotify, aby wyszukać', search_markup)
+        self.assertIn('Upuść link Spotify tutaj', html)
         self.assertNotIn('<select', search_markup)
         self.assertIn('/static/js/search.min.js', html)
         self.assertIn('/static/js/library.min.js', html)
@@ -368,7 +370,10 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('id="global-top-tracks"', html)
         await self.client.get("/language/en", scheme="https")
         home = await self.client.get("/", scheme="https")
-        self.assertIn('id="search-submit" aria-label="Search Now"', await home.get_data(as_text=True))
+        html = await home.get_data(as_text=True)
+        self.assertIn('id="search-submit" aria-label="Search Now"', html)
+        self.assertIn('Drop a Spotify link to search', html)
+        self.assertIn('Drop a Spotify link here', html)
 
     async def test_manual_language_survives_sign_out_and_another_login(self):
         await self.login()

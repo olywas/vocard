@@ -1,5 +1,11 @@
 # Zmiany w tym forku
 
+## 1.1.10 · 14 grudnia 2026
+
+- Przeciągnij pełny link Spotify na panel, żeby go wyszukać. Upuść link do utworu na prawą kolejkę, żeby dodać go na końcu. Link do playlisty zawsze otwiera podgląd z wyborem utworów.
+- Po potwierdzeniu dodania utworu lub importu panel czyści użyte zapytanie. Jeśli w międzyczasie wpiszesz coś nowego, wyszukiwarka zachowa nowy tekst.
+- Podczas przeciągania panel podświetla cel. Zmiana kolejności utworów w kolejce nadal działa po staremu.
+
 ## 1.1.9 · 13 grudnia 2026
 
 - Stabilny obraz `latest` korzysta z libopus 1.6.1 sprawdzonego w becie. Dotychczasowy profil dźwięku i katalog `/config` pozostają bez zmian.

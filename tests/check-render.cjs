@@ -186,8 +186,8 @@ const searchInput = Object.assign(new EventTarget(), { value: "", focus() {} })
 const searchSubmit = new EventTarget()
 const searchElements = {
     "search-query": searchInput, "search-submit": searchSubmit,
-    "search-close": new EventTarget(), "search-message": {}, "result-count": {}, "add-all-tracks-btn": {},
-    "search-result-tracks": { replaceChildren() {} },
+    "search-close": new EventTarget(), "search-message": {}, "result-count": {}, "add-all-tracks-btn": new EventTarget(),
+    "search-result-tracks": Object.assign(new EventTarget(), { replaceChildren() {} }),
 }
 const searchRequests = []
 const searchPlayer = { socket: { socket: { readyState: 1 } }, selectedBot: "bot", send: request => searchRequests.push(request) }

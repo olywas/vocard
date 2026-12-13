@@ -1514,3 +1514,15 @@ msgstr "Dodaj do playlist"
 
 msgid "Add all to queue"
 msgstr "Dodaj całość do kolejki"
+
+msgid "Drop a Spotify link to search"
+msgstr "Upuść link Spotify, aby wyszukać"
+
+msgid "Drop a Spotify link here"
+msgstr "Upuść link Spotify tutaj"
+
+msgid "The player did not confirm the track was added. Check the queue before trying again."
+msgstr "Odtwarzacz nie potwierdził dodania utworu. Przed ponowieniem sprawdź kolejkę."
+
+msgid "An item is already being added to the queue. Try again when it finishes."
+msgstr "Trwa dodawanie do kolejki. Spróbuj ponownie po zakończeniu."

@@ -12,6 +12,14 @@ function dashboard(t) {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
     const requests = []
     const input = Object.assign(new EventTarget(), { value: "", focus() {} })
+    function classList() {
+        const values = new Set()
+        return { add: name => values.add(name), remove: name => values.delete(name) }
+    }
+    const queueTarget = { classList: classList(), contains: target => target === queueTarget }
+    const searchTarget = { classList: classList() }
+    const modalTarget = { closest: selector => selector.includes("input") ? modalTarget : null }
+    let activeModal = false
     const submit = new EventTarget()
     const rows = []
     const toasts = []
@@ -47,12 +55,14 @@ function dashboard(t) {
     } } } }
     const elements = {
         "search-query": input, "search-submit": submit, "search-close": new EventTarget(),
-        "search-message": {}, "result-count": {}, "add-all-tracks-btn": {},
+        "search-message": {}, "result-count": {}, "add-all-tracks-btn": element(),
+        "playback-queue-panel": queueTarget, "search-bar": searchTarget,
         "spotify-import-template": dialogTemplate,
-        "search-result-tracks": {
+        "search-result-tracks": Object.assign(new EventTarget(), {
+            children: rows,
             replaceChildren() { rows.length = 0 },
             insertAdjacentHTML(position, html) { rows.push(html) },
-        },
+        }),
     }
     const view = { show() {}, hide() {}, css() {} }
     const player = {
@@ -72,17 +82,19 @@ function dashboard(t) {
         input.dispatchEvent(new Event("input"))
     }
     const enter = () => input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }))
-    const DashboardSearch = vm.runInNewContext([utilsSource, spotifySource, source, "DashboardSearch"].join("\n"), {
-        document: Object.assign(new EventTarget(), {
+    const document = Object.assign(new EventTarget(), {
             getElementById: id => {
                 if (id === "playlist-page-203" || id === "playlist-page-200") return playlistPage
                 if (id === "menu-playlist-page-203") return { classList: { add: () => { activeMenuItem = true } } }
                 return elements[id]
             },
-            querySelector: () => activeMenuItem ? { id: "menu-playlist-page-203" } : null,
+            querySelector: selector => selector.includes("modal-background") ? (activeModal ? {} : null) :
+                (activeMenuItem ? { id: "menu-playlist-page-203" } : null),
             createElement: element,
-            body: { append: dialog => dialogs.push(dialog) },
-        }),
+        body: { append: dialog => dialogs.push(dialog) },
+    })
+    const DashboardSearch = vm.runInNewContext([utilsSource, spotifySource, source, "DashboardSearch"].join("\n"), {
+        document,
         WebSocket: { OPEN: 1 },
         TextEncoder,
         $: () => view,
@@ -92,7 +104,9 @@ function dashboard(t) {
         performance: { now: () => Date.now() },
         localeTexts: {
             ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
-            search: { results: "Results", loading: "Searching", empty: "No tracks", sourceError: "{0}: {1}", errors: { SEARCH_TIMEOUT: "Retry" } },
+            search: { results: "Results", loading: "Searching", empty: "No tracks", sourceError: "{0}: {1}",
+                queueUnconfirmed: "Check the queue before retrying.", queueBusy: "Wait for the current track.",
+                errors: { SEARCH_TIMEOUT: "Retry" } },
             spotifyImport: {
                 success: "Imported {0}; skipped {1}.", loading: "Importing…", previewLoading: "Loading preview…",
                 queueLoading: "Adding tracks to the queue…",
@@ -110,12 +124,23 @@ function dashboard(t) {
         buildPlaylistHtml: (_id, playlist) => playlist.name,
     })
     const search = new DashboardSearch(player)
-    const result = (data = {}, requestId = requests.at(-1).requestId) =>
+    const result = (data = {}, requestId = requests.at(-1)?.requestId) =>
         search.receive({ requestId, tracks: [], errors: {}, ...data })
+    const drag = (type, { data = {}, onQueue = false, inModal = false, ...props } = {}) => {
+        const event = Object.assign(new Event(type, { cancelable: true }), {
+            dataTransfer: { types: Object.keys(data), getData: key => data[key] ?? "", dropEffect: "none" },
+            ...props,
+        })
+        Object.defineProperty(event, "target", { value: inModal ? modalTarget : onQueue ? queueTarget : searchTarget })
+        document.dispatchEvent(event)
+        return event
+    }
     return {
         player, requests, query, enter, submit: () => submit.dispatchEvent(new Event("click")), rows, result,
         dialogs, search, toasts, refreshedPlaylists, playlistPage: () => playlistPage, activeMenu: () => activeMenuItem,
-        searchMessage: () => elements["search-message"].textContent,
+        searchMessage: () => elements["search-message"].textContent, searchValue: () => input.value,
+        addAll: () => elements["add-all-tracks-btn"].click(), drag, openModal: () => { activeModal = true },
+        queueAdded: (tracks, requesterId = player.userId) => search.selectionAdded?.({ requesterId, tracks }),
         preview(name = "<Spotify playlist>") {
             search.spotify.receive({
                 status: "spotifyPreview", userId: player.userId, requestId: requests.at(-1).requestId,
@@ -212,6 +237,136 @@ test("a failed, empty, or timed-out result can be retried immediately", t => {
 
 const spotifyId = "37i9dQZF1DXcBWIGoYBM5M"
 const spotifyLink = `https://open.spotify.com/playlist/${spotifyId}`
+const trackId = "4uLU6hMCjMI75M1A2tKUQC"
+const trackLink = `https://open.spotify.com/track/${trackId}`
+
+test("an external Spotify URI immediately opens ordinary track search without navigating or adding", t => {
+    const { drag, requests, rows, result, searchValue } = dashboard(t)
+    const drop = drag("drop", { data: { "text/uri-list": `# Spotify\r\nspotify:track:${trackId}\r\n` } })
+    assert.equal(drop.defaultPrevented, true)
+    assert.equal(searchValue(), trackLink)
+    assert.equal(requests[0].query, trackLink)
+    result({ tracks: ["Result"] })
+    t.mock.timers.tick(850)
+    assert.equal(rows.length, 1)
+    assert.deepEqual(requests.map(request => request.op), ["getTracks"])
+})
+
+test("a Spotify track on the queue is appended once and clears only after the requester's matching add event", t => {
+    const { drag, requests, result, queueAdded, searchValue } = dashboard(t)
+    const drop = () => drag("drop", { onQueue: true, data: {
+        "text/plain": `Track title\nhttps://open.spotify.com/intl-pl/embed/track/${trackId}?si=x`,
+    } })
+    drop()
+    drop()
+    const requestId = requests[0]?.requestId
+    result({ tracks: ["Resolved"] }, requestId)
+    result({ tracks: ["Resolved"] }, requestId)
+    drop()
+    assert.deepEqual(requests.map(({ op, type, tracks }) => ({ op, type, tracks: tracks && Array.from(tracks) })), [
+        { op: "getTracks", type: undefined, tracks: undefined },
+        { op: "addTracks", type: "addToQueue", tracks: ["Resolved"] },
+    ])
+    queueAdded(["Resolved"], "456")
+    queueAdded(["Other"])
+    assert.equal(searchValue(), trackLink)
+    queueAdded(["Resolved"])
+    assert.equal(searchValue(), "")
+})
+
+test("an ordinary result selection keeps the query after a failed attempt and clears it after a retry is confirmed", t => {
+    const { query, enter, result, addAll, requests, searchValue, searchMessage, queueAdded } = dashboard(t)
+    query("Piano")
+    enter()
+    result({ tracks: ["First", "Second"] })
+    addAll()
+    t.mock.timers.tick(30_000)
+    assert.equal(searchValue(), "Piano")
+    assert.equal(searchMessage(), "Check the queue before retrying.")
+    addAll()
+    assert.deepEqual(requests.map(request => request.op), ["getTracks", "addTracks", "addTracks"])
+    queueAdded(["First", "Second"])
+    assert.equal(searchValue(), "")
+})
+
+test("a second direct drop reports the busy queue without replacing the first track", t => {
+    const { drag, requests, result, toasts } = dashboard(t)
+    const drop = link => drag("drop", { onQueue: true, data: { "text/plain": link } })
+    drop(trackLink)
+    drop(spotifyLink)
+    assert.deepEqual(requests.map(request => request.query), [trackLink])
+    assert.deepEqual(toasts, [["info", "Wait for the current track."]])
+    result({ tracks: ["Resolved"] })
+    assert.equal(requests[1].op, "addTracks")
+})
+
+test("a drop onto an open playlist form stays with the form", t => {
+    const { drag, requests, searchValue, openModal } = dashboard(t)
+    openModal()
+    const dropped = drag("drop", { inModal: true, data: { "text/uri-list": spotifyLink } })
+    assert.equal(dropped.defaultPrevented, false)
+    assert.equal(requests.length, 0)
+    assert.equal(searchValue(), "")
+})
+
+test("queue confirmations and playlist imports preserve a newer search", t => {
+    const { drag, result, query, dialogs, player, preview, search, searchValue, requests, queueAdded } = dashboard(t)
+    drag("drop", { onQueue: true, data: { "text/plain": trackLink } })
+    assert.equal(requests.length, 1)
+    result({ tracks: ["Resolved"] })
+    query("New track")
+    queueAdded(["Resolved"])
+    assert.equal(searchValue(), "New track")
+    query(spotifyLink)
+    preview()
+    dialogs[0].fields["queue-all"].click()
+    query("Newer still")
+    search.spotify.receive({ status: "spotifyImported", userId: player.userId, playlistId: "queue",
+        requestId: requests.at(-1).requestId, count: 4, skipped: 0 })
+    assert.equal(searchValue(), "Newer still")
+})
+
+test("a failed track lookup on the queue leaves the link available for ordinary search", t => {
+    const { drag, result, requests, searchValue, searchMessage, enter } = dashboard(t)
+    drag("drop", { onQueue: true, data: { "text/plain": trackLink } })
+    result({ errors: { spotify: "SEARCH_TIMEOUT" } })
+    assert.equal(searchValue(), trackLink)
+    assert.equal(searchMessage(), "Spotify: Retry")
+    enter()
+    result({ tracks: ["Resolved"] })
+    assert.deepEqual(requests.map(request => request.op), ["getTracks", "getTracks"])
+})
+
+test("a playlist drop on the queue opens one preview and clears only after a successful import", t => {
+    const { drag, requests, dialogs, player, preview, search, searchValue } = dashboard(t)
+    const drop = () => drag("drop", { onQueue: true, data: { "text/plain": `spotify:playlist:${spotifyId}` } })
+    drop()
+    assert.equal(searchValue(), spotifyLink)
+    assert.deepEqual(requests.map(request => request.type), ["previewSpotify"])
+    dialogs[0].fields.cancel.click()
+    assert.equal(searchValue(), spotifyLink)
+    assert.equal(requests.length, 1)
+    drop()
+    preview()
+    dialogs[0].fields["queue-all"].click()
+    assert.equal(searchValue(), spotifyLink)
+    search.spotify.receive({ status: "spotifyImported", userId: player.userId, playlistId: "queue",
+        requestId: requests.at(-1).requestId, count: 4, skipped: 0 })
+    assert.equal(searchValue(), "")
+    assert.deepEqual(requests.map(request => request.type), ["previewSpotify", "previewSpotify", "importSpotify"])
+})
+
+test("internal drags and file drags retain their handlers while foreign URL drops never navigate", t => {
+    const { drag, requests, searchValue } = dashboard(t)
+    const external = { data: { "text/uri-list": trackLink } }
+    drag("dragstart", external)
+    assert.equal(drag("drop", external).defaultPrevented, false)
+    drag("dragend", external)
+    assert.equal(drag("drop", { data: { Files: "", "text/uri-list": trackLink } }).defaultPrevented, false)
+    assert.equal(drag("drop", { data: { "text/uri-list": "https://open.spotify.com.example/track/" + trackId } }).defaultPrevented, true)
+    assert.equal(requests.length, 0)
+    assert.equal(searchValue(), "")
+})
 
 test("search reports the dashboard limit code and reference and can be retried", t => {
     const { query, enter, result, requests, searchMessage } = dashboard(t)

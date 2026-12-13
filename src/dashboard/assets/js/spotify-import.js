@@ -49,7 +49,7 @@ class DashboardSpotifyImport {
     intercept(query) {
         const canonical = spotifyPlaylistLink(query);
         if (!canonical) return false;
-        if (this.draft || this.pending?.query === canonical) return true;
+        if (this.draft || spotifyPlaylistLink(this.pending?.input?.query ?? "") === canonical) return true;
 
         this.search.clear();
         this.search.dismiss();
@@ -57,7 +57,8 @@ class DashboardSpotifyImport {
         const dialog = template.content.firstElementChild.cloneNode(true);
         const control = name => dialog.querySelector(`#spotify-import-${name}`);
         const draft = {
-            query: canonical, dialog, title: control("title"), state: control("state"), tracks: control("tracks"),
+            query: canonical, input: this.search.inputContext(), dialog,
+            title: control("title"), state: control("state"), tracks: control("tracks"),
             retry: control("retry"), save: control("save"), all: control("queue-all"), selected: control("queue-selected"),
         };
         this.draft = draft;
@@ -181,7 +182,7 @@ class DashboardSpotifyImport {
             return;
         }
         this.close(draft);
-        this.sendChange(operation, draft.query);
+        this.sendChange(operation, draft.input);
     }
 
     sync(playlistId) {
@@ -204,9 +205,9 @@ class DashboardSpotifyImport {
         return this.sendChange(operation, undefined, needsVersion);
     }
 
-    async sendChange(operation, query, needsVersion = false) {
+    async sendChange(operation, input, needsVersion = false) {
         const context = { destination: operation.op === "addTracks" ? "queue" : operation.playlistId,
-            query, sync: operation.type === "syncSpotify", playlistId: operation.playlistId };
+            input, sync: operation.type === "syncSpotify", playlistId: operation.playlistId };
         const request = this.beginRequest(() => this.changeError(context, "SPOTIFY_IMPORT_TIMEOUT"));
         if (!request) return this.changeError(context, "SPOTIFY_IMPORT_UNAVAILABLE");
         const pending = { ...request, ...context };
@@ -247,7 +248,7 @@ class DashboardSpotifyImport {
                 status.hidden = false;
             }
         }
-        if (!context.query || spotifyPlaylistLink(this.search.elements.input.value.trim()) !== context.query) return;
+        if (!context.input || !this.search.isCurrentInput(context.input)) return;
         this.search.setMessage(message);
         this.search.reopen();
     }
@@ -307,7 +308,8 @@ class DashboardSpotifyImport {
         this.pending = null;
         const copy = localeTexts.spotifyImport;
         const message = formatString(pending.sync ? copy.syncSuccess : copy.success, spotifyCount(data.count), spotifyCount(data.skipped));
-        this.showStatus(pending, message);
+        if (pending.input) this.search.clearUsedInput(pending.input);
+        else this.showStatus(pending, message);
         this.player.tm.showToast("success", message);
     }
 

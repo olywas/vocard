@@ -902,22 +902,6 @@ $(document).ready(function () {
             return
         }
 
-        if ($target.closest("#search-result-tracks").length) {
-            const $trackRow = $target.closest(".track-row")
-            if ($trackRow.length) {
-                const trackNumber = $trackRow.index()
-                const track = player.searchList[trackNumber]
-                if (track) {
-                    player.send({
-                        op: "addTracks",
-                        tracks: [track],
-                        type: "addToQueue",
-                    })
-                    player.search.dismiss()
-                }
-            }
-        }
-
         const $card = $target.closest(".card")
         if ($card.length) {
             const cardId = $card.data("id")
@@ -1126,17 +1110,6 @@ $(document).ready(function () {
 
                 case "clear-history-queue":
                     player.send({ op: "clearQueue", queueType: "history" })
-                    break
-
-                case "add-all-tracks":
-                    if (player.searchList.length) {
-                        player.send({
-                            op: "addTracks",
-                            tracks: player.searchList,
-                            type: "addToQueue",
-                        })
-                        player.search.dismiss()
-                    }
                     break
 
                 case "reload-settings-page":
@@ -1624,6 +1597,9 @@ $(document).ready(function () {
                 trackId: options.selectedtrackid,
             }
         }
+        if (op?.op === "addTracks" && options.searchInput) {
+            return player.search.selectTracks(op.tracks, op.type, options.searchInput)
+        }
         if (op) {
             player.send(op)
         }
@@ -1654,8 +1630,8 @@ $(document).ready(function () {
             // Case: Right-click on "#search-result-tracks .track-row"
             const trackNumber = $target.closest(".track-row").index()
             const selectedTrackId = player.searchList[trackNumber]
-            options = { selectedTrackId }
-            menuItems = ["playNow", "playNext", "AddToQueue", "getRecommendation", "getLyrics", "playlistAddTrack", "copyLink"]
+            options = { selectedTrackId, searchInput: player.search.inputContext() }
+            menuItems = ["playNow", "playNext", "addToQueue", "getRecommendation", "getLyrics", "playlistAddTrack", "copyLink"]
         } else if ($target.closest('[id^="playlist-page"] .track-row').length) {
             // Case: Right-click on playlist-page ".track-row"
             const trackRow = $target.closest(".track-row")
@@ -1831,7 +1807,8 @@ $(document).ready(function () {
         // Add data attributes from options
         if (options && typeof options === "object") {
             Object.entries(options).forEach(([key, value]) => {
-                contextMenu.attr(`data-${key}`, value)
+                if (key === "searchInput") contextMenu.data(key, value)
+                else contextMenu.attr(`data-${key}`, value)
             })
         }
 

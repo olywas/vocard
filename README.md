@@ -71,6 +71,12 @@ Gdy źródło zgłosi błąd, bot pozwala wybrzmieć dźwiękowi z bufora. Po za
 - **Główna** pokazuje utwory z ostatnich 25 odtworzeń zleconych przez Ciebie i rekomendacje. Gdy pobieranie się nie uda, możesz ponowić próbę bez odświeżania strony.
 - **Wyszukiwarka** uruchamia się po wpisaniu co najmniej trzech znaków i 0,8 sekundy przerwy. Naciśnij Enter lub kliknij lupę, żeby od razu wyszukać także krótszą nazwę.
 
+### Przeciąganie ze Spotify
+
+Przeciągnij pełny link do utworu Spotify do okna panelu. Zobaczysz go w polu **Szukaj**. Wybierz wynik, żeby dodać utwór. Możesz też upuścić link bezpośrednio na otwartą **Kolejkę** po prawej. Gdy panel rozpozna jeden utwór, doda go na końcu. Link do playlisty w obu miejscach otwiera podgląd z wyborem.
+
+Po potwierdzeniu dodania panel usuwa użyte zapytanie. Zachowuje nowszy tekst i nie czyści pola po błędzie. Jeśli aplikacja nie przekazuje pełnego adresu, wklej go ręcznie w **Szukaj**.
+
 ### Playlisty Spotify
 
 Wklej w **Szukaj** pełny adres `https://open.spotify.com/playlist/…` lub URI `spotify:playlist:…`. Samo wklejenie otwiera podgląd. Wybierz jedną z trzech akcji.

@@ -79,6 +79,8 @@
                     loading: {{ _('Searching for tracks…') | tojson }},
                     connecting: {{ _('Connecting to the player…') | tojson }},
                     empty: {{ _('No tracks found. Try a different title or paste a link.') | tojson }},
+                    queueUnconfirmed: {{ _('The player did not confirm the track was added. Check the queue before trying again.') | tojson }},
+                    queueBusy: {{ _('An item is already being added to the queue. Try again when it finishes.') | tojson }},
                     link: {{ _('Link') | tojson }},
                     sourceError: {{ _('{0}: {1}') | tojson }},
                     errors: {

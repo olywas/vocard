@@ -28,6 +28,22 @@ p {
 	font-size: 0.875rem;
 }
 
+.spotify-drop-hint {
+	position: absolute;
+	display: none;
+	place-items: center;
+	padding: 0.25rem 0.75rem;
+	background: var(--bg);
+	color: var(--text);
+	text-align: center;
+	pointer-events: none;
+	z-index: 19;
+}
+
+.spotify-drop-active > .spotify-drop-hint {
+	display: grid;
+}
+
 a {
 	color: var(--text);
 	text-decoration: none;

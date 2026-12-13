@@ -15,6 +15,28 @@
         width: 0rem;
         padding: 0.3125rem 0rem;
     }
+    &.spotify-drop-active {
+        outline: 0.125rem dashed var(--active-text);
+        outline-offset: -0.1875rem;
+        > .header {
+            > h3, > .avatar-container {
+                visibility: hidden;
+            }
+            > .spotify-drop-hint {
+                display: grid;
+            }
+        }
+    }
+    > .header {
+        position: relative;
+        > .spotify-drop-hint {
+            inset: 0.125rem 4.5rem 0.125rem 0;
+            justify-items: start;
+            padding: 0;
+            text-align: start;
+            white-space: normal;
+        }
+    }
     .header {
         &.small-padding {
             padding-block: 0.625rem;
