@@ -383,6 +383,8 @@ class Node:
             if resp.status >= 300:
                 raise NodeException("Getting errors from Lavalink REST api", status=resp.status)
 
+            if resp.status in (202, 204):
+                return {}
             if method == RequestMethod.DELETE:
                 return await resp.json(content_type=None)
 

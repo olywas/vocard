@@ -54,7 +54,7 @@ from .config import Config
 from .pool import Node, NodePool, sync_cadence
 from .objects import Track, Playlist
 from .filters import Filter, Filters
-from .enums import SearchType, LoopType, RequestMethod
+from .enums import SearchType, LoopType, RequestMethod, TrackRecType
 from .events import VoicelinkEvent, TrackEndEvent, TrackStartEvent, TrackExceptionEvent
 from .exceptions import VoiceAccessError, VoicelinkException, FilterInvalidArgument, TrackInvalidPosition, FilterTagAlreadyInUse, DuplicateTrack, NodeNotAvailable, NodeException
 from .placeholders import PlayerPlaceholder
@@ -70,6 +70,11 @@ RELEASE = os.getenv("VOCARD_RELEASE", "dev")
 VOICE_PING_WARNING_MS = 250
 EARLY_END_MARGIN_MS = 10_000
 FAILURE_ADVANCE_INTERVAL = 5.0
+AUTOPLAY_PREPARE_WINDOW_MS = 20_000
+AUTOPLAY_PREPARE_TIMEOUT = 5.0
+AUTOPLAY_PREPARE_TTL = 30.0
+AUTOPLAY_PREPARE_LIMIT = 20
+AUTOPLAY_FALLBACK_TIMEOUT = 15.0
 AUDIO_REPORT_SOURCES = ("http", "youtube", "youtubemusic", "spotify", "soundcloud")
 TRACK_EXCEPTION_CAUSES = {
     "java.net.SocketTimeoutException": "timeout",
@@ -191,6 +196,11 @@ class Player(VoiceProtocol):
         self._play_lock = asyncio.Lock()
         self._playback_id: Optional[str] = None
         self._playback_end_ms: Optional[int] = None
+        self._recommendation_attempt: Optional[str] = None
+        self._recommendation_task: Optional[asyncio.Task] = None
+        self._prepared_recommendations: Optional[Tuple[float, List[Track]]] = None
+        self._prefetch_key = None
+        self._prefetch_job: Optional[asyncio.Task] = None
         self._pending_next = False
         self._voice_lock = asyncio.Lock()
         self._last_voice = None
@@ -425,6 +435,8 @@ class Player(VoiceProtocol):
                 self._logger.warning("AUDIO_VOICE_PING id=%s version=%s component=voice discord_ping_ms=%s",
                                      uuid4().hex, RELEASE, self._ping)
             self._peak_ping = max(self._peak_ping or 0, self._ping)
+        self._prepare_recommendations(state.get("position"))
+        self._prepare_audio(state.get("position"))
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) update state with data {data}")
 
         if self.is_ipc_connected:
@@ -511,16 +523,25 @@ class Player(VoiceProtocol):
             self._log_track_event(event.reason, data)
             if event.reason != "replaced":
                 self._track_failed = event.reason == "loadFailed" or (self._track_failed and event.reason == "finished")
+                task = self._recommendation_task
+                self._invalidate_recommendations()
+                if (event.reason == "finished" and not self._track_failed and self.autoplay
+                        and self.queue.is_empty and self.queue._repeat.mode == LoopType.OFF
+                        and self._recommendation_attempt == self._playback_id
+                        and task and task.done() and not task.cancelled()):
+                    self._prepared_recommendations = task.result()
                 self._current = None
                 self._playback_id = None
                 self._playback_end_ms = None
                 sync_cadence(self._node)
         elif isinstance(event, events.TrackStuckEvent):
+            self._invalidate_recommendations()
             self._log_track_event("stuck", data)
         elif isinstance(event, TrackExceptionEvent):
             # The decoder can fail while buffered audio is still playing.
             # Wait for the matching end, even if Discord message delivery lags.
             self._track_failed = True
+            self._invalidate_recommendations()
             self._log_track_event("exception", data, exception=event.exception)
 
         if isinstance(event, TrackExceptionEvent) and self._current and self._current.source == "http":
@@ -633,12 +654,18 @@ class Player(VoiceProtocol):
         self.shuffle_votes.clear()
         self.stop_votes.clear()
 
+        recommendation_attempted = False
         while True:
             before = self.queue._position
             track = self.queue.get()
             if not track:
-                if self.autoplay and await self.get_recommendations():
-                    continue
+                if self.autoplay and not recommendation_attempted:
+                    recommendation_attempted = True
+                    await self.get_recommendations()
+                    if self._current or not self.channel:
+                        return
+                    if not self.queue.is_empty:
+                        continue
                 if self.queue.is_empty:
                     self._schedule_inactive_cleanup_timer()
                 break
@@ -736,6 +763,8 @@ class Player(VoiceProtocol):
 
     async def teardown(self, *, origin="automatic"):
         """Cleans up the player and associated resources."""
+        self._recommendation_attempt = self._playback_id
+        self._invalidate_recommendations()
         self._logger.info("AUDIO_CONTROL id=%s version=%s component=player playback=%s action=disconnect "
                           "origin=%s outcome=requested", uuid4().hex, RELEASE, self._playback_id, origin)
         self._ipc_connection = False
@@ -805,12 +834,18 @@ class Player(VoiceProtocol):
         async with self._play_lock:
             if self._playback_id != playback:
                 return
+            self._invalidate_recommendations()
             await self._send_playback_control(action, "user", {"encodedTrack": None})
             self._current = None
             sync_cadence(self._node)
 
     async def disconnect(self, *, force: bool = False):
         """Disconnects the player from voice."""
+        self._prefetch_key = None
+        if self._prefetch_job:
+            self._prefetch_job.cancel()
+        self._recommendation_attempt = self._playback_id
+        self._invalidate_recommendations()
         try:
             await self.guild.change_voice_state(channel=None)
         finally:
@@ -865,6 +900,7 @@ class Player(VoiceProtocol):
 
         async with self._play_lock:
             await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
+            self._invalidate_recommendations()
             self._current = track
             self._playback_id = playback
             self._playback_end_ms = end_position
@@ -942,6 +978,7 @@ class Player(VoiceProtocol):
 
         finally:
             if tracks:
+                self._invalidate_recommendations()
                 if self.channel.members and len([m for m in self.channel.members if not m.bot]) > 0:
                     self._cancel_inactive_cleanup_timer()
                 if self.is_ipc_connected:
@@ -953,6 +990,8 @@ class Player(VoiceProtocol):
     async def remove_track(self, index: int, index2: int = None, remove_target: Member = None, requester: Member = None) -> Dict[int, Track]:
         """Removes one or more tracks from the queue."""
         removed_tracks = self.queue.remove(index, index2, remove_target)
+        if removed_tracks:
+            self._invalidate_recommendations()
         if removed_tracks and self.is_ipc_connected:
             await self.send_ws({
                 "op": "removeTrack",
@@ -976,6 +1015,7 @@ class Player(VoiceProtocol):
             if self._current is not track:
                 return self.position
             await self.send(method=RequestMethod.PATCH, data={"position": position})
+            self._invalidate_recommendations()
         if self._current is not track:
             return self.position
         self._last_position, self._last_update = position, time.time() * 1000
@@ -994,6 +1034,8 @@ class Player(VoiceProtocol):
         position = confirmed_position if type(confirmed_position) is int and confirmed_position >= 0 else self.position
         self._last_position, self._last_update = position, time.time() * 1000
         self._paused = pause
+        if pause:
+            self._invalidate_recommendations()
         sync_cadence(self._node)
         self.pause_votes.clear() if pause else self.resume_votes.clear()
 
@@ -1061,6 +1103,7 @@ class Player(VoiceProtocol):
             raise VoicelinkException("Invalid repeat mode.")
 
         self.queue._repeat.set_mode(mode)
+        self._invalidate_recommendations()
 
         if self.is_ipc_connected:
             await self.send_ws({"op": "repeatTrack", "repeatMode": mode.name.lower()}, requester)
@@ -1126,6 +1169,7 @@ class Player(VoiceProtocol):
             self.queue.history_clear(self.is_playing)
         elif queue_type == "queue":
             self.queue.clear()
+        self._invalidate_recommendations()
 
         if self.is_ipc_connected:
             await self.send_ws({
@@ -1170,6 +1214,7 @@ class Player(VoiceProtocol):
         except:
             return await self.teardown()
 
+        self._invalidate_recommendations()
         self._node._players.pop(self.guild.id)
         sync_cadence(self._node)
         self._node = node
@@ -1180,21 +1225,164 @@ class Player(VoiceProtocol):
         if self.current:
             await self.play(self.current, start=0 if self.current.is_stream else self.position, restore_state=True)
 
+    def _next_for_preparation(self, position):
+        current = self._current
+        if (not self.is_playing or self._paused or self._track_failed or not self._node._available
+                or not self._node._session_id or self.queue._repeat.mode != LoopType.OFF
+                or current.is_stream or not current.is_seekable or self.filters.get_all_payloads()
+                or type(current.length) not in (int, float) or type(position) not in (int, float)):
+            return None
+        end = min(self._playback_end_ms or current.length, current.length)
+        if not 800 <= end - position <= 12_000:
+            return None
+        if not self.queue.is_empty:
+            track = self.queue._queue[self.queue._position]
+        else:
+            task = self._recommendation_task
+            if (not self.autoplay or not task or not task.done() or task.cancelled()
+                    or self._recommendation_attempt != self._playback_id):
+                return None
+            expires, tracks = task.result()
+            if expires <= time.monotonic():
+                return None
+            track = next(iter(self._unique_recommendations(tracks)), None)
+        if (not track or track.source not in ("youtube", "youtubemusic", "soundcloud", "spotify")
+                or track.is_stream or not track.is_seekable or track.position or track.end_time):
+            return None
+        validate_track_source(track.info, track.track_id, track._radio_approval)
+        return track.track_id
+
+    def _prepare_audio(self, position):
+        # A hint only. The queue is consumed exclusively by do_next. Lavalink
+        # rechecks the encoded track and the live player settings at handoff.
+        if not self._playback_id or self._play_lock.locked():
+            return
+        if self._prefetch_job and not self._prefetch_job.done():
+            return
+        try:
+            encoded = self._next_for_preparation(position)
+        except (ValueError, TypeError, VoicelinkException) as error:
+            self._logger.warning("AUDIO_PREFETCH id=%s version=%s component=player stage=prepare outcome=failed error=%s",
+                                 uuid4().hex, RELEASE, type(error).__name__)
+            encoded = None
+        previous = self._prefetch_key
+        session = self._node._session_id
+        key = (self._playback_id, session, encoded, self.volume) if encoded else None
+        if key == previous:
+            return
+        self._prefetch_key = key
+        cancel = previous is not None and previous[:2] == (self._playback_id, session)
+        if (encoded or cancel) and self._node._available and session:
+            self._prefetch_job = asyncio.create_task(self._send_preparation(
+                self._node, session, self._playback_id, encoded, self.volume, cancel))
+
+    async def _send_preparation(self, node, session, playback, encoded, volume, cancel):
+        route = f"vocard/sessions/{session}/players/{self._guild.id}/prepare"
+        stage = "cancel" if cancel else "prepare"
+        try:
+            async with asyncio.timeout(1.5):
+                if cancel:
+                    await node.send(method=RequestMethod.DELETE, query=route)
+                if (not encoded or self._playback_id != playback or self._node is not node
+                        or session != node._session_id):
+                    return
+                stage = "prepare"
+                await node.send(method=RequestMethod.POST, query=route,
+                                data={"encodedTrack": encoded, "volume": volume})
+                self._logger.info("AUDIO_PREFETCH id=%s version=%s component=player stage=prepare "
+                                  "playback=%s outcome=accepted", uuid4().hex, RELEASE, playback)
+        except Exception as error:
+            self._logger.warning("AUDIO_PREFETCH id=%s version=%s component=player stage=%s "
+                                 "playback=%s outcome=failed error=%s status=%s",
+                                 uuid4().hex, RELEASE, stage, playback, type(error).__name__,
+                                 getattr(error, "status", None))
+
+    def _invalidate_recommendations(self):
+        task = self._recommendation_task
+        if task and not task.done():
+            task.cancel()
+        self._recommendation_task = None
+        self._prepared_recommendations = None
+
+    def _prepare_recommendations(self, position):
+        track, playback = self._current, self._playback_id
+        if track is None or self._play_lock.locked():
+            return
+        if (not self.autoplay or not self.queue.is_empty or self.queue._repeat.mode != LoopType.OFF
+                or not self.is_playing or self._paused or self._track_failed or not self._node._available):
+            self._invalidate_recommendations()
+            return
+        if (not playback or self._recommendation_attempt == playback or track.is_stream
+                or not track.is_seekable or type(track.length) not in (int, float)
+                or type(position) not in (int, float)):
+            return
+        end = min(self._playback_end_ms or track.length, track.length)
+        if not 0 < end - position <= AUTOPLAY_PREPARE_WINDOW_MS:
+            return
+        history = self.queue.history(incTrack=True)[-5:]
+        if not history:
+            return
+        self._recommendation_attempt = playback
+        seed = choice(history)
+        if seed.is_stream or not TrackRecType.from_platform(seed.source):
+            return
+        self._recommendation_task = asyncio.create_task(self._fetch_prepared_recommendations(seed, self._node))
+
+    async def _fetch_prepared_recommendations(self, seed, node):
+        expires = time.monotonic() + AUTOPLAY_PREPARE_TTL
+        tracks = await self._fetch_recommendations(seed, node, stage="prepare", timeout=AUTOPLAY_PREPARE_TIMEOUT)
+        return expires, tracks[:AUTOPLAY_PREPARE_LIMIT]
+
+    async def _fetch_recommendations(self, seed, node, *, stage, timeout):
+        try:
+            async with asyncio.timeout(timeout):
+                tracks = await seed.get_recommendations(node)
+                return tracks if isinstance(tracks, list) else []
+        except Exception as error:
+            self._logger.warning("AUDIO_AUTOPLAY_FETCH_FAILED id=%s version=%s component=player stage=%s error=%s",
+                                 uuid4().hex, RELEASE, stage, type(error).__name__)
+            return []
+
+    def _unique_recommendations(self, tracks):
+        uris = {track.uri for track in self.queue._queue}
+        identifiers = {(track.source, track.identifier) for track in self.queue._queue}
+        unique = []
+        for track in tracks:
+            identifier = (track.source, track.identifier)
+            if track.uri in uris or identifier in identifiers:
+                continue
+            uris.add(track.uri)
+            identifiers.add(identifier)
+            unique.append(track)
+        return unique
+
+    async def _add_recommendations(self, tracks):
+        unique = self._unique_recommendations(tracks)
+        if not unique:
+            return False
+        try:
+            return bool(await self.add_track(unique, duplicate=False))
+        except (VoicelinkException, ValueError, TypeError) as error:
+            self._logger.warning("AUDIO_AUTOPLAY_QUEUE_FAILED id=%s version=%s component=player stage=enqueue error=%s",
+                                 uuid4().hex, RELEASE, type(error).__name__)
+            return False
+
     async def get_recommendations(self, *, track: Optional[Track] = None) -> bool:
-        """Fetches and adds recommended tracks based on the provided track or recent history."""
-        if not track:
-            try:
-                track = choice(self.queue.history(incTrack=True)[-5:])
-            except IndexError:
-                return False
-
-        tracks = await track.get_recommendations(self._node)
-        if tracks:
-            await self.add_track(tracks, duplicate=False)
-
-            self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been requested recommendations.")
-            return True
-        return False
+        """Adds recommendations at the end of playback, sharing the normal provider on a cache miss."""
+        prepared, self._prepared_recommendations = self._prepared_recommendations, None
+        if track is None and prepared and prepared[0] > time.monotonic():
+            if await self._add_recommendations(prepared[1]):
+                return True
+        history = self.queue.history(incTrack=True)[-5:]
+        if track is None and not history:
+            return False
+        node = self._node
+        tracks = await self._fetch_recommendations(track or choice(history), node,
+                                                  stage="fallback", timeout=AUTOPLAY_FALLBACK_TIMEOUT)
+        if (not self.channel or not self.autoplay or self._current or self._node is not node
+                or not node._available or not self.queue.is_empty):
+            return False
+        return await self._add_recommendations(tracks)
 
     async def update_voice_status(self, remove_status: bool = False) -> None:
         """Updates the voice status of the channel based on the specified template."""

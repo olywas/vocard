@@ -14,6 +14,8 @@ Panel udostępnia kod bieżącej wersji w `/source.zip`. Archiwum zawiera źród
 
 ## Oprogramowanie towarzyszące
 
+Panel wykorzystuje [Chart.js 4.6.3](https://github.com/chartjs/Chart.js) na licencji MIT. Skrypt i plik `LICENSE.md` znajdują się w katalogu `static/vendor/chart.js` w obrazie.
+
 Oddzielne procesy i narzędzia podlegają własnym licencjom. Identyfikatory obrazów bazowych zapisano w [Dockerfile](Dockerfile), wersje i sumy pakietów Pythona w [liście bota](src/bot/requirements.lock) i [liście panelu](src/dashboard/requirements.lock).
 
 - [MongoDB Community Server 8.3.18](https://github.com/mongodb/mongo/tree/a54b13a295381f761425b429e801ea24a4a0df66) jest osobnym serwerem bazy danych na [SSPL](https://www.mongodb.com/legal/licensing/server-side-public-license). [Źródła](https://github.com/mongodb/mongo/archive/a54b13a295381f761425b429e801ea24a4a0df66.tar.gz) odpowiadają wersji binarnej. Baza jest dostępna tylko wewnątrz kontenera.

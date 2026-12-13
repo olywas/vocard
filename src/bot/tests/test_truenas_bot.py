@@ -512,6 +512,11 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         player._voice_lock = asyncio.Lock()
         player._last_voice = None
         player._playback_id = None
+        player._recommendation_attempt = None
+        player._recommendation_task = None
+        player._prepared_recommendations = None
+        player._prefetch_key = None
+        player._prefetch_job = None
         player._pending_next = False
         player._volume = 100
         player._peak_ping = None
@@ -522,6 +527,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         player._logger = Mock()
         player._ipc_client = SimpleNamespace(is_connected=True, _is_connected=True, send=AsyncMock())
         player._ipc_connection = False
+        player.settings = {}
         player.send = AsyncMock()
         return player
 
@@ -1132,7 +1138,8 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.node.get_tracks = lambda *a, **kw: Node.get_tracks(self.node, *a, **kw)
         self.node.yt_ratelimit = None
         player = SimpleNamespace(_node=self.node, send=AsyncMock(), guild=SimpleNamespace(name="Test", id=GUILD_ID),
-                                 _logger=Mock(), volume=100, _play_lock=asyncio.Lock())
+                                 _logger=Mock(), volume=100, _play_lock=asyncio.Lock(),
+                                 _invalidate_recommendations=Mock())
         with patch.object(Config(), "radio_urls", {station["url"]}):
             await Player.play(player, track)
         self.assertEqual(player.send.await_args.kwargs["data"]["track"]["encoded"], "temporary")
@@ -1213,6 +1220,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         player = SimpleNamespace(
             _node=SimpleNamespace(yt_ratelimit=None), send=AsyncMock(), guild=SimpleNamespace(id=GUILD_ID, name="Test"),
             queue=SimpleNamespace(_allow_duplicate=True, put=Mock(return_value=1)), _validate_time=Mock(),
+            _invalidate_recommendations=Mock(),
             volume=100, _play_lock=asyncio.Lock(),
             _logger=Mock(), channel=SimpleNamespace(members=[]), is_ipc_connected=False,
         )

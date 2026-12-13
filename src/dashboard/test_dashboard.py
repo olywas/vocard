@@ -3,7 +3,10 @@ import json
 import os
 import re
 import unittest
+from datetime import datetime, timedelta, timezone
 from html import unescape
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,6 +20,8 @@ USER_ID = "323456789012345678"
 BOT_ID = "423456789012345678"
 ACCESS_TOKEN = "fixture-discord-access-token"
 BOT_PASSWORD = "fixture-internal-password"
+AUDIO_REPORT = "/api/audio-report"
+AUDIO_DOWNLOAD = "/api/audio-report/download"
 
 with patch.dict(os.environ, {
     "VOCARD_GUILD_ID": GUILD_ID,
@@ -33,6 +38,7 @@ with patch.dict(os.environ, {
 
 class DashboardTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.object(main, "_audio_report_task", None, create=True))
         self.enterContext(patch.object(main, "pending_logins", {}))
         self.enterContext(patch.object(UserPool, "_users", {}))
         self.enterContext(patch.object(UserPool, "_sessions", {}))
@@ -83,6 +89,112 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 302)
         return response
 
+    def report_directories(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        audio, jvm = root / "audio", root / "jvm"
+        audio.mkdir(mode=0o700)
+        jvm.mkdir(mode=0o700)
+        self.enterContext(patch.multiple(main, create=True, AUDIO_REPORT_DIR=audio, JVM_REPORT_DIR=jvm))
+        return audio, jvm
+
+    async def assert_report_error(self, url, status, code):
+        response = await self.client.get(url, scheme="https")
+        self.assertEqual(response.status_code, status)
+        payload = await response.get_json()
+        self.assertEqual(payload, {"code": code, "reference": payload["reference"]})
+        self.assertRegex(payload["reference"], r"^[a-f0-9]{32}$")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertNotIn("Content-Disposition", response.headers)
+
+    async def test_audio_report_requires_a_session_on_both_routes(self):
+        for url in (AUDIO_REPORT, AUDIO_DOWNLOAD):
+            with self.subTest(url=url):
+                await self.assert_report_error(url, 401, "AUDIO_REPORT_SIGN_IN_REQUIRED")
+
+    async def test_audio_report_requires_permission_on_the_configured_guild(self):
+        self.guilds[0]["permissions"] = "0"
+        await self.login()
+        for url in (AUDIO_REPORT, AUDIO_DOWNLOAD):
+            with self.subTest(url=url):
+                await self.assert_report_error(url, 403, "AUDIO_REPORT_ACCESS_DENIED")
+
+    async def test_audio_report_rechecks_a_previously_authorized_role(self):
+        self.report_directories()
+        await self.login()
+        self.assertEqual((await self.client.get(AUDIO_REPORT, scheme="https")).status_code, 200)
+        self.guilds[0] = {**self.guilds[0], "permissions": "0"}
+        await self.assert_report_error(AUDIO_DOWNLOAD, 403, "AUDIO_REPORT_ACCESS_DENIED")
+
+    async def test_audio_report_rechecks_previously_authorized_membership(self):
+        await self.login()
+        self.guilds.pop(0)
+        await self.assert_report_error(AUDIO_REPORT, 403, "AUDIO_REPORT_ACCESS_DENIED")
+
+    async def test_audio_report_has_an_empty_result_and_empty_attachment(self):
+        self.report_directories()
+        await self.login()
+        response = await self.client.get(AUDIO_REPORT, scheme="https")
+        self.assertEqual(response.status_code, 200)
+        payload = await response.get_json()
+        generated = datetime.fromisoformat(payload["generated_at"])
+        self.assertEqual(generated.utcoffset(), timedelta(0))
+        self.assertEqual(payload["events"], [])
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        attachment = await self.client.get(AUDIO_DOWNLOAD, scheme="https")
+        self.assertEqual(attachment.status_code, 200)
+        self.assertEqual(await attachment.get_data(), b"")
+        self.assertEqual(attachment.headers["Cache-Control"], "no-store")
+
+    async def test_audio_report_filters_private_fields_and_downloads_complete_sorted_history(self):
+        audio, jvm = self.report_directories()
+        now = datetime.now(timezone.utc)
+        old, middle, recent = (
+            (now - delta).isoformat(timespec="milliseconds")
+            for delta in (timedelta(hours=2), timedelta(minutes=2), timedelta(minutes=1))
+        )
+        playback = {"event": "AUDIO_VOICE_PING", "time": recent, "discord_ping_ms": 42, "version": "1.1.7"}
+        old_playback = {**playback, "time": old, "discord_ping_ms": 71}
+        (audio / "events.jsonl.1").write_text(json.dumps({**old_playback, "user_id": USER_ID}) + "\n")
+        (audio / "events.jsonl.1").chmod(0o600)
+        (audio / "events.jsonl").write_text(
+            json.dumps({**playback, "url": "https://private.example.test/song", "source": ACCESS_TOKEN}) + "\n"
+            + json.dumps({"event": "RAW_LOG", "time": recent, "text": ACCESS_TOKEN}) + "\n",
+        )
+        (audio / "events.jsonl").chmod(0o600)
+        (jvm / "pauses.log").write_text(
+            f"[{middle[:23]}+0000][gc] GC(7) Pause private text 31.250ms\n"
+            f"[{recent[:23]}+0000][info] raw private text\n",
+        )
+        await self.login()
+        response = await self.client.get(AUDIO_REPORT, scheme="https")
+        self.assertEqual(response.status_code, 200)
+        events = (await response.get_json())["events"]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[1], playback)
+        pause = dict(events[0])
+        self.assertRegex(pause.pop("id"), r"^[a-f0-9]{32}$")
+        self.assertEqual(pause, {"event": "AUDIO_JVM_PAUSE", "time": middle, "pause_ms": 31.25,
+                                 "component": "jvm", "stage": "gc", "version": "1.1.7"})
+        response = await self.client.get(AUDIO_DOWNLOAD, scheme="https")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/x-ndjson")
+        self.assertEqual(response.headers["Content-Disposition"], 'attachment; filename="vocard-audio-report.jsonl"')
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        download = await response.get_data(as_text=True)
+        self.assertTrue(download.endswith("\n"))
+        self.assertEqual([json.loads(line) for line in download.splitlines()], [old_playback, *events])
+
+    async def test_audio_report_unsafe_files_return_a_correlated_error(self):
+        audio, _ = self.report_directories()
+        (audio / "events.jsonl").write_text("private data")
+        (audio / "events.jsonl").chmod(0o644)
+        await self.login()
+        with self.assertLogs(main.LOGGER, level="WARNING") as logs:
+            await self.assert_report_error(AUDIO_REPORT, 503, "AUDIO_REPORT_READ_FAILED")
+        self.assertIn("AUDIO_REPORT_READ_FAILED", logs.output[0])
+        self.assertIn("PermissionError", logs.output[0])
+        self.assertNotIn(str(audio), logs.output[0])
+
     async def test_login_redirect_uses_random_state_and_secure_cookie(self):
         first, query = await self.begin_login()
         _, second_query = await self.begin_login()
@@ -129,6 +241,9 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         home = await self.client.get("/", scheme="https")
         html = await home.get_data(as_text=True)
         link = re.search(r'id="install-bot" href="([^"]+)"', html)
+        self.assertIn('id="audio-diagnostics"', html)
+        self.assertIn("diagnostics.min.js", html)
+        self.assertIn("chart.umd.min.js", html)
         self.assertIsNotNone(link)
         url = urlsplit(unescape(link[1]))
         self.assertEqual((url.scheme, url.netloc, url.path), ("https", "discord.com", "/oauth2/authorize"))
@@ -142,6 +257,8 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         UserPool.get(user_id=USER_ID).allowed_guild["permissions"] = "0"
         home = await self.client.get("/", scheme="https")
         self.assertNotIn('id="install-bot"', await home.get_data(as_text=True))
+        self.assertNotIn('id="audio-diagnostics"', await home.get_data(as_text=True))
+        self.assertNotIn("diagnostics.min.js", await home.get_data(as_text=True))
 
     async def test_shared_search_controls_render_in_polish_and_english(self):
         await self.login()

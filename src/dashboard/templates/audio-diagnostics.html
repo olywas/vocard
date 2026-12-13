@@ -1,0 +1,93 @@
+<details id="audio-diagnostics">
+    <summary class="settings-row">
+        <span class="info">
+            <strong class="title">{{ _('Audio diagnostics') }}</strong>
+            <span class="desc">{{ _('Voice connection, audio transmission and event log') }}</span>
+        </span>
+        <span class="material-symbols-outlined" aria-hidden="true">expand_more</span>
+    </summary>
+    <div class="audio-body">
+        <div class="audio-tools">
+            <select id="audio-range" aria-label="{{ _('Time range') }}">
+                <option value="60">{{ _('Last hour') }}</option>
+                <option value="15">{{ _('Last 15 minutes') }}</option>
+            </select>
+            <button type="button" id="audio-refresh" title="{{ _('Refresh') }}" aria-label="{{ _('Refresh') }}"><span class="material-symbols-outlined" aria-hidden="true">refresh</span></button>
+            <button type="button" id="audio-download"><span class="material-symbols-outlined" aria-hidden="true">download</span>{{ _('Download report') }}</button>
+        </div>
+        <p id="audio-status" class="desc" role="status"></p>
+        <p id="audio-error" role="alert" hidden></p>
+        <div id="audio-results" hidden>
+            <div class="audio-charts">
+                <figure>
+                    <figcaption>{{ _('Discord voice ping') }}</figcaption>
+                    <p id="audio-ping-summary"></p>
+                    <div class="plot">
+                        <canvas id="audio-ping" role="img" aria-label="{{ _('Discord voice ping') }}" aria-describedby="audio-ping-summary"></canvas>
+                        <span class="desc" hidden>{{ _('Waiting for measurements') }}</span>
+                    </div>
+                </figure>
+                <figure>
+                    <figcaption>{{ _('Longest UDP silence') }}</figcaption>
+                    <p id="audio-udp-summary"></p>
+                    <div class="plot">
+                        <canvas id="audio-udp" role="img" aria-label="{{ _('Longest UDP silence') }}" aria-describedby="audio-udp-summary"></canvas>
+                        <span class="desc" hidden>{{ _('Waiting for measurements') }}</span>
+                    </div>
+                </figure>
+            </div>
+            <p class="desc">{{ _('UDP shows time without an increase in the container’s outgoing packet counter. It does not measure losses at the listener.') }}</p>
+            <h4>{{ _('Recent audio events') }}</h4>
+            <div id="audio-events"></div>
+        </div>
+        <p class="desc">{{ _('The JSONL file contains the full available audio log. Download it before replacing the container.') }}</p>
+    </div>
+</details>
+<script nonce="{{ csp_nonce }}">
+    const audioLabels = {
+        empty: {{ _('No measurements in this period. Start playback or select a longer period.') | tojson }},
+        waiting: {{ _('Waiting for measurements') | tojson }},
+        loading: {{ _('Loading the report…') | tojson }},
+        updated: {{ _('Updated at') | tojson }},
+        retry: {{ _('Could not load the audio report. Check the connection and try again.') | tojson }},
+        signIn: {{ _('Your session has expired. Sign in again.') | tojson }},
+        denied: {{ _('Server management permission is required.') | tojson }},
+        access: {{ _('Could not verify access with Discord. Try again shortly.') | tojson }},
+        noFile: {{ _('The audio log is still empty. Try again after playback starts.') | tojson }},
+        noChart: {{ _('Charts are unavailable. Reload the page or download the report.') | tojson }},
+        downloadFail: {{ _('Download failed. Check your connection and try again.') | tojson }},
+        AUDIO_FRAME_GAP: {{ _('Audio frame anomaly') | tojson }},
+        AUDIO_PREFETCH: {{ _('Next track preparation') | tojson }},
+        AUDIO_AUTOPLAY_FETCH_FAILED: {{ _('Could not get autoplay suggestions') | tojson }},
+        AUDIO_AUTOPLAY_QUEUE_FAILED: {{ _('Could not queue autoplay suggestions') | tojson }},
+        AUDIO_TRACK_EVENT: {{ _('Track event') | tojson }},
+        AUDIO_UDP_GAP: {{ _('UDP transmission gap') | tojson }},
+        AUDIO_JVM_PAUSE: {{ _('Java pause') | tojson }},
+        AUDIO_CONTROL: {{ _('Playback control') | tojson }},
+        AUDIO_PLAYBACK_START: {{ _('Playback started') | tojson }},
+        AUDIO_VOICE_PING: {{ _('High voice ping') | tojson }},
+        AUDIO_NODE_DISCONNECTED: {{ _('Audio server disconnected') | tojson }},
+        AUDIO_NODE_RECOVERED: {{ _('Audio server reconnected') | tojson }},
+        AUDIO_UDP_UNAVAILABLE: {{ _('UDP measurements unavailable') | tojson }},
+        finished: {{ _('Track finished') | tojson }},
+        early: {{ _('Possible early end') | tojson }},
+        stopped: {{ _('Playback stopped') | tojson }},
+        stuck: {{ _('Playback stalled') | tojson }},
+        exception: {{ _('Playback error') | tojson }},
+        loadFailed: {{ _('Track could not load') | tojson }},
+        user: {{ _('User action') | tojson }},
+        automatic: {{ _('Automatic action') | tojson }},
+        skip: {{ _('Skipped track') | tojson }},
+        pause: {{ _('Pause playback') | tojson }},
+        resume: {{ _('Resume playback') | tojson }},
+        volume: {{ _('Volume change') | tojson }},
+        stop: {{ _('Stop playback') | tojson }},
+        force_play: {{ _('Play immediately') | tojson }},
+        disconnect: {{ _('Disconnect from voice') | tojson }},
+        failed: {{ _('Command failed') | tojson }},
+        filter: {{ _('Audio effect changed') | tojson }},
+        seek: {{ _('Playback position changed') | tojson }},
+        noEvents: {{ _('No new events in this period.') | tojson }},
+        max: {{ _('Peak') | tojson }},
+    };
+</script>

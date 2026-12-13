@@ -268,6 +268,11 @@
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/objects.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/action.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/transformer.min.js', v=asset_version) }}"></script>
+        {% if user.can_manage_guild %}
+        <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='vendor/chart.js/dist/chart.umd.min.js', v=asset_version) }}"
+            integrity="sha384-15+MaZPOQzB6LgzespevqKOM2SRE6r5627BhWsFOtm0OQQS0adbw35Gsmt3mxPVE" crossorigin="anonymous"></script>
+        <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/diagnostics.min.js', v=asset_version) }}"></script>
+        {% endif %}
 
         <title>Vocard</title>
     </head>
@@ -496,6 +501,7 @@
                             <h3 class="title">{{ _("App version") }}</h3>
                             <span class="desc">{{ asset_version }}</span>
                         </div>
+                        {% if user.can_manage_guild %}{% include "audio-diagnostics.html" %}{% endif %}
                     </div>
                     {% include "footer.html" %}
                 </div>

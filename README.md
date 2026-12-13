@@ -74,6 +74,7 @@ Gdy źródło zgłosi błąd, bot pozwala wybrzmieć dźwiękowi z bufora. Po za
 ## Co można ustawić w przeglądarce?
 
 - **Profil → Ustawienia** — język panelu, tryb ciemny i kolor interfejsu. Panel domyślnie otwiera się po polsku.
+- **Profil → Ustawienia → Diagnostyka audio** — dla osób zarządzających serwerem. Wybierz 15 minut lub godzinę, rozwiń zdarzenie albo użyj **Pobierz raport**. Wykresy i 50 ostatnich zdarzeń w wybranym okresie odświeżają się co 30 sekund, kiedy sekcja jest otwarta i widoczna. Czasy na ekranie są lokalne. Plik JSONL obejmuje całą dostępną historię w UTC.
 - **Serwer → wybierz kartę serwera** — język wiadomości bota, prefiks komend, tryb kolejki, rola DJ-a, tryb 24/7, głosowania i obsługa duplikatów. Kartę znajdziesz w sekcji **Moje serwery** lub, gdy już słuchasz, w **Słuchasz na kanale**. Zatwierdź przez **Zapisz zmiany**. Język bota możesz też zmienić na Discordzie przez `/settings language`, wybierając `PL`.
 - **Dostęp do ustawień serwera** wynika z uprawnień konta na Discordzie. Ma go właściciel, administrator oraz osoba z uprawnieniem **Zarządzanie serwerem**. Nie zakładasz osobnego konta administratora Vocarda. Sama rola DJ-a nie daje tych uprawnień.
 
@@ -99,7 +100,9 @@ Od wersji 1.1.4 testujemy [kolejkę wysyłki UDP](https://github.com/lavalink-de
 
 Od wersji 1.1.5 po zmianie efektu bot odświeża dźwięk od bieżącej pozycji utworu. Przy przełączaniu może być słychać krótkie powtórzenie fragmentu. Radio, transmisje na żywo i końcówki nagrań korzystają z normalnego buforowania. Jeśli Lavalink przyjął filtr, ale nie udało się odświeżyć pozycji, efekt pojawi się po odtworzeniu przygotowanych ramek. Raport zapisze wtedy kod `AUDIO_FILTER_REFRESH_FAILED`.
 
-Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. Zanotuj godzinę z sekundami i porównaj ją u dwóch słuchaczy, najlepiej w różnych sieciach. Powtórz próbę z radiem. Po zakłóceniu odczekaj minutę, a następnie w powłoce działającego kontenera uruchom poniższe polecenie.
+Od wersji 1.1.7 w ostatnich 12 sekundach nagrania bot może przygotować w RAM do około 8 sekund następnego utworu. Gdy kolejka jest pusta i działa autoodtwarzanie, bot zaczyna od sprawdzenia rekomendacji w ostatnich 20 sekundach. Zmiana utworu lub ustawień może unieważnić przygotowany dźwięk. Wtedy nagranie startuje zwykłą drogą. Radio, transmisje na żywo, aktywne efekty i powtarzanie wyłączają przygotowanie. Bot nie zapisuje plików z piosenkami na dysku.
+
+Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. Zanotuj godzinę z sekundami i porównaj ją u dwóch słuchaczy, najlepiej w różnych sieciach. Powtórz próbę z radiem. Po zakłóceniu odczekaj minutę, potem wybierz **Awatar → Ustawienia → Diagnostyka audio → Pobierz raport**. Wykresy pokazują ping połączenia głosowego i odstępy w lokalnej wysyłce UDP. Brak przerwy w wysyłce nie przesądza o tym, co było słychać. Raport można też odczytać w powłoce działającego kontenera.
 
 ```sh
 python /opt/bot/audio_report.py | tail -n 40
@@ -114,6 +117,7 @@ Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techni
 - W `AUDIO_UDP_WINDOW` pole `bursts` podaje liczbę pomiarów obejmujących co najmniej trzy wysłane datagramy w czasie do 20 ms, a `burst_max` największą taką grupę. Również inny ruch UDP może utworzyć grupę. `sample_delays` zlicza odstępy między odczytami wynoszące co najmniej 40 ms. Takich odstępów nie zaliczamy do grup.
 - `AUDIO_CONTROL` i `AUDIO_PLAYBACK_START` wskazują zmianę ustawień lub początek odtwarzania. `AUDIO_NODE_DISCONNECTED` i `AUDIO_NODE_RECOVERED` dotyczą połączenia bota z Lavalinkiem. [Wznowienie sesji](https://lavalink.dev/api/index.html#resuming) pozwala zachować odtwarzacz przez maksymalnie 60 sekund po zerwaniu tego połączenia.
 - Od 1.1.6 porównuj zdarzenia z tym samym losowym polem `playback`. Przy zatrzymaniu lub pauzie `origin=user` oznacza polecenie użytkownika, a `outcome=accepted` potwierdzenie przez odtwarzacz. W `AUDIO_TRACK_EVENT` szukaj też `reason=exception` i `cause_category`. Flaga `early_end=true` oznacza zakończenie co najmniej 10 s przed spodziewanym końcem według dostępnej pozycji. To wskazówka diagnostyczna. Sam wpis `finished` nie gwarantuje pełnego odsłuchu.
+- `AUDIO_PREFETCH` z `outcome=accepted` potwierdza rozpoczęcie przygotowania kolejnego nagrania. Faktyczne użycie bufora potwierdza wpis `AUDIO_PREFETCH_ADOPTED` w logu Lavalinka.
 - `AUDIO_PLAYBACK_STATS` podaje co około minutę liczbę ramek, obciążenie i ping połączenia głosowego w ms, w tym najwyższy zaobserwowany wynik. `unknown` oznacza brak pomiaru. `AUDIO_VOICE_PING` sygnalizuje ping co najmniej 250 ms. Sam ping nie mierzy strat dźwięku.
 - `AUDIO_FRAME_GAP` z identyfikatorem `id` oznacza przynajmniej jedną pustą ramkę (`nulled`) lub niedobór co najmniej pięciu ramek w minucie (`deficit`). To sygnał do sprawdzenia źródła, obciążenia i pauz JVM. [Liczniki Lavalinka](https://lavalink.dev/api/websocket#frame-stats) nie potwierdzają dostarczenia pakietów do słuchaczy. Przy prawidłowych licznikach porównaj ten sam kanał z innym źródłem.
 

@@ -28,6 +28,7 @@ EVENTS = frozenset('''
     AUDIO_NODE_RETRY_FAILED AUDIO_NODE_EVENT_FAILED AUDIO_PLAYER_PENDING_FAILED
     AUDIO_PLAYER_RECOVERY_FAILED AUDIO_VOICE_STATE AUDIO_VOICE_PING AUDIO_CONTROL AUDIO_FILTER_REFRESH_FAILED
     AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
+    AUDIO_PREFETCH AUDIO_AUTOPLAY_FETCH_FAILED AUDIO_AUTOPLAY_QUEUE_FAILED
 '''.split())
 ERRORS = frozenset('''
     AttributeError CancelledError ClientConnectionError ClientConnectorError ClientConnectorDNSError
@@ -46,7 +47,7 @@ ENUMS = {
         finished stopped replaced loadFailed cleanup stuck exception unknown closed disconnected
         high_ping recovered BINARY PING PONG CLOSE CLOSING CLOSED ERROR CONTINUATION
     '''.split()),
-    'stage': frozenset('player voice audio udp'.split()),
+    'stage': frozenset('player voice audio udp prepare fallback enqueue cancel'.split()),
     'error': ERRORS,
     'origin': frozenset({'user', 'automatic'}),
     'outcome': frozenset({'requested', 'accepted', 'failed'}),

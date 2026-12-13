@@ -1,8 +1,9 @@
 import asyncio
+import json
 import os
 import re
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 from urllib.parse import urlencode, urlsplit
 
@@ -13,6 +14,7 @@ from hypercorn.asyncio import serve
 from quart import Quart, Response, jsonify, redirect, render_template, request, session, url_for, websocket
 from quart_babel import Babel, gettext as _
 
+from audio_report import JVM_DIR as JVM_REPORT_DIR, REPORT_DIR as AUDIO_REPORT_DIR, read_pauses, read_report
 from objects import BotPool, Settings, User, UserPool, is_snowflake
 from utils import (
     DEFAULT_LANGUAGE, DISCORD_API_BASE_URL, LANGUAGE_COOKIE, LANGUAGES, LOGGER, ROOT_DIR,
@@ -23,12 +25,15 @@ OAUTH_STATE_TTL = 600
 MAX_PENDING_LOGINS = 2048
 SESSION_TTL = 3600
 MEMBERSHIP_TTL = 300
+AUDIO_REPORT_TTL = 5
+AUDIO_REPORT_TIMEOUT = 3
 # View Channel, Send Messages, Embed Links, Read Message History, Connect, Speak.
 BOT_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 14) | (1 << 16) | (1 << 20) | (1 << 21)
 
 load_dotenv()
 SETTINGS = Settings()
 pending_logins: dict[str, float] = {}
+_audio_report_task = None
 
 app = Quart(__name__)
 app.jinja_env.globals["asset_version"] = os.getenv("VOCARD_RELEASE") or "dev"
@@ -91,7 +96,7 @@ async def response_headers(response):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    if request.endpoint in {"home", "login", "callback", "logout", "set_language"}:
+    if request.endpoint in {"home", "login", "callback", "logout", "set_language", "audio_diagnostics"}:
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -108,22 +113,102 @@ async def discord_guild(access_token: str):
     return guild, True
 
 
-async def has_access(user: User) -> bool:
+class GuildAccessUnavailable(Exception):
+    pass
+
+
+async def has_access(user: User, *, refresh: bool = False) -> bool:
     async with user.access_lock:
         now = monotonic()
         if UserPool.get(session_id=user.session_id) is not user or now >= user.expires_at:
             UserPool.remove(user)
             return False
-        if now < user.membership_expires_at:
+        if not refresh and now < user.membership_expires_at:
             return True
 
-        guild, _ = await discord_guild(user.access_token)
+        guild, confirmed = await discord_guild(user.access_token)
+        if refresh and not confirmed:
+            raise GuildAccessUnavailable
         if guild is None or UserPool.get(session_id=user.session_id) is not user or monotonic() >= user.expires_at:
             UserPool.remove(user)
             return False
         user.allowed_guild = guild
         user.membership_expires_at = now + MEMBERSHIP_TTL
         return True
+
+
+def _read_audio_snapshot():
+    recent = []
+    events = [json.loads(line) for line in read_report(AUDIO_REPORT_DIR)]
+    version = next((row["version"] for row in reversed(events) if "version" in row), None)
+    events.extend(json.loads(line) for line in read_pauses(JVM_REPORT_DIR, version=version))
+    events.sort(key=lambda row: row["time"])
+
+    generated = datetime.now(timezone.utc)
+    cutoff = generated - timedelta(hours=1)
+    lines = []
+    for row in events:
+        try:
+            when = datetime.fromisoformat(row["time"])
+        except ValueError:
+            continue
+        if cutoff <= when <= generated:
+            recent.append(row)
+        lines.append(json.dumps(row, separators=(",", ":")) + "\n")
+    overview = json.dumps({"events": recent, "generated_at": generated.isoformat()}, separators=(",", ":"))
+    return monotonic() + AUDIO_REPORT_TTL, overview, "".join(lines)
+
+
+async def _audio_snapshot():
+    global _audio_report_task
+    task = _audio_report_task
+    # Keep one scan in flight, even if a browser disconnects or stops waiting.
+    if (task is None or task.cancelled() or
+            (task.done() and (task.exception() is not None or task.result()[0] <= monotonic()))):
+        task = _audio_report_task = asyncio.create_task(asyncio.to_thread(_read_audio_snapshot))
+    async with asyncio.timeout(AUDIO_REPORT_TIMEOUT):
+        _, overview, download = await asyncio.shield(task)
+    return overview, download
+
+
+def _audio_error(code, status, stage, cause):
+    reference = secrets.token_hex(16)
+    # Expected access denials can be triggered without a session.
+    if status >= 500:
+        LOGGER.warning("dashboard %s reference=%s version=%s component=audio_report stage=%s cause=%s",
+                       code, reference, app.jinja_env.globals["asset_version"], stage, cause)
+    return jsonify({"code": code, "reference": reference}), status
+
+
+@app.route("/api/audio-report", methods=["GET"])
+@app.route("/api/audio-report/download", methods=["GET"], defaults={"download": True})
+async def audio_diagnostics(download=False):
+    user = UserPool.get(session_id=session.get("session_id"))
+    if user is None:
+        return _audio_error("AUDIO_REPORT_SIGN_IN_REQUIRED", 401, "access", "no_session")
+    try:
+        async with asyncio.timeout(10):
+            allowed = await has_access(user, refresh=True)
+    except (GuildAccessUnavailable, TimeoutError) as error:
+        return _audio_error("AUDIO_REPORT_ACCESS_UNAVAILABLE", 503, "access", type(error).__name__)
+    if not allowed or not user.can_manage_guild:
+        return _audio_error("AUDIO_REPORT_ACCESS_DENIED", 403, "access", "insufficient_permissions")
+
+    try:
+        overview, attachment = await _audio_snapshot()
+    except (OSError, ValueError, RecursionError) as error:
+        return _audio_error("AUDIO_REPORT_READ_FAILED", 503, "read", type(error).__name__)
+
+    # A logout or another access check can finish while the snapshot is being read.
+    if (UserPool.get(session_id=user.session_id) is not user or monotonic() >= user.expires_at
+            or not user.can_manage_guild):
+        return _audio_error("AUDIO_REPORT_ACCESS_DENIED", 403, "access", "session_changed")
+
+    if download:
+        response = Response(attachment, content_type="application/x-ndjson; charset=utf-8")
+        response.headers["Content-Disposition"] = 'attachment; filename="vocard-audio-report.jsonl"'
+        return response
+    return Response(overview, content_type="application/json")
 
 
 @app.route("/health", methods=["GET"])

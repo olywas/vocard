@@ -1104,3 +1104,171 @@ msgstr "Przeboje sprzed lat"
 
 msgid "Classical"
 msgstr "Muzyka klasyczna"
+
+msgid "Next track preparation"
+msgstr "Przygotowanie następnego utworu"
+
+msgid "Could not get autoplay suggestions"
+msgstr "Nie udało się pobrać propozycji do autoodtwarzania"
+
+msgid "Could not queue autoplay suggestions"
+msgstr "Nie udało się dodać propozycji do kolejki"
+
+msgid "Audio diagnostics"
+msgstr "Diagnostyka audio"
+
+msgid "Voice connection, audio transmission and event log"
+msgstr "Połączenie głosowe, wysyłka dźwięku i dziennik zdarzeń"
+
+msgid "Refresh"
+msgstr "Odśwież"
+
+msgid "Download report"
+msgstr "Pobierz raport"
+
+msgid "Last hour"
+msgstr "Ostatnia godzina"
+
+msgid "Last 15 minutes"
+msgstr "Ostatnie 15 minut"
+
+msgid "Time range"
+msgstr "Zakres czasu"
+
+msgid "Discord voice ping"
+msgstr "Ping głosowy Discorda"
+
+msgid "Longest UDP silence"
+msgstr "Najdłuższa przerwa w wysyłce UDP"
+
+msgid "UDP shows time without an increase in the container’s outgoing packet counter. It does not measure losses at the listener."
+msgstr "Wykres UDP pokazuje, jak długo licznik wysłanych pakietów kontenera stał w miejscu. Nie mierzy strat u słuchacza."
+
+msgid "Recent audio events"
+msgstr "Ostatnie zdarzenia audio"
+
+msgid "The JSONL file contains the full available audio log. Download it before replacing the container."
+msgstr "Plik JSONL obejmuje całą dostępną historię audio. Pobierz go przed wymianą kontenera."
+
+msgid "No measurements in this period. Start playback or select a longer period."
+msgstr "Brak pomiarów w tym okresie. Włącz odtwarzanie lub wybierz dłuższy okres."
+
+msgid "Waiting for measurements"
+msgstr "Oczekiwanie na pomiary"
+
+msgid "Loading the report…"
+msgstr "Wczytywanie raportu…"
+
+msgid "Updated at"
+msgstr "Ostatnia aktualizacja"
+
+msgid "Could not load the audio report. Check the connection and try again."
+msgstr "Nie udało się odczytać raportu audio. Sprawdź połączenie i spróbuj ponownie."
+
+msgid "Your session has expired. Sign in again."
+msgstr "Sesja wygasła. Zaloguj się ponownie."
+
+msgid "Server management permission is required."
+msgstr "Potrzebne jest uprawnienie do zarządzania serwerem."
+
+msgid "Could not verify access with Discord. Try again shortly."
+msgstr "Nie udało się sprawdzić uprawnień w Discordzie. Spróbuj ponownie za chwilę."
+
+msgid "The audio log is still empty. Try again after playback starts."
+msgstr "Dziennik audio jest jeszcze pusty. Spróbuj ponownie po rozpoczęciu odtwarzania."
+
+msgid "Charts are unavailable. Reload the page or download the report."
+msgstr "Wykresy są niedostępne. Odśwież stronę lub pobierz raport."
+
+msgid "Download failed. Check your connection and try again."
+msgstr "Nie udało się pobrać raportu. Sprawdź połączenie i spróbuj ponownie."
+
+msgid "Audio frame anomaly"
+msgstr "Nieprawidłowość ramek audio"
+
+msgid "Track event"
+msgstr "Zdarzenie utworu"
+
+msgid "UDP transmission gap"
+msgstr "Przerwa w wysyłce UDP"
+
+msgid "Java pause"
+msgstr "Pauza Javy"
+
+msgid "Playback control"
+msgstr "Sterowanie odtwarzaniem"
+
+msgid "Playback started"
+msgstr "Początek odtwarzania"
+
+msgid "High voice ping"
+msgstr "Wysoki ping głosowy"
+
+msgid "Audio server disconnected"
+msgstr "Utracono połączenie z serwerem audio"
+
+msgid "Audio server reconnected"
+msgstr "Połączenie z serwerem audio przywrócone"
+
+msgid "UDP measurements unavailable"
+msgstr "Pomiary UDP niedostępne"
+
+msgid "Track finished"
+msgstr "Koniec utworu"
+
+msgid "Possible early end"
+msgstr "Możliwe przedwczesne zakończenie"
+
+msgid "Playback stopped"
+msgstr "Odtwarzanie zatrzymane"
+
+msgid "Playback stalled"
+msgstr "Odtwarzanie utknęło"
+
+msgid "Playback error"
+msgstr "Błąd odtwarzania"
+
+msgid "Track could not load"
+msgstr "Nie udało się wczytać utworu"
+
+msgid "User action"
+msgstr "Polecenie użytkownika"
+
+msgid "Automatic action"
+msgstr "Działanie automatyczne"
+
+msgid "Skipped track"
+msgstr "Pominięcie utworu"
+
+msgid "Pause playback"
+msgstr "Wstrzymanie odtwarzania"
+
+msgid "Resume playback"
+msgstr "Wznowienie odtwarzania"
+
+msgid "Volume change"
+msgstr "Zmiana głośności"
+
+msgid "Stop playback"
+msgstr "Zatrzymanie odtwarzania"
+
+msgid "Play immediately"
+msgstr "Odtworzenie od razu"
+
+msgid "Disconnect from voice"
+msgstr "Rozłączenie z kanałem"
+
+msgid "Command failed"
+msgstr "Polecenie nie powiodło się"
+
+msgid "Audio effect changed"
+msgstr "Zmiana efektu"
+
+msgid "Playback position changed"
+msgstr "Przewinięcie utworu"
+
+msgid "No new events in this period."
+msgstr "Brak nowych zdarzeń w tym okresie."
+
+msgid "Peak"
+msgstr "Maksimum"

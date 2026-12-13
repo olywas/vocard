@@ -15,6 +15,8 @@
 !docker/dashboard_assets.py
 !docker/soundcloud/
 !docker/soundcloud/**
+!docker/prefetch/
+!docker/prefetch/**
 !tests/
 tests/*
 !tests/SoundCloudCheck.java

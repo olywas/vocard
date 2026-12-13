@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import hashlib
+import json
 import os
 import re
 from contextlib import AsyncExitStack
@@ -45,7 +46,7 @@ async def check_assets(client, headers, html):
                 assert base64.b64encode(hashlib.new(algorithm, data).digest()).decode() == digest
 
 
-async def login(client, stack, code):
+async def session_headers(client, code):
     headers = {"Host": HOST}
     async with client.get(BASE + "/login", headers=headers, allow_redirects=False) as response:
         assert response.status == 302
@@ -55,6 +56,41 @@ async def login(client, stack, code):
                           headers=headers, allow_redirects=False) as response:
         assert response.status == 302, response.status
         headers["Cookie"] = "__Host-vocard_session=" + response.cookies["__Host-vocard_session"].value
+    return headers
+
+
+async def check_audio_reports(client):
+    manager = await session_headers(client, "test-manager")
+    async with client.get(BASE + "/", headers=manager, allow_redirects=False) as response:
+        assert response.status == 200
+        html = await response.text()
+        assert 'id="audio-diagnostics"' in html and "chart.umd.min.js" in html
+        await check_assets(client, manager, html)
+    listener = await session_headers(client, "test-only")
+    overview = "/api/audio-report"
+    download = overview + "/download"
+    for path in (overview, download):
+        for headers, status, code in (
+            ({"Host": HOST}, 401, "AUDIO_REPORT_SIGN_IN_REQUIRED"),
+            (listener, 403, "AUDIO_REPORT_ACCESS_DENIED"),
+        ):
+            async with client.get(BASE + path, headers=headers, allow_redirects=False) as response:
+                assert response.status == status
+                assert response.headers["Cache-Control"] == "no-store"
+                error = await response.json()
+                assert error["code"] == code and re.fullmatch(r"[a-f0-9]{32}", error["reference"])
+    async with client.get(BASE + overview, headers=manager, allow_redirects=False) as response:
+        assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+        report = await response.json()
+        assert isinstance(report["events"], list) and report["generated_at"].endswith("+00:00")
+    async with client.get(BASE + download, headers=manager, allow_redirects=False) as response:
+        assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+        assert response.headers["Content-Disposition"] == 'attachment; filename="vocard-audio-report.jsonl"'
+        assert all({"event", "time"} <= json.loads(line).keys() for line in (await response.text()).splitlines())
+
+
+async def login(client, stack, code):
+    headers = await session_headers(client, code)
     async with client.get(BASE + "/", headers=headers, allow_redirects=False) as response:
         html = await response.text()
         assert response.status == 200 and '<html lang="pl">' in html
@@ -112,6 +148,15 @@ def create_player(bot):
     return player
 
 
+async def check_prefetch_plugin(client, node):
+    endpoint = f"{node._rest_uri}/v4/vocard/sessions/{node._session_id}/players/{GUILD}/prepare"
+    async with client.post(endpoint, json={}) as response:
+        assert response.status in (401, 403)
+    async with client.post(endpoint, headers={"Authorization": node._password}, json={}) as response:
+        assert response.status == 404
+        assert (await response.json())["code"] == "PREFETCH_PLAYER_UNAVAILABLE"
+
+
 async def run():
     config = main.bot_config
     assert str(config.guild_id) == GUILD and str(config.client_id) == BOT
@@ -129,6 +174,8 @@ async def run():
         assert bot.ipc_client.is_connected and NodePool.get_node().is_connected
         player = create_player(bot)
         client = await stack.enter_async_context(aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()))
+        await check_prefetch_plugin(client, NodePool.get_node())
+        await check_audio_reports(client)
         sessions = [await login(client, stack, code) for code in LISTENERS]
         sockets = [ws for ws, _ in sessions]
         assert sessions[0][1] == sessions[1][1]
@@ -172,7 +219,7 @@ async def run():
         assert player.current.track_id == first and player.queue._position == 1
         queued = player.queue._queue[-1]
         assert queued.track_id == station and queued.is_stream and queued.title == "RMF FM"
-        print("OK: 2 sessions, nginx, Discord fixture, WebSocket, IPC, actual searches, chart, home, radio, queue and requesters.")
+        print("OK: 2 sessions, nginx, audio report access, Discord fixture, WebSocket, IPC, actual searches, chart, home, radio, queue and requesters.")
         # Let the external runner check the listener addresses and restart behavior.
         await asyncio.sleep(240)
 

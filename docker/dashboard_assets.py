@@ -11,6 +11,9 @@ from urllib.request import urlopen
 
 # npm package, version, dist.integrity (SHA-512), browser assets and notices.
 PACKAGES = (
+    ("chart.js", "4.6.3",
+     "KbF9XJ3USE/eqhh5yNJh5fNIu/yDtVabYaNk2SueG86wpmN4XPAp+EAiOsTMQWdvnhUEDfvqd3RJuM37cWEKXg==",
+     ["LICENSE.md", "dist/chart.umd.min.js"]),
     ("@fontsource-variable/roboto", "5.3.1",
      "EwmnbMFAw4WSkTuo6P2UFdOxW5EEN/A2dVMWy1w22/NXbH2yo0opHgaN95lbdKYoGsWBv11LbTesm8oX42DijQ==",
      ["LICENSE", "wght.css", "wght-italic.css", "files/*-wght-*.woff2"]),

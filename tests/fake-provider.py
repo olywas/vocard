@@ -6,6 +6,7 @@ assert main.SETTINGS.redirect_url == 'https://radio.example.org/callback'
 USERS = {
     "test-only": ("fixture-oauth-only", "323456789012345678"),
     "test-other": ("fixture-oauth-other", "423456789012345678"),
+    "test-manager": ("fixture-oauth-manager", "523456789012345678"),
 }
 
 
@@ -18,7 +19,8 @@ async def fixture(url, method="GET", data=None, headers=None):
         return {"id": user_id, "global_name": "Test Listener",
                 "username": "listener", "avatar": None}
     if url.endswith("/users/@me/guilds"):
-        return [{"id": main.SETTINGS.guild_id, "permissions": "0", "name": "Test",
+        permissions = "32" if user_id == USERS["test-manager"][1] else "0"
+        return [{"id": main.SETTINGS.guild_id, "permissions": permissions, "name": "Test",
                  "owner": False, "icon": None, "banner": None}]
     raise AssertionError("Unexpected call")
 

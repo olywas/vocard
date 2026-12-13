@@ -1,5 +1,11 @@
 # Zmiany w tym forku
 
+## 1.1.7 · 13 grudnia 2026
+
+- **Awatar → Ustawienia → Diagnostyka audio**. Właściciel, administrator i osoby zarządzające serwerem mogą zobaczyć wykresy pingu i przerw w wysyłaniu UDP, rozwinąć zdarzenia i pobrać raport JSONL. Każde pobranie wymaga ponownego potwierdzenia uprawnień przez serwer aplikacji.
+- Pod koniec utworu bot może przygotować początek kolejnego nagrania w pamięci. Przy pustej kolejce i włączonym autoodtwarzaniu próbuje wcześniej pobrać rekomendacje. Ręczna zmiana kolejki ma pierwszeństwo. Radio i transmisje na żywo są pomijane.
+- Bez zmian w YAML-u, portach i jakości dźwięku. Raport z dotychczasowego kontenera zapisz przed aktualizacją, jeśli chcesz go zachować.
+
 ## 1.1.6 · 13 grudnia 2026
 
 - SoundCloud dołącza do wspólnej wyszukiwarki i kolejki. Panel oznacza źródło utworu i pokazuje wyniki także wtedy, gdy jeden z serwisów odpowiada wolniej. Obsługiwane są publiczne linki oraz nagrania HLS AAC w segmentach MP4.
