@@ -28,6 +28,7 @@ import logging
 
 from typing import Any, Dict, Optional, Literal, TypedDict, List
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection
+from pymongo import ReturnDocument
 
 from .config import Config
 
@@ -180,6 +181,35 @@ class MongoDBHandler:
                 logger.error("Cache cleanup failed: %s", str(e), exc_info=True)
 
     @classmethod
+    async def _append_after_history_type_mismatch(cls, db, cache, filter_, entries) -> bool:
+        history_is_array = {"$isArray": "$history"}
+        history_missing = {"$eq": [{"$type": "$history"}, "missing"]}
+        archive = "$_history_backup"
+        archive_items = {"$switch": {"branches": [
+            {"case": {"$isArray": archive}, "then": archive},
+            {"case": {"$eq": [{"$type": archive}, "missing"]}, "then": []},
+        ], "default": [archive]}}
+        # Derive both fields from the same persisted snapshot, even if another writer repaired it.
+        update = [{"$set": {
+            "history": {"$slice": [{"$concatArrays": [
+                {"$cond": [history_is_array, "$history", []]}, {"$literal": entries},
+            ]}, -25]},
+            "_history_backup": {"$cond": [
+                {"$or": [history_is_array, history_missing]}, archive,
+                {"$concatArrays": [archive_items, ["$history"]]},
+            ]},
+        }}]
+        user = await db.find_one_and_update(filter_, update, return_document=ReturnDocument.AFTER)
+        user_id = filter_["_id"]
+        if user is None:
+            cls._users_buffer.pop(user_id, None)
+            return False
+        cache.clear()
+        cache.update(user)
+        cls._last_access[user_id] = time.time()
+        return True
+
+    @classmethod
     async def _update_db(
         cls,
         db: AsyncIOMotorCollection,
@@ -208,6 +238,15 @@ class MongoDBHandler:
                 valid_operations = {"$set", "$unset", "$inc", "$push", "$pull"}
                 if not all(op in valid_operations for op in data.keys()):
                     raise ValueError(f"Invalid update operation. Must be one of {valid_operations}")
+
+                history_push = None
+                if db is cls._users_db and set(data) == {"$push"} and set(data["$push"]) == {"history"}:
+                    value = data["$push"]["history"]
+                    if (isinstance(value, dict) and set(value) == {"$each", "$slice"}
+                            and isinstance(value["$each"], list) and value["$slice"] == -25):
+                        history_push = value["$each"]
+                if history_push is not None and not isinstance(cache.get("history", []), list):
+                    return await cls._append_after_history_type_mismatch(db, cache, filter_, history_push)
 
                 # Update cache first
                 for mode, action in data.items():
@@ -252,7 +291,12 @@ class MongoDBHandler:
                             raise ValueError(f"Error updating {key}: {str(e)}")
 
                 # Then update database
-                result = await db.update_one(filter_, data)
+                condition = filter_ if history_push is None else {
+                    **filter_, "$or": [{"history": {"$type": "array"}}, {"history": {"$exists": False}}],
+                }
+                result = await db.update_one(condition, data)
+                if history_push is not None and result.matched_count == 0:
+                    return await cls._append_after_history_type_mismatch(db, cache, filter_, history_push)
 
                 # Update last access time
                 if '_id' in filter_:

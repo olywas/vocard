@@ -345,7 +345,11 @@ class IpcTests(unittest.IsolatedAsyncioTestCase):
                 await process_methods(self.ipc, self.bot, {**payload, "userId": str(MEMBER_ID)})
             get_user.assert_not_awaited()
             get_node.assert_not_called()
-        self.ipc.send.assert_not_awaited()
+        self.ipc.send.assert_awaited_once()
+        response = self.ipc.send.await_args.args[0]
+        self.assertEqual(response["op"], "initUser")
+        self.assertEqual(response["error"]["code"], "IPC_MEMBER_UNAVAILABLE")
+        self.assertNotIn("data", response)
 
     async def test_guild_list_only_includes_the_configured_server(self):
         await process_methods(self.ipc, self.bot, {

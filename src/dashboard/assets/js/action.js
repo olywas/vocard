@@ -93,11 +93,12 @@ function toggleQueueView(init = false) {
 }
 
 function changePage(page, stack = false, removeAfterPop = true) {
+    page = libraryPage(page, document.getElementById("main-page").dataset.state)
     const $backMainBtn = $(".back-page-btn")
     const $headerBtn = $(".header-btn")
     const $visibleSection = $(".main-container").find(".sections:visible")
 
-    let $activeMenuBtn = $(`#menu-${page}`)
+    const $activeMenuBtn = $(`#menu-${page === "no-history-found" ? "main-page" : page}`)
     if ($activeMenuBtn.length > 0) {
         $(".menu-container .menu-btn").removeClass("active")
         $activeMenuBtn.addClass("active")
@@ -123,7 +124,7 @@ function changePage(page, stack = false, removeAfterPop = true) {
         pageStack.push({ pageId: page, removeAfterPop })
     }
 
-    if (page == "main-page") {
+    if (page === "main-page" || page === "no-history-found") {
         while (pageStack.length > 0) {
             const lastPage = pageStack.pop()
             if (lastPage.removeAfterPop) {
@@ -240,7 +241,7 @@ function buildTrackRowHtml(index, track) {
 function buildTrackCardHtml(track) {
     return `<div class="card" data-id="${escapeHtml(track.trackId)}" data-type="track">
         <div class="thumbnail">
-            <img src="${escapeHtml(imageUrl(track.artworkUrl, "/static/img/notFound.png"))}" alt="">
+            <img src="${escapeHtml(imageUrl(track.artworkUrl, "/static/img/notFound.png"))}" alt="" loading="lazy" decoding="async">
             <span class="material-symbols-outlined filled">play_circle</span>
         </div>
         <div class="track-info">
@@ -568,6 +569,7 @@ function buildShortcutsModalHtml() {
 
 $(document).ready(function () {
     const player = new Player()
+    player.library = new DashboardLibrary(player)
     player.search = new DashboardSearch(player)
 
     $(document).keydown(function (e) {
@@ -665,29 +667,7 @@ $(document).ready(function () {
         $("#screen-loader").delay(2000).fadeOut()
     })
 
-    $("#main-page").on("scroll", function () {
-        if ($(this).scrollTop() + $(this).innerHeight() >= $(this)[0].scrollHeight * 0.85) {
-            let loader = $("#recommendation-tracks-loader")
-
-            let totalTracks = $("#history-tracks, #recommendation-tracks").find("[data-id]").length
-
-            if (totalTracks > maxRecommendationTracks) return
-
-            if (loader.css("display") === "none") {
-                var elements = $("#history-tracks, #recommendation-tracks").find("[data-id]")
-                if (elements.length > 0) {
-                    loader.fadeIn(150)
-                    var randomElement = elements.eq(Math.floor(Math.random() * elements.length))
-                    var dataId = randomElement.data("id")
-                    player.send({
-                        op: "getRecommendation",
-                        trackId: dataId,
-                        callback: "main-page",
-                    })
-                }
-            }
-        }
-    })
+    $("#main-page").on("scroll", function () { player.library.more(this) })
 
     $(".queue-container .scrollbar").on("scroll", function () {
         let currentScrollTop = $(this).scrollTop()
@@ -1790,7 +1770,7 @@ $(document).ready(function () {
     }
 
     function buildTrackPage(trackId) {
-        let trackPageId = `track-page-${$(".main-container").find('[id^="track-page"]').length}`
+        const trackPageId = player.library.nextTrackPage()
         let decodedTrack = decode(trackId)
 
         $trackPageHtml = $(`<div class="sections" id="${trackPageId}" data-id="${escapeHtml(trackId)}">
@@ -1818,8 +1798,8 @@ $(document).ready(function () {
                         <h2>${localeTexts.track.title}</h2>
                     </div>
                 </div>
-                <div class="card-container recommendation-tracks">
-                </div>
+                <div class="card-container recommendation-tracks"></div>
+                <div class="library-status recommendation-status" role="status" hidden></div>
                 <div class="center">
                     <div class="loader"></div>
                 </div>
@@ -1829,37 +1809,8 @@ $(document).ready(function () {
         </div>`)
 
         $(".main-container").append($trackPageHtml)
-        $trackPageHtml.on("scroll", function () {
-            let $trackPage = $(this)
-            let loader = $trackPage.find(".loader")
-
-            let totalTracks = $trackPage.find(".recommendation-tracks [data-id]").length
-
-            if (totalTracks > maxRecommendationTracks) return
-
-            if ($trackPage.scrollTop() + $trackPage.innerHeight() >= $trackPage[0].scrollHeight * 0.85) {
-                if (loader.css("display") === "none") {
-                    let recommendationTrack = $trackPage.find(".recommendation-tracks")
-                    var elements = recommendationTrack.find("[data-id]")
-                    if (elements.length > 0) {
-                        loader.fadeIn(150)
-                        var randomElement = elements.eq(Math.floor(Math.random() * elements.length))
-                        var dataId = randomElement.data("id")
-                        player.send({
-                            op: "getRecommendation",
-                            trackId: dataId,
-                            callback: trackPageId,
-                        })
-                    }
-                }
-            }
-        })
-
-        player.send({
-            op: "getRecommendation",
-            trackId: trackId,
-            callback: trackPageId,
-        })
+        $trackPageHtml.on("scroll", function () { player.library.more(this) })
+        player.library.recommend(trackPageId, trackId)
         changePage(trackPageId, true)
     }
 
@@ -1877,14 +1828,8 @@ $(document).ready(function () {
     }
 
     function buildExplorePage() {
-        if ($("#global-top-tracks").has(".skeleton").length) {
-            player.send({
-                op: "getTracks",
-                query: "https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i",
-                callback: "global-top-tracks",
-            })
-        }
         changePage("explore-page", true, false)
+        player.library.explore()
     }
 
     // --- Mobile Overlay Logic for Menu and Queue ---

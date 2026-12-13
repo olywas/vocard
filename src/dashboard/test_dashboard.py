@@ -152,6 +152,9 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="search-result-tracks"', search_markup)
         self.assertNotIn('<select', search_markup)
         self.assertIn('/static/js/search.min.js', html)
+        self.assertIn('/static/js/library.min.js', html)
+        self.assertIn('id="poland-top-tracks"', html)
+        self.assertNotIn('id="global-top-tracks"', html)
         await self.client.get("/language/en", scheme="https")
         home = await self.client.get("/", scheme="https")
         self.assertIn('id="search-submit" aria-label="Search Now"', await home.get_data(as_text=True))
@@ -371,9 +374,19 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                 await bot.send_json({"op": "initBot", "userId": USER_ID, "botId": BOT_ID})
                 self.assertEqual((await asyncio.wait_for(browser.receive_json(), timeout=1))["botId"], BOT_ID)
                 await browser.send_json({"op": "updateSelectedBot", "botId": BOT_ID})
-                for op in ("initUser", "initPlayer"):
-                    self.assertEqual(await asyncio.wait_for(bot.receive_json(), timeout=1),
-                                     {"op": op, "userId": USER_ID})
+                profile = await asyncio.wait_for(bot.receive_json(), timeout=1)
+                self.assertEqual(profile["userId"], USER_ID)
+                self.assertEqual(profile["op"], "initUser")
+                self.assertRegex(profile["requestId"], r"^boot_[0-9a-f]{32}$")
+                self.assertEqual(await asyncio.wait_for(bot.receive_json(), timeout=1),
+                                 {"op": "initPlayer", "userId": USER_ID})
+                await bot.send_json({**profile, "requestId": "boot_" + "0" * 32, "data": {"history": ["stale"]}})
+                await bot.send_json({**profile, "data": {"history": []}})
+                self.assertEqual(await asyncio.wait_for(browser.receive_json(), timeout=1),
+                                 {"op": "initUser", "userId": USER_ID, "data": {"history": []}})
+                await browser.send_json({"op": "initUser", "userId": "someone-else", "requestId": 12})
+                self.assertEqual(await asyncio.wait_for(bot.receive_json(), timeout=1),
+                                 {"op": "initUser", "requestId": 12, "userId": USER_ID})
                 search = {
                     "op": "getTracks", "callback": "search-result-tracks", "query": "Bogurodzica",
                     "source": "both", "requestId": 1,

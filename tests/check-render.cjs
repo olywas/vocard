@@ -214,3 +214,6 @@ participant.currentTrack = api.decode(encodedSpotify(failedIdentifier))
 artistPortrait.update()
 assert.equal(sent.length, 3)
 console.log("Renderowanie metadanych, okładek, tekstów utworów i portretów Spotify OK")
+
+require("./check-search-load.cjs")
+require("./check-library.cjs")

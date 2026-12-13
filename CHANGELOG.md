@@ -1,5 +1,13 @@
 # Zmiany w tym forku
 
+## 1.0.6 · 13 grudnia 2026
+
+- **Odkrywaj** pokazuje do 50 utworów z polskiego rankingu YouTube Music. Bot przechowuje listę przez godzinę i współdzieli ją między użytkownikami.
+- **Główna** pokazuje historię odtwarzania lub informację o braku utworów. Gdy nie uda się pobrać historii, listy lub rekomendacji, panel kończy ładowanie i pozwala ponowić próbę.
+- Panel pomija uszkodzone wpisy historii. Po ponownym połączeniu ignoruje spóźnione odpowiedzi z poprzedniej karty.
+- Wyszukiwarka czeka na krótką przerwę w pisaniu i ogranicza powtórne zapytania. Enter działa od razu. Pobieranie rekomendacji odbywa się w tle, a okładki ładują się w miarę przewijania.
+- Aktualizacja korzysta z dotychczasowego YAML-a i katalogu danych.
+
 ## 1.0.5 · 13 grudnia 2026
 
 - Odtwarzacz może przygotować do 8 sekund nagrania z wyprzedzeniem. Kolejka wysyłki do Discorda pozostaje na 400 ms. Zwiększono jakość zmiany częstotliwości próbkowania. Złożoność kodera Opus pozostaje na poziomie 10.

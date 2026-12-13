@@ -1,4 +1,7 @@
 const SEARCH_CALLBACK = "search-result-tracks";
+const MIN_AUTO_SEARCH_LENGTH = 3;
+const SEARCH_DEBOUNCE_MS = 800;
+const SEARCH_RESULT_REUSE_MS = 5_000;
 const SEARCH_SOURCES = new Map([
     ["youtube", { label: "YouTube", color: "youtube" }],
     ["youtube-music", { label: "YouTube Music", color: "youtube" }],
@@ -43,15 +46,19 @@ class DashboardSearch {
         };
         this.nextRequestId = 0;
         this.waitingForBot = false;
-        this.pending = null;
+        this.query = "";
+        this.request = null;
         this.debounce = null;
         this.timeout = null;
 
         const { input, submit, close } = this.elements;
         input.addEventListener("input", () => {
+            const query = input.value.trim();
+            if (query === this.query) return;
+            this.query = query;
             this.clear();
-            if (input.value.trim()) {
-                this.debounce = setTimeout(() => this.search(), 550);
+            if (query.length >= MIN_AUTO_SEARCH_LENGTH) {
+                this.debounce = setTimeout(() => this.search(), SEARCH_DEBOUNCE_MS);
             } else {
                 this.dismiss();
             }
@@ -77,7 +84,7 @@ class DashboardSearch {
     cancelPending() {
         clearTimeout(this.debounce);
         clearTimeout(this.timeout);
-        this.pending = null;
+        this.request = null;
         $("#search-loader").hide();
     }
 
@@ -108,29 +115,48 @@ class DashboardSearch {
     }
 
     reopen() {
+        if (this.request && !this.isCurrentRequest(this.request)) {
+            this.clear();
+            return;
+        }
         if (this.player.searchList.length || !this.elements.message.hidden) {
             $(".search-result").css("display", "flex");
         }
     }
 
+    isCurrentRequest(request) {
+        return request.connection === this.player.socket.socket && request.bot === this.player.selectedBot;
+    }
+
     search() {
         const query = this.elements.input.value.trim();
-        this.clear();
+        this.query = query;
+        clearTimeout(this.debounce);
         if (!query) {
+            this.clear();
             this.dismiss();
             return;
         }
 
         $(".search-result").css("display", "flex");
-        const { socket } = this.player;
-        if (socket.socket?.readyState !== WebSocket.OPEN || !this.player.selectedBot) {
+        const { request } = this;
+        const { socket, selectedBot } = this.player;
+        const connection = socket.socket;
+        const connected = connection?.readyState === WebSocket.OPEN && selectedBot;
+        if (connected && request?.query === query && this.isCurrentRequest(request) &&
+            (request.reuseUntil === undefined || performance.now() < request.reuseUntil)) {
+            return;
+        }
+
+        this.clear();
+        if (!connected) {
             this.waitingForBot = true;
             this.setMessage(this.player.botIssue || localeTexts.search.connecting);
             return;
         }
 
         const requestId = ++this.nextRequestId;
-        this.pending = requestId;
+        this.request = { requestId, query, connection, bot: selectedBot };
         $("#search-loader").show();
         this.setMessage(localeTexts.search.loading);
         this.player.send({ op: "getTracks", query, source: "both", requestId, callback: SEARCH_CALLBACK });
@@ -141,7 +167,12 @@ class DashboardSearch {
     }
 
     receive(data) {
-        if (this.pending === null || data.requestId !== this.pending) return;
+        const { request } = this;
+        if (!request || data.requestId !== request.requestId || request.reuseUntil !== undefined) return;
+        if (!this.isCurrentRequest(request)) {
+            this.clear();
+            return;
+        }
         const partial = data.partial === true;
         if (!partial) this.cancelPending();
 
@@ -182,5 +213,8 @@ class DashboardSearch {
                 : message);
         }
         this.setMessage(messages.join("\n") || (count ? "" : localeTexts.search.empty));
+        if (!partial && count && messages.length === 0) {
+            this.request = { ...request, reuseUntil: performance.now() + SEARCH_RESULT_REUSE_MS };
+        }
     }
 }

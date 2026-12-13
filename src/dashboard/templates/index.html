@@ -69,6 +69,14 @@
                 enabled: {{ _('enabled') | tojson }},
                 disabled: {{ _('disabled') | tojson }},
                 resultsFoundCount: {{ _('Results found') | tojson }},
+                library: {
+                    loading: {{ _('Loading tracks…') | tojson }},
+                    retry: {{ _('Try again') | tojson }},
+                    historyFailed: {{ _('Could not load your playback history. Please try again.') | tojson }},
+                    recommendationsFailed: {{ _('Recommendations are unavailable. Try again in a moment.') | tojson }},
+                    noRecommendations: {{ _('No similar tracks found. Try another song.') | tojson }},
+                    chartFailed: {{ _('Could not load the YouTube Music chart for Poland. Please try again.') | tojson }},
+                },
                 connection: {
                     failed: {{ _('Could not connect to the bot') | tojson }},
                     IPC_GUILD_UNAVAILABLE: {{ _('Discord could not confirm the bot has access to this server. Check the server ID and bot installation.') | tojson }},
@@ -266,6 +274,7 @@
 
         <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/utils.min.js') }}"></script>
         <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/search.min.js') }}"></script>
+        <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/library.min.js') }}"></script>
         <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/websocket.min.js') }}"></script>
         <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/objects.min.js') }}"></script>
         <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/action.min.js') }}"></script>
@@ -306,10 +315,9 @@
                 <div class="sections error-container" id="no-history-found">
                     <img src="{{ url_for('static', filename='img/no-history.svg') }}" alt />
                     <div class="message">
-                        <h3>{{ _("No History Searches Found") }}</h3>
+                        <h3>{{ _("No songs played yet") }}</h3>
                         <p>
-                            {{ _("It seems like you haven't searched for any songs yet. No worries, your musical journey can start right now! Simply enter the
-                            name of your favorite song or artist in the search bar.") }}
+                            {{ _("Play a song from search or Discover to see it here.") }}
                         </p>
                     </div>
                     <div class="reload-btn" id="focus-search-query">
@@ -358,6 +366,7 @@
                                 <h2>{{ _("Recently played") }}</h2>
                             </div>
                         </div>
+                        <div class="library-status" id="history-status" role="status" hidden></div>
                         <div class="card-container" id="history-tracks">
                             {% for i in range(10) %}
                             <div class="card skeleton">
@@ -372,7 +381,7 @@
                             {% endfor %}
                         </div>
                     </div>
-                    <div class="section">
+                    <div class="section" id="recommendation-section" hidden>
                         <div class="header">
                             <div class="sub-title">
                                 <p>{{ _("Based on your song playback history") }}</p>
@@ -380,8 +389,9 @@
                             </div>
                         </div>
                         <div class="card-container recommendation-tracks" id="recommendation-tracks"></div>
+                        <div class="library-status recommendation-status" role="status" hidden></div>
                         <div class="center">
-                            <div class="loader" id="recommendation-tracks-loader"></div>
+                            <div class="loader" id="recommendation-tracks-loader" hidden></div>
                         </div>
                     </div>
                     {% include "footer.html" %}
@@ -390,11 +400,12 @@
                     <div class="section">
                         <div class="header">
                             <div class="sub-title">
-                                <p>{{ _("Top 50 Global Hits") }}</p>
-                                <h2>{{ _("Trending Songs") }}</h2>
+                                <p>YouTube Music</p>
+                                <h2>{{ _("Popular songs in Poland") }}</h2>
                             </div>
                         </div>
-                        <div class="card-container" id="global-top-tracks">
+                        <div class="library-status" id="chart-status" role="status" hidden></div>
+                        <div class="card-container" id="poland-top-tracks">
                             {% for i in range(10) %}
                             <div class="card skeleton">
                                 <div class="thumbnail">

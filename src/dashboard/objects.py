@@ -8,7 +8,7 @@ from utils import DEFAULT_LANGUAGE, LOGGER, localize_bot_message
 
 USER_OPERATIONS = frozenset({
     "addTracks", "backTo", "clearQueue", "getLyrics", "getMutualGuilds",
-    "getPlaylist", "getRecommendation", "getSettings", "getTracks", "initPlayer",
+    "getPlaylist", "getRecommendation", "getSettings", "getTracks", "initPlayer", "initUser",
     "moveTrack", "removeTrack", "repeatTrack", "searchAndPlay", "shuffleTrack", "skipTo",
     "toggleAutoplay", "updateFilter", "updatePause", "updatePlaylist", "updatePosition",
     "updateSelectedBot", "updateSettings", "updateVolume",
@@ -68,6 +68,7 @@ class User:
         self.bot = None
         self.guild = None
         self.init_deadline = None
+        self.profile_request = None
 
     @property
     def can_manage_guild(self):
@@ -94,8 +95,9 @@ class User:
             self.bot.users.pop(self.id, None)
         self.bot = bot
         bot.users[self.id] = self
-        for op in ("initUser", "initPlayer"):
-            await bot.send({"op": op, "userId": self.id})
+        self.profile_request = "boot_" + secrets.token_hex(16)
+        await bot.send({"op": "initUser", "userId": self.id, "requestId": self.profile_request})
+        await bot.send({"op": "initPlayer", "userId": self.id})
 
     async def send_to_bot(self, payload):
         method = payload["op"]
@@ -120,6 +122,12 @@ class User:
             return
 
         payload["userId"] = self.id
+        if method == "initUser":
+            # A history retry can only target the authenticated profile.
+            request_id = payload.get("requestId")
+            if type(request_id) is not int or not 0 < request_id < 1 << 31:
+                return
+            return await self.bot.send({"op": method, "userId": self.id, "requestId": request_id})
         if method == "getMutualGuilds":
             guild = self.allowed_guild
             payload["guilds"] = {}
@@ -306,6 +314,11 @@ class Bot:
                 else:
                     user = self.users.get(user_id)
                 if user:
+                    if method == "initUser" and isinstance(data.get("requestId"), str):
+                        # The previous tab may have disconnected during its profile lookup.
+                        if data.pop("requestId") != user.profile_request:
+                            continue
+                        user.profile_request = None
                     await user.send(data)
             elif "userId" not in data and guild_id:
                 await self.guild.broadcast(data)

@@ -60,6 +60,12 @@ Na prywatnym kanale głosowym nadaj botowi uprawnienia **Wyświetlanie kanału**
 
 Sesja panelu trwa maksymalnie godzinę. Panel ponownie sprawdza członkostwo co pięć minut. Gdy Discord pozwala skorzystać z udzielonej wcześniej zgody, [ponowne logowanie pomija ekran autoryzacji](https://docs.discord.com/developers/topics/oauth2#authorization-code-grant). Po ręcznym wylogowaniu panel wymaga ponownego potwierdzenia.
 
+## Muzyka w panelu
+
+- **Odkrywaj** pokazuje pierwsze 50 dostępnych utworów z [listy YouTube Music dla Polski](https://www.youtube.com/playlist?list=PL4fGSI1pDJn68fmsRw9f6g-NzU5UA45v1). [Ranking](https://support.google.com/youtubemusic/answer/9014376?hl=pl) uwzględnia też zagraniczne nagrania popularne w Polsce. Bot przechowuje wyniki przez godzinę.
+- **Główna** pokazuje utwory z ostatnich 25 odtworzeń zleconych przez Ciebie i rekomendacje. Gdy pobieranie się nie uda, możesz ponowić próbę bez odświeżania strony.
+- **Wyszukiwarka** uruchamia się po wpisaniu co najmniej trzech znaków i 0,8 sekundy przerwy. Naciśnij Enter lub kliknij lupę, żeby od razu wyszukać także krótszą nazwę.
+
 ## Co można ustawić w przeglądarce?
 
 - **Profil → Ustawienia** — język panelu, tryb ciemny i kolor interfejsu. Panel domyślnie otwiera się po polsku.

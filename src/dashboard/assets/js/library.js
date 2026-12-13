@@ -1,0 +1,235 @@
+// Profile, recommendations and the public chart have independent lifetimes.
+// A late reply must not replace the results of a retry or a new connection.
+class MusicRequests {
+    constructor() {
+        this.sequence = 0;
+        this.active = new Map();
+    }
+
+    begin(key, onTimeout, automatic = false) {
+        if (this.active.has(key)) return null;
+        const id = automatic ? undefined : ++this.sequence;
+        const timer = setTimeout(() => {
+            if (this.finish(key, id)) onTimeout();
+        }, 10_000);
+        this.active.set(key, { id, timer });
+        return id;
+    }
+
+    finish(key, id) {
+        const pending = this.active.get(key);
+        if (!pending || pending.id !== id) return false;
+        clearTimeout(pending.timer);
+        this.active.delete(key);
+        return true;
+    }
+
+    cancel(key) {
+        const pending = this.active.get(key);
+        if (pending) this.finish(key, pending.id);
+    }
+}
+
+function libraryPage(page, state) {
+    return page === "main-page" && state === "empty" ? "no-history-found" : page;
+}
+
+function uniqueSongs(ids, seen = new Set()) {
+    const tracks = [];
+    for (const id of Array.isArray(ids) ? ids : []) {
+        if (typeof id !== "string" || !id) continue;
+        try {
+            const track = decode(id);
+            const key = track.uri || track.trackId;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            tracks.push(track);
+        } catch {
+            // A legacy or damaged item should not hide the rest of the list.
+        }
+    }
+    return tracks;
+}
+
+class DashboardLibrary {
+    constructor(player) {
+        this.player = player;
+        this.requests = new MusicRequests();
+        this.home = document.getElementById("main-page");
+        this.chart = document.getElementById("poland-top-tracks");
+        this.chartExpires = 0;
+        this.trackPageSequence = 0;
+        this.history = [];
+    }
+
+    nextTrackPage() {
+        return "track-page-" + ++this.trackPageSequence;
+    }
+
+    status(element, message = "", retry, error) {
+        element.replaceChildren();
+        element.hidden = !message;
+        if (!message) return;
+        const label = document.createElement("span");
+        label.textContent = message;
+        element.append(label);
+        if (error && /^[A-Z_]{3,48}$/.test(error.code)) {
+            const code = document.createElement("code");
+            code.textContent = error.code + (/^[a-f0-9]{32}$/.test(error.reference) ? " · " + error.reference : "");
+            element.append(code);
+        }
+        if (retry) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = localeTexts.library.retry;
+            button.onclick = retry;
+            element.append(button);
+        }
+    }
+
+    loadHistory(automatic = false) {
+        if (automatic) {
+            for (const key of this.requests.active.keys()) {
+                this.requests.cancel(key);
+                if (key === this.chart.id) this.chartFailure({ code: "CHART_LOAD_INTERRUPTED" });
+                if (key.startsWith("track-page-")) {
+                    const region = document.getElementById(key);
+                    if (region) this.recommendationFailure(key, region.dataset.seed, { code: "IPC_RECOMMENDATION_INTERRUPTED" });
+                }
+            }
+            this.history = [];
+            this.chartExpires = 0;
+        }
+        const id = this.requests.begin("profile", () => this.historyFailure({ code: "IPC_HISTORY_TIMEOUT" }), automatic);
+        if (id === null) return;
+        this.home.dataset.state = "loading";
+        this.home.querySelector("#history-tracks").replaceChildren();
+        this.home.querySelector("#recommendation-tracks").replaceChildren();
+        this.home.querySelector("#recommendation-section").hidden = true;
+        this.status(document.getElementById("history-status"), localeTexts.library.loading);
+        if (!automatic) this.player.send({ op: "initUser", requestId: id });
+    }
+
+    showHome() {
+        // A slow profile must not take the listener away from another page.
+        if ($("#bot-not-found, #main-page, #no-history-found").is(":visible") ||
+            !$(".main-container .sections:visible").length) changePage("main-page");
+    }
+
+    historyFailure(error) {
+        this.home.dataset.state = "error";
+        this.status(document.getElementById("history-status"), localeTexts.library.historyFailed,
+            () => this.loadHistory(), error);
+        this.showHome();
+    }
+
+    receiveHistory(data) {
+        if (!this.requests.finish("profile", data.requestId)) return;
+        if (data.error || !Array.isArray(data.data?.history)) return this.historyFailure(data.error);
+        this.player.userId = data.userId;
+        this.history = uniqueSongs(data.data.history.slice(-25).reverse());
+        if (this.player.currentTrack?.requester?.userId === data.userId &&
+            this.player.currentTrack.trackId !== this.history[0]?.trackId) {
+            this.prepend(this.player.currentTrack);
+        }
+        this.renderHistory();
+        this.player.playlists = data.data.playlist || {};
+        this.player.inboxes = data.data.inbox || [];
+        this.player.updatePlaylistSelector();
+        this.player.updateInboxList();
+    }
+
+    remember(track) {
+        if (!track?.requester?.userId || track.requester.userId !== this.player.userId) return;
+        if (!["empty", "ready"].includes(this.home.dataset.state)) return;
+        if (this.history[0]?.trackId === track.trackId) return;
+        this.prepend(track);
+        this.renderHistory(true);
+    }
+
+    prepend(track) {
+        this.history = [track, ...this.history.filter(old => old.trackId !== track.trackId &&
+            (!track.uri || old.uri !== track.uri))].slice(0, 25);
+    }
+
+    renderHistory(live = false) {
+        const hasSongs = this.history.length > 0;
+        this.home.dataset.state = hasSongs ? "ready" : "empty";
+        this.status(document.getElementById("history-status"));
+        document.getElementById("history-tracks").innerHTML = this.history.map(buildTrackCardHtml).join("");
+        document.getElementById("recommendation-section").hidden = !hasSongs;
+        if (!live || $("#no-history-found").is(":visible")) this.showHome();
+        if (hasSongs && (!live || this.history.length === 1)) {
+            this.recommend("main-page", this.history[0].trackId);
+        }
+    }
+
+    recommend(page, trackId) {
+        const region = document.getElementById(page);
+        if (!region || !trackId) return;
+        const requestId = this.requests.begin(page, () =>
+            this.recommendationFailure(page, trackId, { code: "IPC_RECOMMENDATION_TIMEOUT" }));
+        if (requestId === null) return;
+        region.dataset.seed = trackId;
+        region.dataset.more = "false";
+        region.querySelector(".loader").hidden = false;
+        this.status(region.querySelector(".recommendation-status"));
+        this.player.send({ op: "getRecommendation", trackId, callback: page, requestId });
+    }
+
+    recommendationFailure(page, seed, error) {
+        const region = document.getElementById(page);
+        if (!region) return;
+        region.querySelector(".loader").hidden = true;
+        this.status(region.querySelector(".recommendation-status"),
+            error ? localeTexts.library.recommendationsFailed : localeTexts.library.noRecommendations,
+            () => this.recommend(page, seed), error);
+    }
+
+    receiveRecommendations(data) {
+        const page = data.callback;
+        if (!this.requests.finish(page, data.requestId)) return;
+        const region = document.getElementById(page);
+        if (!region) return;
+        const list = region.querySelector(".recommendation-tracks");
+        const old = [...list.querySelectorAll("[data-id]")].map(el => el.dataset.id);
+        const seen = new Set(old);
+        seen.add(region.dataset.seed);
+        const additions = uniqueSongs(data.tracks).filter(track => !seen.has(track.trackId));
+        region.querySelector(".loader").hidden = true;
+        if (data.error || (!additions.length && !old.length)) {
+            return this.recommendationFailure(page, region.dataset.seed, data.error);
+        }
+        list.insertAdjacentHTML("beforeend", additions.slice(0, maxRecommendationTracks - old.length).map(buildTrackCardHtml).join(""));
+        region.dataset.more = String(additions.length > 0 && list.childElementCount < maxRecommendationTracks);
+    }
+
+    more(region) {
+        if (region.dataset.more !== "true" || region.scrollTop + region.clientHeight < region.scrollHeight * 0.85) return;
+        const seed = region.querySelector(".recommendation-tracks [data-id]:last-child");
+        if (seed) this.recommend(region.id, seed.dataset.id);
+    }
+
+    explore() {
+        if (this.chartExpires > Date.now()) return;
+        const requestId = this.requests.begin(this.chart.id, () => this.chartFailure({ code: "CHART_LOAD_TIMEOUT" }));
+        if (requestId === null) return;
+        this.status(document.getElementById("chart-status"), localeTexts.library.loading);
+        this.player.send({ op: "getTracks", callback: this.chart.id, requestId });
+    }
+
+    chartFailure(error) {
+        this.chart.querySelectorAll(".skeleton").forEach(item => item.remove());
+        this.status(document.getElementById("chart-status"), localeTexts.library.chartFailed,
+            () => this.explore(), error);
+    }
+
+    receiveChart(data) {
+        if (!this.requests.finish(this.chart.id, data.requestId)) return;
+        const tracks = uniqueSongs(data.tracks);
+        if (!tracks.length || data.error) return this.chartFailure(data.error);
+        this.chart.innerHTML = tracks.map(buildTrackCardHtml).join("");
+        this.chartExpires = Date.now() + 3600_000;
+        this.status(document.getElementById("chart-status"));
+    }
+}

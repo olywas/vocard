@@ -43,8 +43,13 @@ async def login(client, stack, code):
     ws = await stack.enter_async_context(client.ws_connect(BASE + "/ws_user", headers=headers, origin="https://" + HOST))
     assert (await receive(ws, "initBot"))["botId"] == BOT
     await ws.send_json({"op": "updateSelectedBot", "botId": BOT})
-    assert (await receive(ws, "initUser"))["userId"] == LISTENERS[code]
-    state = await receive(ws, "initPlayer")
+    # Profile lookup runs independently, so either reply may arrive first.
+    initial = [await ws.receive_json(timeout=14) for _ in range(2)]
+    replies = {item["op"]: item for item in initial}
+    assert set(replies) == {"initUser", "initPlayer"}, list(replies)
+    assert replies["initUser"]["userId"] == LISTENERS[code]
+    assert replies["initUser"]["data"]["history"] == []
+    state = replies["initPlayer"]
     assert state["guildId"] == GUILD and not state["tracks"]
     return ws
 
@@ -104,6 +109,21 @@ async def run():
             search(sockets[1], "The Weeknd Blinding Lights"),
         )
         assert first != second
+        for ws, uid in zip(sockets, LISTENERS.values()):
+            await ws.send_json({"op": "initUser", "requestId": 2})
+            profile = await receive(ws, "initUser")
+            assert profile["userId"] == uid and profile["requestId"] == 2 and profile["data"]["history"] == []
+            await ws.send_json({"op": "getTracks", "callback": "poland-top-tracks", "requestId": 3})
+            chart = await receive(ws, "getTracks")
+            assert chart["callback"] == "poland-top-tracks" and chart["requestId"] == 3
+            assert 0 < len(chart["tracks"]) <= 50, chart.get("error", {}).get("code")
+        await sockets[0].send_json({"op": "getRecommendation", "trackId": first,
+                                    "callback": "main-page", "requestId": 4})
+        recommendations = await receive(sockets[0], "getRecommendation")
+        assert recommendations["requestId"] == 4 and recommendations["callback"] == "main-page"
+        assert isinstance(recommendations["tracks"], list)
+        print("Chart size", len(chart["tracks"]), "recommendations", len(recommendations["tracks"]),
+              recommendations.get("error", {}).get("code", "OK"))
         for ws, uid, track in zip(sockets, LISTENERS.values(), (first, second)):
             await ws.send_json({"op": "addTracks", "tracks": [track], "type": "addToQueue"})
             for observer in sockets:
@@ -116,7 +136,7 @@ async def run():
             assert state["currentQueuePosition"] == 1
             assert [(row["trackId"], row["requesterId"]) for row in state["tracks"]] == list(
                 zip((first, second), LISTENERS.values()))
-        print("OK: 2 sessions, nginx, Discord fixture, WebSocket, IPC, actual Lavalink searches, queue and requesters.")
+        print("OK: 2 sessions, nginx, Discord fixture, WebSocket, IPC, actual searches, chart, home, queue and requesters.")
         # Let the external runner check the listener addresses and restart behavior.
         await asyncio.sleep(240)
 

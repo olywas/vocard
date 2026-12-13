@@ -713,8 +713,32 @@ msgid "Recommendation for today"
 msgstr "Polecane na dziś"
 
 #: templates/index.html:345
-msgid "Top 50 Global Hits"
-msgstr "50 największych hitów na świecie"
+msgid "Popular songs in Poland"
+msgstr "Popularne utwory w Polsce"
+
+msgid "No songs played yet"
+msgstr "Historia odtwarzania jest pusta"
+
+msgid "Play a song from search or Discover to see it here."
+msgstr "Odtwórz utwór z wyszukiwarki lub z zakładki Odkrywaj, a pojawi się tutaj."
+
+msgid "Loading tracks…"
+msgstr "Wczytywanie utworów…"
+
+msgid "Try again"
+msgstr "Spróbuj ponownie"
+
+msgid "Could not load your playback history. Please try again."
+msgstr "Nie udało się wczytać historii odtwarzania. Spróbuj ponownie."
+
+msgid "Recommendations are unavailable. Try again in a moment."
+msgstr "Nie udało się pobrać polecanych utworów. Spróbuj za chwilę."
+
+msgid "No similar tracks found. Try another song."
+msgstr "Brak podobnych utworów. Spróbuj z inną piosenką."
+
+msgid "Could not load the YouTube Music chart for Poland. Please try again."
+msgstr "Nie udało się pobrać listy YouTube Music dla Polski. Spróbuj ponownie."
 
 #: templates/index.html:346
 msgid "Trending Songs"

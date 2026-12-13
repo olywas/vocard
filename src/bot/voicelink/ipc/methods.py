@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import time, re
+from struct import error as StructError
 from uuid import uuid4
 
 from typing import List, Dict, Union, Optional, TYPE_CHECKING
 
-from discord import Forbidden, Guild, Member, NotFound
+from discord import Forbidden, Guild, HTTPException, Member, NotFound
 from discord.ext import commands
 from voicelink import Player, Track, Playlist, NodePool, LoopType, Filters, Config, MongoDBHandler, LangHandler, LYRICS_PLATFORMS, VoicelinkException
 from voicelink.audio_sources import validate_track_source
-from voicelink.exceptions import VoiceAccessError
+from voicelink.exceptions import NodeNotAvailable, NoNodesAvailable, VoiceAccessError
 from voicelink.panel_search import empty_artist_reply, panel_search
+from voicelink.poland_chart import PolandChart
 from voicelink.player import check_voice_permissions
 from voicelink.utils import TempCtx
 
@@ -19,6 +23,11 @@ if TYPE_CHECKING:
     from .client import IPCClient
 
 RATELIMIT_COUNTER: Dict[int, Dict[str, float]] = {}
+HOME_OPERATION_TIMEOUT = 5
+CHART_OPERATION_TIMEOUT = 8
+INBOX_LOOKUP_TIMEOUT = 1
+MAX_ENCODED_TRACK_LENGTH = 32_768
+IPC_LOGGER = logging.getLogger("vocard.ipc_client")
 VOICE_MESSAGES = {
     "noChannel": (
         "IPC_VOICE_CHANNEL_REQUIRED: join a voice channel in Discord and try again. "
@@ -105,24 +114,45 @@ async def initBot(bot: commands.Bot, data: Dict) -> Dict:
     }
 
 async def initUser(bot: commands.Bot, data: Dict) -> Dict:
-    user_id = int(data.get("userId"))
-    data = await MongoDBHandler.get_user(user_id)
+    user = await MongoDBHandler.get_user(int(data["userId"]))
+    inbox = user.get("inbox")
+    senders = {}
+    try:
+        async with asyncio.timeout(INBOX_LOOKUP_TIMEOUT):
+            for mail in inbox if isinstance(inbox, list) else []:
+                sender_id = mail.get("sender") if isinstance(mail, dict) else None
+                if not isinstance(sender_id, int) or isinstance(sender_id, bool) or not 0 < sender_id < 1 << 64:
+                    continue
+                if sender_id in senders:
+                    continue
+                try:
+                    sender = bot.get_user(sender_id) or await bot.fetch_user(sender_id)
+                except (HTTPException, OSError):
+                    continue
+                if sender:
+                    senders[sender_id] = {
+                        "avatarUrl": sender.display_avatar.url, "name": sender.display_name, "id": str(sender.id),
+                    }
+    except TimeoutError:
+        pass
 
-    for mail in data.get("inbox"):
-        sender = bot.get_user(mail.get("sender"))
-        if not sender:
-            sender = await bot.fetch_user(mail.get("sender"))
-
-        if not sender:
-            data.get("inbox").remove(mail)
-
-        mail["sender"] = {"avatarUrl": sender.display_avatar.url, "name": sender.display_name, "id": str(sender.id)}
-
-    return {
-        "op": "initUser",
-        "userId": str(user_id),
-        "data": data
-    }
+    if inbox:
+        # A playlist edit or a removed invitation may have arrived during the Discord lookup.
+        user = await MongoDBHandler.get_user(int(data["userId"]))
+        inbox = user.get("inbox")
+    history = user.get("history")
+    playlist = user.get("playlist")
+    inbox_entries = [
+        {**mail, "sender": senders[mail["sender"]]}
+        for mail in (inbox if isinstance(inbox, list) else [])
+        if isinstance(mail, dict) and isinstance(mail.get("sender"), int) and not isinstance(mail["sender"], bool)
+        and mail["sender"] in senders
+    ]
+    return {**panel_reply(data), "data": {
+        "history": [entry for entry in history[-25:] if _decode_panel_track(entry)] if isinstance(history, list) else [],
+        "inbox": inbox_entries,
+        "playlist": playlist if isinstance(playlist, dict) else {},
+    }}
 
 async def initPlayer(player: Player, member: Member, data: Dict) -> Dict:
     player._ipc_connection = True
@@ -161,21 +191,25 @@ async def closeConnection(bot: commands.Bot, data: Dict) -> None:
     if player:
         player._ipc_connection = False
 
-async def getRecommendation(bot: commands.Bot, data: Dict) -> None:
+def _decode_panel_track(track_id) -> Optional[Dict]:
+    if not isinstance(track_id, str) or not 0 < len(track_id) <= MAX_ENCODED_TRACK_LENGTH:
+        return None
+    try:
+        return Track.decode(track_id)
+    except (ValueError, StructError, IndexError):
+        return None
+
+
+async def getRecommendation(bot: commands.Bot, data: Dict) -> Dict:
+    track_id = data.get("trackId")
+    if not (track_data := _decode_panel_track(track_id)):
+        return panel_error(data, "IPC_RECOMMENDATION_TRACK_INVALID", "decode_track")
     node = NodePool.get_node()
-    if not node:
-        return
-
-    track_data = Track.decode(track_id := data.get("trackId"))
+    if not node or not node._available:
+        raise NodeNotAvailable
     track = Track(track_id=track_id, info=track_data, requester=bot.user)
-    tracks: List[Track] = await track.get_recommendations(node)
-
-    return {
-        "op": "getRecommendation",
-        "userId": str(data.get("userId")),
-        "callback": data.get("callback"),
-        "tracks": [track.track_id for track in tracks] if tracks else []
-    }
+    tracks = await track.get_recommendations(node)
+    return {**panel_reply(data), "tracks": [result.track_id for result in tracks] if tracks else []}
 
 async def skipTo(player: Player, member: Member, data: Dict) -> None:
     if not player.is_privileged(member):
@@ -273,8 +307,21 @@ async def _get_legacy_tracks(data: Dict) -> Optional[Dict]:
         return payload
 
 
+poland_chart = PolandChart()
+
+
 async def getTracks(bot: commands.Bot, data: Dict, *, send_partial=None) -> Optional[Dict]:
     callback = data.get("callback")
+    if callback == "poland-top-tracks":
+        try:
+            tracks = await poland_chart.load(_load_encoded_tracks)
+        except TimeoutError:
+            return panel_error(data, "CHART_LOAD_TIMEOUT", "playlist_timeout")
+        except Exception as error:
+            return panel_error(data, "CHART_LOAD_UNAVAILABLE", type(error).__name__)
+        if not tracks:
+            return panel_error(data, "CHART_LOAD_EMPTY", "empty_playlist")
+        return {**panel_reply(data), "tracks": tracks}
     if callback == "current-artist" or (callback == "search-result-tracks" and "source" in data):
         async def load(query: str) -> List[str]:
             return await _load_encoded_tracks(query) or []
@@ -799,6 +846,89 @@ def ipc_user_id(data: Dict) -> Optional[int]:
     return user_id
 
 
+def panel_read_kind(data: Dict) -> str | None:
+    op = data.get("op")
+    if op in ("initUser", "getRecommendation"):
+        return op
+    if op == "getTracks" and data.get("callback") == "poland-top-tracks":
+        return "poland-top-tracks"
+    return None
+
+
+def _valid_panel_callback(op: str, value) -> bool:
+    if op == "getRecommendation":
+        return isinstance(value, str) and (value == "main-page" or re.fullmatch(r"track-page-[0-9]{1,10}", value) is not None)
+    return op == "getTracks" and value == "poland-top-tracks"
+
+
+def _valid_panel_request_id(value) -> bool:
+    return ((type(value) is int and 0 < value < 1 << 31)
+            or (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) is not None))
+
+
+def panel_reply(data: Dict) -> Dict:
+    payload = {"op": data["op"], "userId": str(data["userId"])}
+    if _valid_panel_request_id(request_id := data.get("requestId")):
+        payload["requestId"] = request_id
+    if _valid_panel_callback(data["op"], callback := data.get("callback")):
+        payload["callback"] = callback
+    return payload
+
+
+def panel_error(data: Dict, code: str, reason: str, *, logger=None) -> Dict:
+    reference = uuid4().hex
+    (logger or IPC_LOGGER).warning(
+        "%s id=%s version=%s component=ipc op=%s reason=%s", code, reference, os.getenv("VOCARD_RELEASE", "dev"), data["op"], reason,
+    )
+    payload = {**panel_reply(data), "error": {"code": code, "reference": reference}}
+    if data["op"] != "initUser":
+        payload["tracks"] = []
+    return payload
+
+
+async def _get_ipc_guild(bot: commands.Bot, guild_id: int, *, allow_rest: bool) -> Guild | None:
+    guild = bot.get_guild(guild_id)
+    if guild is None and allow_rest:
+        # A REST response establishes membership without assuming voice state.
+        guild = await bot.fetch_guild(guild_id, with_counts=False)
+        if guild is not None and guild.id != guild_id:
+            return None
+    return guild
+
+
+async def _load_panel_read(ipc_client: IPCClient, bot: commands.Bot, data: Dict, method: SystemMethod,
+                           kind: str, guild_id: int, user_id: int) -> Dict:
+    if kind == "getRecommendation" and not _valid_panel_callback(kind, data.get("callback")):
+        return panel_error(data, "IPC_REQUEST_INVALID", "callback", logger=ipc_client._logger)
+    if "requestId" in data and not _valid_panel_request_id(data["requestId"]):
+        return panel_error(data, "IPC_REQUEST_INVALID", "request_id", logger=ipc_client._logger)
+
+    code = "IPC_GUILD_UNAVAILABLE"
+    timeout = CHART_OPERATION_TIMEOUT if kind == "poland-top-tracks" else HOME_OPERATION_TIMEOUT
+    try:
+        async with asyncio.timeout(timeout):
+            guild = await _get_ipc_guild(bot, guild_id, allow_rest=True)
+            if guild is None:
+                return panel_error(data, code, "guild_missing", logger=ipc_client._logger)
+            code = "IPC_MEMBER_UNAVAILABLE"
+            member = await get_ipc_member(guild, user_id)
+            if member is None or member.bot:
+                reason = "member_missing" if member is None else "member_is_bot"
+                return panel_error(data, code, reason, logger=ipc_client._logger)
+            code = {
+                "initUser": "IPC_HISTORY_FAILED",
+                "getRecommendation": "IPC_RECOMMENDATION_FAILED",
+                "poland-top-tracks": "IPC_REQUEST_FAILED",
+            }[kind]
+            return await method.function(bot, {**data, "guildId": str(guild_id)})
+    except TimeoutError:
+        return panel_error(data, "IPC_REQUEST_TIMEOUT", code, logger=ipc_client._logger)
+    except Exception as error:
+        if kind == "getRecommendation" and isinstance(error, (NodeNotAvailable, NoNodesAvailable)):
+            code = "IPC_RECOMMENDATION_NODE_UNAVAILABLE"
+        return panel_error(data, code, type(error).__name__, logger=ipc_client._logger)
+
+
 def _can_lookup_current_artist(guild, member, query) -> bool:
     player = guild.voice_client
     current = player.current if player else None
@@ -843,6 +973,7 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
     discovering = op == "initBot"
     is_artist_lookup = op == "getTracks" and callback == "current-artist"
     is_search = op == "getTracks" and callback == "search-result-tracks"
+    read_kind = panel_read_kind(data)
     needs_guild_feedback = op in ("getMutualGuilds", "getSettings", "updateSettings") or (
         isinstance(method, PlayerMethod) and op != "initPlayer"
     )
@@ -852,17 +983,18 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
         if not limit or now - limit["time"] >= 300:
             limit = RATELIMIT_COUNTER[user_id] = {"time": now, "count": 0}
         if limit["count"] + method.credit > 100:
+            if read_kind:
+                return await ipc_client.send(panel_error(data, "IPC_REQUEST_RATE_LIMITED", "credit_limit", logger=ipc_client._logger))
             return await ipc_client.send({"op": "rateLimited", "userId": str(user_id)})
         limit["count"] += method.credit
 
+    if read_kind:
+        response = await _load_panel_read(ipc_client, bot, data, method, read_kind, guild_id, user_id)
+        return await ipc_client.send(response)
+
     unavailable_code = "IPC_GUILD_UNAVAILABLE"
     try:
-        guild = bot.get_guild(guild_id)
-        if guild is None and (op in ("initBot", "initUser", "getMutualGuilds") or is_search):
-            # A REST guild can establish membership but has no gateway voice state.
-            guild = await bot.fetch_guild(guild_id, with_counts=False)
-            if guild is not None and guild.id != guild_id:
-                guild = None
+        guild = await _get_ipc_guild(bot, guild_id, allow_rest=op in ("initBot", "getMutualGuilds") or is_search)
         if guild is None:
             if discovering:
                 await _send_bot_unavailable(ipc_client, user_id, unavailable_code, "guild_missing")

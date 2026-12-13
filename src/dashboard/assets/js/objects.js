@@ -325,62 +325,14 @@ const methods = {
             player.botIssue = null;
             updateWarningBar(false);
             player.updateSelectedBot(bot.id);
+            player.library?.loadHistory(true);
             player.search?.resume();
         }
         player.updateSelectedBotView();
     },
 
     initUser: function (player, data) {
-        var historyTracks = $("#history-tracks");
-        historyTracks.empty();
-        player.userId = data.userId;
-
-        if (!data.data.history.length) {
-            changePage("no-history-found");
-        } else {
-            changePage("main-page");
-            const uniqueArray = [...new Set(data.data.history)].reverse();
-
-            const tracks = uniqueArray.map((trackId) => {
-                let track = decode(trackId);
-                return track;
-            });
-
-            const uniqueTracks = [];
-            const seenUris = new Set();
-
-            for (const track of tracks) {
-                if (!seenUris.has(track.uri)) {
-                    seenUris.add(track.uri);
-                    uniqueTracks.push(track);
-                }
-            }
-
-            for (var track of uniqueTracks) {
-                historyTracks.append(buildTrackCardHtml(track));
-            }
-
-            var elements = $("#history-tracks, #recommendation-tracks").find(
-                "[data-id]"
-            );
-            var loader = $("#recommendation-tracks-loader");
-            if (loader.css("display") !== "none" && elements.length > 0) {
-                var randomElement = elements.eq(
-                    Math.floor(Math.random() * elements.length)
-                );
-                var dataId = randomElement.data("id");
-                player.send({
-                    op: "getRecommendation",
-                    trackId: dataId,
-                    callback: "main-page",
-                });
-            }
-        }
-
-        player.playlists = data.data.playlist;
-        player.inboxes = data.data.inbox;
-        player.updatePlaylistSelector();
-        player.updateInboxList();
+        player.library.receiveHistory(data);
     },
 
     initPlayer: function (player, data) {
@@ -410,6 +362,7 @@ const methods = {
         player.updateCurrentQueuePos(data?.currentQueuePosition);
         player.isPaused = data?.isPaused;
         player.currentPosition = data?.currentPosition;
+        if (data.isPlaying) player.library?.remember(player.currentTrack);
         player.repeat = data?.repeatMode;
         player.channelName = data?.channelName;
         player.autoplay = data?.autoplay;
@@ -444,28 +397,7 @@ const methods = {
     },
 
     getRecommendation: function (player, data) {
-        const region = $(`#${data.callback}`);
-        const recommendationTrack = region.find(".recommendation-tracks");
-        region.find(".loader").fadeOut(150);
-
-        const existingTrackIds = new Set(
-            recommendationTrack
-                .find("[data-id]")
-                .map(function () {
-                    return $(this).data("id");
-                })
-                .get()
-        );
-
-        data.tracks.forEach((trackId) => {
-            // Skip if the track is already in the recommendation list
-            if (existingTrackIds.has(trackId)) return;
-
-            const track = decode(trackId);
-
-            // Append the new track
-            recommendationTrack.append(buildTrackCardHtml(track));
-        });
+        player.library.receiveRecommendations(data);
     },
 
     getLyrics: function (player, data) {
@@ -491,6 +423,8 @@ const methods = {
         player.updateTime();
         if (track?.trackId != data["trackId"]) {
             player.send({ op: "initPlayer" });
+        } else if (track) {
+            player.library?.remember(track);
         }
     },
 
@@ -535,6 +469,7 @@ const methods = {
         let tracks = data?.tracks;
 
         if (callback === SEARCH_CALLBACK) return player.search.receive(data);
+        if (callback === "poland-top-tracks") return player.library.receiveChart(data);
         if (callback === "current-artist") return player.artistPortrait.receive(tracks);
         if (tracks == undefined || typeof callback !== "string") return;
 

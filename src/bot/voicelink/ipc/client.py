@@ -7,11 +7,13 @@ from discord.ext import commands
 
 from voicelink.config import Config
 from voicelink.panel_search import empty_artist_reply
-from .methods import ipc_user_id, process_methods
+from .methods import ipc_user_id, panel_error, panel_read_kind, panel_reply, process_methods
 
 
 MAX_PANEL_SEARCHES = 4
 MAX_ARTIST_LOOKUPS = 2
+MAX_HOME_READS = 4
+MAX_PROFILE_READS = 4
 
 
 class IPCClient:
@@ -41,6 +43,8 @@ class IPCClient:
     async def _listen(self) -> None:
         searches = {}
         artist_lookups = set()
+        home_reads = {}
+        profile_reads = {}
         try:
             while True:
                 message = await self._websocket.receive()
@@ -56,12 +60,30 @@ class IPCClient:
                 if isinstance(payload, dict):
                     op = payload.get("op")
                     callback = payload.get("callback")
+                    if (kind := panel_read_kind(payload)) and (user_id := ipc_user_id(payload)) is not None:
+                        if kind == "initUser":
+                            profile_reads = {key: task for key, task in profile_reads.items() if not task.done()}
+                            reads, limit = profile_reads, MAX_PROFILE_READS
+                        else:
+                            home_reads = {key: task for key, task in home_reads.items() if not task.done()}
+                            reads, limit = home_reads, MAX_HOME_READS
+                        key = (user_id, kind, panel_reply(payload).get("callback"))
+                        if kind == "initUser" and str(payload.get("requestId", "")).startswith("boot_") and key in reads:
+                            # The dashboard keeps one active socket per listener.
+                            previous = reads.pop(key)
+                            previous.cancel()
+                            await asyncio.gather(previous, return_exceptions=True)
+                        if key in reads or len(reads) >= limit:
+                            await self.send(panel_error(payload, "IPC_REQUEST_BUSY", "pending_reads", logger=self._logger))
+                        else:
+                            reads[key] = asyncio.create_task(self._run_background_request(payload))
+                        continue
                     if op == "getTracks" and callback == "current-artist" and ipc_user_id(payload) is not None:
                         artist_lookups = {task for task in artist_lookups if not task.done()}
                         if len(artist_lookups) >= MAX_ARTIST_LOOKUPS:
                             await self.send(empty_artist_reply(payload))
                         else:
-                            artist_lookups.add(asyncio.create_task(self._run_panel_search(payload)))
+                            artist_lookups.add(asyncio.create_task(self._run_background_request(payload)))
                         continue
                     is_panel_search = op == "getTracks" and callback == "search-result-tracks" and "source" in payload
                     user_id = ipc_user_id(payload) if is_panel_search or op == "closeConnection" else None
@@ -74,21 +96,21 @@ class IPCClient:
                             if len(searches) >= MAX_PANEL_SEARCHES:
                                 await self.send({"op": "rateLimited", "userId": str(user_id)})
                             else:
-                                searches[user_id] = asyncio.create_task(self._run_panel_search(payload))
+                                searches[user_id] = asyncio.create_task(self._run_background_request(payload))
                             continue
                 await process_methods(self, self._bot, payload)
         finally:
-            tasks = (*searches.values(), *artist_lookups)
+            tasks = (*searches.values(), *artist_lookups, *home_reads.values(), *profile_reads.values())
             for task in tasks:
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _run_panel_search(self, payload: dict) -> None:
+    async def _run_background_request(self, payload: dict) -> None:
         try:
             await process_methods(self, self._bot, payload)
         except Exception as error:
-            self._logger.error("IPC_PANEL_SEARCH_TASK_FAILED version=%s error=%s", Config().version, type(error).__name__)
+            self._logger.error("IPC_BACKGROUND_TASK_FAILED version=%s op=%s error=%s", Config().version, payload["op"], type(error).__name__)
 
     async def send(self, data: dict) -> None:
         if not self.is_connected:
