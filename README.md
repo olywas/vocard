@@ -1,5 +1,13 @@
 # Vocard · muzyka na Discordzie
 
+> **Beta z libopus 1.6.1** · W istniejącym YAML-u można zmienić tylko obraz na `image: ghcr.io/olywas/vocard:1.1.9-beta.1` i ponownie wdrożyć aplikację. Tag `beta` śledzi wydania testowe. Powrót do [wydania stabilnego](https://github.com/olywas/vocard/tree/main) odbywa się przez `image: ghcr.io/olywas/vocard:latest` i ponowne wdrożenie z tym samym katalogiem `/config`. Porównuj te same fragmenty przy tej samej głośności i efektach. Wersję sprawdzisz w ustawieniach użytkownika.
+
+Dokładny obraz porównawczy [1.1.8](https://github.com/olywas/vocard/releases/tag/v1.1.8) można wskazać również po zmianie tagu `latest`. Przed wymianą kontenera pobierz raport diagnostyczny, bo próbki są przechowywane w jego katalogu tymczasowym.
+
+```yaml
+image: ghcr.io/olywas/vocard@sha256:b8e25be857a38b06488c95466bb9f9066b2866dfa68d30dfd7cf1a25c1889134
+```
+
 Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkownicy logują się własnym kontem Discord, wyszukują muzykę i dodają ją do kolejki na kanale głosowym. Dźwięk słychać na Discordzie.
 
 **[YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml)** · [Wzór vocard.env](deploy/docker/vocard.env.example) · [Co zmieniono](CHANGELOG.md) · [Budowanie i testy](docs/development.md) · [Licencje](NOTICE.md)

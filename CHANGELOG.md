@@ -1,5 +1,11 @@
 # Zmiany w tym forku
 
+## 1.1.9-beta.1 · 13 grudnia 2026
+
+- Oddzielny obraz `ghcr.io/olywas/vocard:1.1.9-beta.1` używa [libopus 1.6.1](https://opus-codec.org/downloads/) do kodowania i dekodowania. Pozostałe formaty korzystają z oryginalnej biblioteki Lavaplayer.
+- Test przy budowaniu sprawdza wersję i przetwarzanie dźwięku. Raporty audio i historia ostatniej godziny rozpoznają oznaczenie bety.
+- Profil dźwięku, efekty, kolejka i zapis w `/config` pozostają takie jak w 1.1.8. To próba porównawcza. Nie potwierdzono poprawy ciągłości dźwięku na rzeczywistym połączeniu Discord.
+
 ## 1.1.8 · 13 grudnia 2026
 
 - **Awatar → Ustawienia → Diagnostyka audio** pokazuje 14 wykresów. Zakresy obejmują 1, 5, 15 i 60 minut. Po otwarciu widoku bieżące dane napływają co około sekundę. Bot przechowuje ostatnią godzinę również po zamknięciu strony.

@@ -1,4 +1,4 @@
-# Linux amd64. Only the complete application is released as :latest.
+# Linux amd64. This branch builds a separate Opus beta.
 FROM mongo:8@sha256:cfdf8c0faa29e1c50bc05925ce0851a5f358c43fe0ae352f605e6c17b1969b7b AS mongo
 FROM ghcr.io/lavalink-devs/lavalink:4.3.0@sha256:8fa81eeb4d7599536a4dfc2a4f1faab1b963280f63ae8c96805bc48672a85a8d AS audio
 FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python
@@ -23,6 +23,30 @@ COPY docker/prefetch/ prefetch/
 RUN javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d plugin prefetch/TrackPrefetchPlugin.java && \
     jar --create --file vocard-prefetch.jar -C plugin . -C prefetch lavalink-plugins
 
+# Only the build stage needs a compiler. Keep CPU feature dispatch portable.
+FROM buildpack-deps:bookworm@sha256:a6dc188ea7bceef80df11e8a750580c5cc9f4a9a05fa343365b26d8b48109eb3 AS opus-build
+WORKDIR /build
+RUN curl --fail --silent --show-error --location --retry 4 --max-time 120 \
+      https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz -o opus.tar.gz && \
+    echo '6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1  opus.tar.gz' | sha256sum --check && \
+    tar -xzf opus.tar.gz --strip-components=1 && \
+    CFLAGS='-O3 -fPIC' ./configure --disable-shared --enable-static --disable-extra-programs --disable-doc && \
+    make -s -j4 libopus.la
+COPY --from=soundcloud /opt/java/openjdk/include/ /jdk/
+COPY docker/opus/opus_jni.c .
+RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -I/jdk -I/jdk/linux -Iinclude \
+      -shared -Wl,--exclude-libs,ALL,-z,defs,-z,relro,-z,now -o libvocard-opus.so opus_jni.c .libs/libopus.a -lm
+
+FROM soundcloud AS patched
+COPY --from=opus-build /build/libvocard-opus.so /opt/Lavalink/libvocard-opus.so
+COPY docker/opus/*.java opus/
+COPY tests/OpusCheck.java .
+RUN javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d BOOT-INF/classes opus/*.java && \
+    javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d check OpusCheck.java && \
+    java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' com.sedmelluq.discord.lavaplayer.natives.opus.OpusCheck && \
+    java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' com.sedmelluq.discord.lavaplayer.natives.opus.OpusCheck connector-first && \
+    jar uf Lavalink.jar BOOT-INF/classes
+
 FROM python AS web
 WORKDIR /build
 COPY docker/dashboard_assets.py .
@@ -46,7 +70,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 COPY --from=mongo /usr/bin/mongod /usr/local/bin/mongod
 COPY --from=mongo /usr/share/doc/mongodb-org-server /usr/share/doc/mongodb-org-server/
 COPY --from=audio /opt/java/openjdk /opt/java/openjdk
-COPY --from=soundcloud /build/Lavalink.jar /opt/Lavalink/Lavalink.jar
+COPY --from=patched /build/Lavalink.jar /opt/Lavalink/Lavalink.jar
+COPY --from=patched /opt/Lavalink/libvocard-opus.so /opt/Lavalink/
+COPY --from=opus-build /build/COPYING /usr/share/doc/libvocard-opus/COPYING
 COPY --from=deps /opt /opt
 RUN install -d -o 568 -g 568 -m 0700 /config /opt/Lavalink/plugins \
     && java -version && ldd /usr/local/bin/mongod | grep -q libc.so

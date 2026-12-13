@@ -74,7 +74,12 @@ UNKNOWN_FIELDS = FLOAT_FIELDS | {
     'sent', 'nulled', 'deficit', 'discord_ping_ms', 'ping_max_ms', 'lag_ms',
     'memory_bytes', 'memory_pressure_ms', 'cpu_pressure_ms', 'throttled_count', 'throttled_ms', 'sndbuf_errors',
 }
-VERSION = re.compile(r'dev|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}')
+# Every accepted release must fit the fixed-width live sample field.
+VERSION_BYTES = 16
+VERSION = re.compile(
+    rf'(?=.{{1,{VERSION_BYTES}}}\Z)'
+    r'(?:dev|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-beta\.[0-9]{1,4})?)'
+)
 INCIDENT = re.compile(r'[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}')
 TIMESTAMP = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+00:00', re.ASCII)
 

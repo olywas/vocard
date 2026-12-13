@@ -8,7 +8,7 @@ import os
 from struct import Struct
 from time import time_ns
 
-from audio_report import JVM_DIR, REPORT_DIR, VERSION, _log_file, _report_directory
+from audio_report import JVM_DIR, REPORT_DIR, VERSION, VERSION_BYTES, _log_file, _report_directory
 
 SLOTS = 3600
 RING = 'samples-v1.bin'
@@ -25,7 +25,7 @@ ENGINE = ('buffer_ms', 'frame_misses', 'max_gap_ms', 'peak_opus_encode_ms',
           'active_players', 'voice_players', 'interval_ms')
 FIELDS = (*BOT, *RATES.values(), *ENGINE)
 # Versioned fixed layout. A sparse file is at most 864000 bytes. Negative = absent.
-RECORD = Struct('<QQ16s' + 'd' * len(FIELDS))
+RECORD = Struct(f'<QQ{VERSION_BYTES}s' + 'd' * len(FIELDS))
 RELEASE = os.getenv('VOCARD_RELEASE', 'dev')
 RELEASE = RELEASE if VERSION.fullmatch(RELEASE) else 'dev'
 

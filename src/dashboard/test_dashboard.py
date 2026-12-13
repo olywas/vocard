@@ -116,13 +116,17 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
             await self.assert_report_error(path, 503, "AUDIO_REPORT_ACCESS_UNAVAILABLE")
 
     async def test_live_history_download_and_stream_revoke(self):
-        from audio_live import write_sample
+        import audio_live
         audio, jvm = self.report_directories()
         await self.login()
-        write_sample({"quiet_max_ms": 229, "token": "private", "playing": True}, path=audio, jvm=jvm)
+        with patch.object(audio_live, "RELEASE", "1.1.9-beta.1"):
+            audio_live.write_sample({"quiet_max_ms": 229, "token": "private", "playing": True}, path=audio, jvm=jvm)
         history = await self.client.get(AUDIO_REPORT, scheme="https")
-        row, = (await history.get_json())["events"]
+        rows = (await history.get_json())["events"]
+        self.assertEqual(len(rows), 1)
+        row, = rows
         self.assertEqual(row["event"], "AUDIO_LIVE")
+        self.assertEqual(row["version"], "1.1.9-beta.1")
         self.assertEqual(row["quiet_max_ms"], 229)
         self.assertNotIn("token", row)
         download = await self.client.get(AUDIO_DOWNLOAD, scheme="https")
@@ -141,6 +145,31 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(b"event: problem", failure)
                 self.assertIn(b"AUDIO_REPORT_ACCESS_DENIED", failure)
                 self.assertNotIn(b"AUDIO_LIVE", failure)
+
+    async def test_first_jvm_pause_uses_beta_release_across_report_endpoints(self):
+        _, jvm = self.report_directories()
+        await self.login()
+        stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        (jvm / "pauses.log").write_text(f"[{stamp[:23]}+0000][gc] GC(7) Pause Full 31.250ms\n")
+
+        with patch.dict(main.app.jinja_env.globals, {"asset_version": "1.1.9-beta.1"}):
+            overview = await self.client.get(AUDIO_REPORT, scheme="https")
+            self.assertEqual(overview.status_code, 200)
+            rows = (await overview.get_json())["events"]
+            self.assertEqual([(row["event"], row.get("version")) for row in rows],
+                             [("AUDIO_JVM_PAUSE", "1.1.9-beta.1")])
+
+            download = await self.client.get(AUDIO_DOWNLOAD, scheme="https")
+            self.assertEqual(download.status_code, 200)
+            self.assertEqual([json.loads(line) for line in (await download.get_data()).splitlines()], rows)
+
+            async with self.client.request(AUDIO_REPORT + "/live", method="GET", scheme="https",
+                                           headers={"Accept": "text/event-stream"}) as stream:
+                await stream.send_complete()
+                data = await asyncio.wait_for(stream.receive(), 2)
+                await stream.disconnect()
+                self.assertEqual(stream.status_code, 200)
+                self.assertEqual(json.loads(data.decode().removeprefix("data:"))["events"], rows)
 
     async def test_unavailable_optional_pause_log_keeps_sample_stream_and_export(self):
         from audio_live import write_sample
@@ -216,8 +245,8 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
             (now - delta).isoformat(timespec="milliseconds")
             for delta in (timedelta(hours=2), timedelta(minutes=2), timedelta(minutes=1))
         )
-        playback = {"event": "AUDIO_VOICE_PING", "time": recent, "discord_ping_ms": 42, "version": "1.1.7"}
-        old_playback = {**playback, "time": old, "discord_ping_ms": 71}
+        playback = {"event": "AUDIO_VOICE_PING", "time": recent, "discord_ping_ms": 42, "version": "1.1.9-beta.1"}
+        old_playback = {**playback, "time": old, "discord_ping_ms": 71, "version": "1.1.7"}
         (audio / "events.jsonl.1").write_text(json.dumps({**old_playback, "user_id": USER_ID}) + "\n")
         (audio / "events.jsonl.1").chmod(0o600)
         (audio / "events.jsonl").write_text(
@@ -238,7 +267,7 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         pause = dict(events[0])
         self.assertRegex(pause.pop("id"), r"^[a-f0-9]{32}$")
         self.assertEqual(pause, {"event": "AUDIO_JVM_PAUSE", "time": middle, "pause_ms": 31.25,
-                                 "component": "jvm", "stage": "gc", "version": "1.1.7"})
+                                 "component": "jvm", "stage": "gc", "version": "1.1.9-beta.1"})
         response = await self.client.get(AUDIO_DOWNLOAD, scheme="https")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "application/x-ndjson")
@@ -455,7 +484,7 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_release_is_shown_only_in_user_settings_and_matches_assets(self):
         await self.login()
-        with patch.dict(main.app.jinja_env.globals, {"asset_version": "12.34.56"}):
+        with patch.dict(main.app.jinja_env.globals, {"asset_version": "1.1.9-beta.1"}):
             for language, label in (("pl", "Wersja aplikacji"), ("en", "App version")):
                 await self.client.get(f"/language/{language}", scheme="https")
                 response = await self.client.get("/", scheme="https")
@@ -463,9 +492,9 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('class="dashboard-version"', html)
                 settings = html.split('id="user-settings-page"', 1)[1].split('class="section footer"', 1)[0]
                 self.assertIn(f'<h3 class="title">{label}</h3>', settings)
-                self.assertIn('<span class="desc">12.34.56</span>', settings)
-                self.assertEqual(html.count(">12.34.56<"), 1)
-                self.assertIn('href="/static/css/dashboard-style.css?v=12.34.56"', html)
+                self.assertIn('<span class="desc">1.1.9-beta.1</span>', settings)
+                self.assertEqual(html.count(">1.1.9-beta.1<"), 1)
+                self.assertIn('href="/static/css/dashboard-style.css?v=1.1.9-beta.1"', html)
 
     async def test_startup_error_is_private_and_reported_once_per_page(self):
         await self.login()

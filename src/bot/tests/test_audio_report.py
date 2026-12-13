@@ -78,6 +78,24 @@ class AudioReportTests(unittest.TestCase):
         self.assertEqual(control['source'], 'youtubemusic')
         self.assertEqual(set(track), {'event', 'time'})
 
+    def test_report_preserves_release_versions_within_the_live_field_limit(self):
+        versions = [
+            ('dev', 'dev'),
+            ('1234.1234.1234', '1234.1234.1234'),
+            ('1.1.9-beta.1', '1.1.9-beta.1'),
+            ('1234.1.1-beta.12', '1234.1.1-beta.12'),
+            ('1234.1.1-beta.123', None),
+            ('1.1.9-beta.private', None),
+            ('1.1.9-beta.1\n', None),
+            ('1.1.9-beta.１', None),
+            ('dev-beta.1', None),
+        ]
+        handler = self.handler()
+        for release, _ in versions:
+            handler.handle(self.record('AUDIO_VOICE_PING version=%s discord_ping_ms=32', release))
+        handler.close()
+        self.assertEqual([row.get('version') for row in self.read()], [expected for _, expected in versions])
+
     def test_udp_report_preserves_bounds_and_unknowns(self):
         handler = self.handler()
         handler.handle(self.record(

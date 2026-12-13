@@ -19,9 +19,13 @@
 !docker/prefetch/**
 !docker/telemetry/
 !docker/telemetry/**
+!docker/opus/
+!docker/opus/*.java
+!docker/opus/opus_jni.c
 !tests/
 tests/*
 !tests/SoundCloudCheck.java
+!tests/OpusCheck.java
 src/dashboard/static/vendor/
 !docs/
 !docs/development.md

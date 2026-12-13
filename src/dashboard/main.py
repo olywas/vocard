@@ -16,7 +16,7 @@ from quart import Quart, Response, jsonify, redirect, render_template, request, 
 from quart_babel import Babel, gettext as _
 
 from audio_live import read_samples
-from audio_report import JVM_DIR as JVM_REPORT_DIR, REPORT_DIR as AUDIO_REPORT_DIR, read_pauses, read_report
+from audio_report import JVM_DIR as JVM_REPORT_DIR, REPORT_DIR as AUDIO_REPORT_DIR, VERSION, read_pauses, read_report
 from objects import BotPool, Settings, User, UserPool, is_snowflake
 from utils import (
     DEFAULT_LANGUAGE, DISCORD_API_BASE_URL, LANGUAGE_COOKIE, LANGUAGES, LOGGER, ROOT_DIR,
@@ -144,6 +144,9 @@ async def has_access(user: User, *, refresh: bool = False) -> bool:
 
 def _pause_rows(version, *, tail_bytes=None):
     global _pause_warning
+    runtime_version = app.jinja_env.globals["asset_version"]
+    if runtime_version != "dev" and VERSION.fullmatch(runtime_version):
+        version = runtime_version
     try:
         return [json.loads(line) for line in read_pauses(JVM_REPORT_DIR, version=version, tail_bytes=tail_bytes)]
     except OSError as error:

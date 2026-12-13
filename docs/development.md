@@ -12,8 +12,8 @@ W czystej kopii repozytorium z Dockerem, Compose, Node.js i powłoką POSIX uruc
 node tests/release.cjs
 node tests/check-render.cjs
 node tests/check-session.cjs
-docker build --platform linux/amd64 -t vocard:latest .
-sh tests/verify.sh vocard:latest
+docker build --platform linux/amd64 -t vocard:beta .
+sh tests/verify.sh vocard:beta
 ```
 
 Ostatni test uruchamia kontener i wolumen jednorazowy. Używa rzeczywistych usług i wyszukiwania. Odpowiedzi Discorda, użytkowników na kanale i start dźwięku symuluje za pomocą skryptów zamontowanych wyłącznie na czas testu. Wymaga dostępu do GHCR, repozytoriów pluginów i YouTube. Nie używa prywatnych kont.
@@ -22,7 +22,13 @@ Po wdrożeniu sprawdź zewnętrzne HTTPS, OAuth, odmowę dla osoby spoza serwera
 
 ## Publikacja
 
-[GitHub Actions](../.github/workflows/image.yml) buduje obraz i wykonuje testy. Pull request nie publikuje obrazu. Po pomyślnym przebiegu na `main` do GitHub Container Registry trafia obraz z tagiem SHA, a bieżący commit dostaje także `latest`. Publikacja korzysta z tymczasowego tokenu GitHub Actions, bez kluczy administratora serwera Discord.
+[GitHub Actions](../.github/workflows/image.yml) buduje obraz i wykonuje testy. Pull request nie publikuje obrazu. Na gałęzi `codex/opus-1.6.1-beta` publikacja używa tagu SHA, a bieżący commit dostaje także `1.1.9-beta.1` i `beta`. Stabilny obraz `latest` pozostaje na osobnej gałęzi `main`. Publikacja korzysta z tymczasowego tokenu GitHub Actions, bez kluczy administratora serwera Discord.
+
+### Próba z libopus 1.6.1
+
+Etap `opus-build` weryfikuje sumę źródeł Xiph i łączy bibliotekę statycznie z modułem JNI. Etap `patched` podmienia w JAR powiązania Opus, zachowując oryginalny connector dla pozostałych formatów. [Test](../tests/OpusCheck.java) sprawdza stereo 48 kHz, granice buforów i wersję biblioteki w dwóch kolejnościach ładowania modułów. Przy aktualizacji Lavaplayer sprawdź zgodność klas w `docker/opus` i telemetrii z nowym interfejsem.
+
+Podczas porównania zachowaj źródło, głośność, filtry i ten sam kanał. AAC lub MP3 wymaga kodowania. Zgodny Opus przy głośności odtwarzacza 100% bez efektów może przejść bez niego. W diagnostyce porównaj czas kodowania, zapas ramek i najdłuższe przerwy UDP. Osobno zanotuj czas do pierwszego dźwięku oraz momenty zaniku podczas odtwarzania.
 
 Własny fork publikuje do `ghcr.io/właściciel/repozytorium`. Zmień w pliku YAML nazwę obrazu na swoją, małymi literami. Przy pierwszym wydaniu sprawdź [widoczność pakietu](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility). Publiczny kod i publiczny obraz mają odrębne ustawienia.
 
