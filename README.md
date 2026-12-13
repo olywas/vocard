@@ -96,7 +96,7 @@ Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewij
 python /opt/bot/audio_report.py | tail -n 40
 ```
 
-Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techniczne bez tytułów, adresów strumieni, tokenów i identyfikatorów użytkowników. Jest lokalny i zajmuje do 2 MiB w katalogu tymczasowym kontenera. Zapisz godzinę problemu i numer wersji z lewego górnego rogu panelu.
+Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techniczne bez tytułów, adresów strumieni, tokenów i identyfikatorów użytkowników. Jest lokalny i zajmuje do 2 MiB w katalogu tymczasowym kontenera. Zapisz godzinę problemu i numer wersji. Aby sprawdzić numer, kliknij swój awatar i wybierz **Ustawienia → Wersja aplikacji**.
 
 - `AUDIO_CONTROL` i `AUDIO_PLAYBACK_START` wskazują zmianę ustawień lub początek odtwarzania. `AUDIO_NODE_DISCONNECTED` i `AUDIO_NODE_RECOVERED` dotyczą połączenia bota z Lavalinkiem. [Wznowienie sesji](https://lavalink.dev/api/index.html#resuming) pozwala zachować odtwarzacz przez maksymalnie 60 sekund po zerwaniu tego połączenia.
 - `AUDIO_PLAYBACK_STATS` podaje co około minutę liczbę ramek, obciążenie i ping połączenia głosowego w ms, w tym najwyższy zaobserwowany wynik. `unknown` oznacza brak pomiaru. `AUDIO_VOICE_PING` sygnalizuje ping co najmniej 250 ms. Sam ping nie mierzy strat dźwięku.

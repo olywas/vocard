@@ -107,6 +107,10 @@ msgstr "Nie masz nowych wiadomości."
 msgid "Settings"
 msgstr "Ustawienia"
 
+#: templates/index.html
+msgid "App version"
+msgstr "Wersja aplikacji"
+
 #: templates/header.html:57
 msgid "Help"
 msgstr "Pomoc"

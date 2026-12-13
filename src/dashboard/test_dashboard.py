@@ -268,17 +268,23 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         for script in ("utils", "search", "library", "websocket", "objects", "action", "transformer"):
             self.assertIn(f'src="/static/js/{script}.min.js?v=dev"', html)
         self.assertIn('href="/static/css/dashboard-style.css?v=dev"', html)
-        self.assertIn('<small class="dashboard-version">dev</small>', html)
+        self.assertIn('<span class="desc">dev</span>', html)
         self.assertIn("DASHBOARD_START_FAILED", html)
         self.assertIn(reference, html)
 
-    async def test_dashboard_displays_the_same_release_as_the_assets(self):
+    async def test_release_is_shown_only_in_user_settings_and_matches_assets(self):
         await self.login()
         with patch.dict(main.app.jinja_env.globals, {"asset_version": "12.34.56"}):
-            response = await self.client.get("/", scheme="https")
-        html = await response.get_data(as_text=True)
-        self.assertIn('<small class="dashboard-version">12.34.56</small>', html)
-        self.assertIn('href="/static/css/dashboard-style.css?v=12.34.56"', html)
+            for language, label in (("pl", "Wersja aplikacji"), ("en", "App version")):
+                await self.client.get(f"/language/{language}", scheme="https")
+                response = await self.client.get("/", scheme="https")
+                html = await response.get_data(as_text=True)
+                self.assertNotIn('class="dashboard-version"', html)
+                settings = html.split('id="user-settings-page"', 1)[1].split('class="section footer"', 1)[0]
+                self.assertIn(f'<h3 class="title">{label}</h3>', settings)
+                self.assertIn('<span class="desc">12.34.56</span>', settings)
+                self.assertEqual(html.count(">12.34.56<"), 1)
+                self.assertIn('href="/static/css/dashboard-style.css?v=12.34.56"', html)
 
     async def test_startup_error_is_private_and_reported_once_per_page(self):
         await self.login()

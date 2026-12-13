@@ -1,5 +1,10 @@
 # Zmiany w tym forku
 
+## 1.1.2 · 13 grudnia 2026
+
+- Numer wersji zniknął z rogu panelu. Aby go sprawdzić, kliknij swój awatar i wybierz **Ustawienia**. Wiersz **Wersja aplikacji** znajdziesz pod wyborem koloru.
+- Odtwarzanie, logowanie i konfiguracja kontenera pozostają bez zmian.
+
 ## 1.1.1 · 13 grudnia 2026
 
 - Po chwilowej utracie połączenia z Lavalinkiem bot próbuje wznowić sesję bez ponownego rozpoczynania utworu. Gdy sesja wygasła, odtwarza stan z ostatniej znanej pozycji. Radio wraca do transmisji na żywo.

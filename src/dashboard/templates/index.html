@@ -273,7 +273,6 @@
     </head>
 
     <body>
-        <small class="dashboard-version">{{ asset_version }}</small>
         <div id="screen-loader" data-reference="{{ dashboard_reference }}">
             <div class="loader"></div>
             <div class="startup-error" role="alert" hidden>
@@ -492,6 +491,10 @@
                                 <div class="color" data-id="blue" style="background-color: #02bbff"></div>
                                 <div class="color" data-id="green" style="background-color: #00cc88"></div>
                             </div>
+                        </div>
+                        <div class="settings-row">
+                            <h3 class="title">{{ _("App version") }}</h3>
+                            <span class="desc">{{ asset_version }}</span>
                         </div>
                     </div>
                     {% include "footer.html" %}
