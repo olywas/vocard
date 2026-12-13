@@ -68,11 +68,17 @@ class IPCClient:
                             home_reads = {key: task for key, task in home_reads.items() if not task.done()}
                             reads, limit = home_reads, MAX_HOME_READS
                         key = (user_id, kind, panel_reply(payload).get("callback"))
-                        if kind == "initUser" and str(payload.get("requestId", "")).startswith("boot_") and key in reads:
-                            # The dashboard keeps one active socket per listener.
-                            previous = reads.pop(key)
-                            previous.cancel()
-                            await asyncio.gather(previous, return_exceptions=True)
+                        if kind == "initUser" and str(payload.get("requestId", "")).startswith("boot_"):
+                            # A new socket supersedes the old tab for this listener only.
+                            stale = [home_reads.pop(k) for k in list(home_reads) if k[0] == user_id]
+                            if key in reads:
+                                stale.append(reads.pop(key))
+                            if user_id in searches:
+                                stale.append(searches.pop(user_id))
+                            for task in stale:
+                                task.cancel()
+                            if stale:
+                                await asyncio.gather(*stale, return_exceptions=True)
                         if key in reads or len(reads) >= limit:
                             await self.send(panel_error(payload, "IPC_REQUEST_BUSY", "pending_reads", logger=self._logger))
                         else:

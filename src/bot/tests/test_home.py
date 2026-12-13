@@ -221,6 +221,44 @@ class HomeTests(unittest.IsolatedAsyncioTestCase):
                 listener.cancel()
                 await asyncio.gather(listener, return_exceptions=True)
 
+    async def test_new_tab_cancels_the_previous_tabs_pending_recommendations(self):
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+        incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+        client = IPCClient(self.bot)
+        client.send = outgoing.put
+        client._websocket = SimpleNamespace(receive=incoming.get)
+
+        async def slow_lookup(**kwargs):
+            if started.is_set():
+                return []
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        def enqueue(payload):
+            incoming.put_nowait(WSMessage(WSMsgType.TEXT, json.dumps(payload), None))
+
+        with (
+            patch.object(NodePool, "get_node", return_value=SimpleNamespace(_available=True, bot=self.bot, get_tracks=slow_lookup)),
+            patch.object(MongoDBHandler, "get_user", new=AsyncMock(return_value={})),
+        ):
+            listener = asyncio.create_task(client._listen())
+            try:
+                enqueue(RECOMMENDATION)
+                await asyncio.wait_for(started.wait(), 0.7)
+                enqueue({**PROFILE, "requestId": "boot_" + "a" * 32})
+                self.assertIn("data", await asyncio.wait_for(outgoing.get(), 0.7))
+                enqueue(RECOMMENDATION)
+                response = await asyncio.wait_for(outgoing.get(), 0.7)
+                self.assertNotIn("error", response)
+                self.assertTrue(stopped.is_set())
+            finally:
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
+
     async def test_slow_read_gives_control_its_own_turn_and_reports_a_busy_request(self):
         started = asyncio.Event()
         stopped = asyncio.Event()
