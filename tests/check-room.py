@@ -1,0 +1,120 @@
+"""Exercise the actual production panels, IPC and queue. No Discord login or audio."""
+import asyncio
+import os
+from contextlib import AsyncExitStack
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
+
+import aiohttp
+import original as main
+from voicelink import NodePool, Player
+
+
+HOST = "radio.example.org"
+BASE = "http://127.0.0.1:8080"
+BOT = "123456789012345678"
+GUILD = "123456789012345679"
+LISTENERS = {"test-only": "323456789012345678", "test-other": "423456789012345678"}
+
+
+async def receive(ws, op):
+    data = await ws.receive_json(timeout=14)
+    assert data.get("op") == op, (op, data.get("op"))
+    return data
+
+
+async def login(client, stack, code):
+    headers = {"Host": HOST}
+    async with client.get(BASE + "/login", headers=headers, allow_redirects=False) as response:
+        assert response.status == 302
+        state = parse_qs(urlsplit(response.headers["Location"]).query)["state"][0]
+        headers["Cookie"] = "__Host-vocard_session=" + response.cookies["__Host-vocard_session"].value
+    async with client.get(BASE + "/callback", params={"state": state, "code": code},
+                          headers=headers, allow_redirects=False) as response:
+        assert response.status == 302, response.status
+        headers["Cookie"] = "__Host-vocard_session=" + response.cookies["__Host-vocard_session"].value
+    async with client.get(BASE + "/", headers=headers, allow_redirects=False) as response:
+        html = await response.text()
+        assert response.status == 200 and '<html lang="pl">' in html
+        assert 'id="search-source"' in html and "search.min.js" in html
+    ws = await stack.enter_async_context(client.ws_connect(BASE + "/ws_user", headers=headers, origin="https://" + HOST))
+    assert (await receive(ws, "initBot"))["botId"] == BOT
+    await ws.send_json({"op": "updateSelectedBot", "botId": BOT})
+    assert (await receive(ws, "initUser"))["userId"] == LISTENERS[code]
+    state = await receive(ws, "initPlayer")
+    assert state["guildId"] == GUILD and not state["tracks"]
+    return ws
+
+
+async def search(ws, query, source):
+    await ws.send_json({"op": "getTracks", "callback": "search-result-tracks", "source": source,
+                        "query": query, "requestId": 1})
+    data = await receive(ws, "getTracks")
+    assert data["requestId"] == 1 and data["tracks"], data.get("errors", {})
+    assert data["errors"] == ({"spotify": "SEARCH_SPOTIFY_UNCONFIGURED"} if source == "both" else {})
+    return data["tracks"][0]
+
+
+def create_player(bot):
+    channel = SimpleNamespace(name="Test", members=[])
+    for user_id in LISTENERS.values():
+        channel.members.append(SimpleNamespace(
+            id=int(user_id), name="Listener-" + user_id[0], bot=False, display_avatar=SimpleNamespace(url=""),
+            voice=SimpleNamespace(channel=channel), guild_permissions=SimpleNamespace(manage_guild=False)))
+    members = {member.id: member for member in channel.members}
+    guild = channel.guild = SimpleNamespace(id=int(GUILD), name="Test", get_member=members.get)
+    bot.get_guild = lambda guild_id: guild if guild_id == guild.id else None
+    ctx = SimpleNamespace(author=channel.members[0])
+    player = guild.voice_client = Player(bot, channel, ctx, {})
+
+    # Keep the real queue, replacing only the start of actual voice playback.
+    async def start_silently():
+        player._is_connected = True
+        player._current = player.queue.get()
+
+    player.do_next = start_silently
+    return player
+
+
+async def run():
+    config = main.bot_config
+    assert str(config.guild_id) == GUILD and str(config.client_id) == BOT
+    assert os.environ["TOKEN"] == "fixture-no-discord" and os.environ["VOCARD_DOMAIN"] == HOST
+    async with main.bot as bot, AsyncExitStack() as stack:
+        bot._connection.user = SimpleNamespace(id=config.client_id, display_name="Test", display_avatar=SimpleNamespace(url=""))
+        bot.change_presence = AsyncMock()
+        bot.tree.sync = AsyncMock(return_value=[])
+        bot.wait_until_ready = AsyncMock()
+        await bot.setup_hook()
+        for _ in range(60):
+            if bot.ipc_client.is_connected and NodePool._nodes.get("DEFAULT") and NodePool._nodes["DEFAULT"].is_connected:
+                break
+            await asyncio.sleep(.2)
+        assert bot.ipc_client.is_connected and NodePool.get_node().is_connected
+        player = create_player(bot)
+        client = await stack.enter_async_context(aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()))
+        sockets = [await login(client, stack, code) for code in LISTENERS]
+        first, second = await asyncio.gather(
+            search(sockets[0], "Daft Punk One More Time", "both"),
+            search(sockets[1], "The Weeknd Blinding Lights", "youtube-music"),
+        )
+        assert first != second
+        for ws, uid, track in zip(sockets, LISTENERS.values(), (first, second)):
+            await ws.send_json({"op": "addTracks", "tracks": [track], "type": "addToQueue"})
+            for observer in sockets:
+                event = await receive(observer, "addTrack")
+                assert event["tracks"] == [track] and event["requesterId"] == uid
+        assert player.current.track_id == first and player.queue._position == 1
+        for observer in sockets:
+            await observer.send_json({"op": "initPlayer"})
+            state = await receive(observer, "initPlayer")
+            assert state["currentQueuePosition"] == 1
+            assert [(row["trackId"], row["requesterId"]) for row in state["tracks"]] == list(
+                zip((first, second), LISTENERS.values()))
+        print("OK: 2 sessions, nginx, Discord fixture, WebSocket, IPC, actual Lavalink searches, queue and requesters.")
+        # Let the external runner check the listener addresses and restart behavior.
+        await asyncio.sleep(240)
+
+
+asyncio.run(run())

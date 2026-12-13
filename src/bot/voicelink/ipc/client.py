@@ -1,0 +1,136 @@
+import asyncio
+import logging
+from contextlib import suppress
+
+import aiohttp
+from discord.ext import commands
+
+from voicelink.config import Config
+from voicelink.panel_search import empty_artist_reply
+from .methods import ipc_user_id, process_methods
+
+
+MAX_PANEL_SEARCHES = 4
+MAX_ARTIST_LOOKUPS = 2
+
+
+class IPCClient:
+    def __init__(
+        self,
+        bot: commands.Bot,
+        host: str = "localhost",
+        port: int = 0,
+        password: str = "",
+        heartbeat: int = 30,
+        secure: bool = False,
+        **kwargs,
+    ) -> None:
+        self._bot = bot
+        self._heartbeat = heartbeat
+        self._is_connected = False
+        self._logger = logging.getLogger("vocard.ipc_client")
+        self._websocket_url = f"{'wss' if secure else 'ws'}://{host}:{port}/ws_bot"
+        self._websocket: aiohttp.ClientWebSocketResponse | None = None
+        self._task: asyncio.Task | None = None
+        self._headers = {
+            "Authorization": password,
+            "User-Id": str(bot.user.id),
+            "Client-Version": Config().version,
+        }
+
+    async def _listen(self) -> None:
+        searches = {}
+        artist_lookups = set()
+        try:
+            while True:
+                message = await self._websocket.receive()
+                if message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                    return
+                if message.type != aiohttp.WSMsgType.TEXT:
+                    continue
+                try:
+                    payload = message.json()
+                except ValueError:
+                    self._logger.warning("IPC_MESSAGE_INVALID_JSON version=%s", Config().version)
+                    continue
+                if isinstance(payload, dict):
+                    op = payload.get("op")
+                    callback = payload.get("callback")
+                    if op == "getTracks" and callback == "current-artist" and ipc_user_id(payload) is not None:
+                        artist_lookups = {task for task in artist_lookups if not task.done()}
+                        if len(artist_lookups) >= MAX_ARTIST_LOOKUPS:
+                            await self.send(empty_artist_reply(payload))
+                        else:
+                            artist_lookups.add(asyncio.create_task(self._run_panel_search(payload)))
+                        continue
+                    is_panel_search = op == "getTracks" and callback == "search-result-tracks" and "source" in payload
+                    user_id = ipc_user_id(payload) if is_panel_search or op == "closeConnection" else None
+                    if user_id is not None:
+                        searches = {uid: task for uid, task in searches.items() if not task.done()}
+                        if previous := searches.pop(user_id, None):
+                            previous.cancel()
+                            await asyncio.gather(previous, return_exceptions=True)
+                        if is_panel_search:
+                            if len(searches) >= MAX_PANEL_SEARCHES:
+                                await self.send({"op": "rateLimited", "userId": str(user_id)})
+                            else:
+                                searches[user_id] = asyncio.create_task(self._run_panel_search(payload))
+                            continue
+                await process_methods(self, self._bot, payload)
+        finally:
+            tasks = (*searches.values(), *artist_lookups)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _run_panel_search(self, payload: dict) -> None:
+        try:
+            await process_methods(self, self._bot, payload)
+        except Exception as error:
+            self._logger.error("IPC_PANEL_SEARCH_TASK_FAILED version=%s error=%s", Config().version, type(error).__name__)
+
+    async def send(self, data: dict) -> None:
+        if not self.is_connected:
+            return
+        try:
+            await self._websocket.send_json(data)
+        except (aiohttp.ClientConnectionError, ConnectionResetError) as error:
+            self._logger.warning("IPC_SEND_DISCONNECTED version=%s error=%s", Config().version, type(error).__name__)
+            await self._websocket.close()
+
+    async def _run(self) -> None:
+        await self._bot.wait_until_ready()
+        async with aiohttp.ClientSession() as session:
+            while True:
+                try:
+                    self._websocket = await asyncio.wait_for(
+                        session.ws_connect(self._websocket_url, headers=self._headers, heartbeat=self._heartbeat),
+                        timeout=10,
+                    )
+                    self._is_connected = True
+                    self._logger.info("Connected to dashboard.")
+                    await self._listen()
+                except (aiohttp.ClientError, OSError, TimeoutError) as error:
+                    self._logger.warning("IPC_CONNECTION_FAILED version=%s error=%s", Config().version, type(error).__name__)
+                finally:
+                    self._is_connected = False
+                    if self._websocket:
+                        await self._websocket.close()
+                        self._websocket = None
+                await asyncio.sleep(10)
+
+    async def connect(self) -> None:
+        if not self._task or self._task.done():
+            self._task = asyncio.create_task(self._run())
+
+    async def disconnect(self) -> None:
+        if self._task:
+            self._task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+
+    @property
+    def is_connected(self) -> bool:
+        return bool(self._is_connected and self._websocket and not self._websocket.closed)

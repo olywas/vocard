@@ -1,0 +1,326 @@
+import asyncio
+import json
+import os
+import re
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from quart.testing import WebsocketResponseError
+from quart.testing.connections import WebsocketDisconnectError
+
+ORIGIN = "https://panel.example.test"
+GUILD_ID = "123456789012345600"
+OTHER_GUILD = "223456789012345678"
+USER_ID = "323456789012345678"
+BOT_ID = "423456789012345678"
+ACCESS_TOKEN = "fixture-discord-access-token"
+BOT_PASSWORD = "fixture-internal-password"
+
+with patch.dict(os.environ, {
+    "VOCARD_GUILD_ID": GUILD_ID,
+    "PASSWORD": BOT_PASSWORD,
+    "CLIENT_ID": BOT_ID,
+    "CLIENT_SECRET_ID": "fixture-discord-client-secret",
+    "SECRET_KEY": "fixture-quart-secret-for-integration-tests",
+    "REDIRECT_URL": f"{ORIGIN}/callback",
+}):
+    import main
+    from objects import BotPool, UserPool
+
+
+class DashboardTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.enterContext(patch.object(main, "pending_logins", {}))
+        self.enterContext(patch.object(UserPool, "_users", {}))
+        self.enterContext(patch.object(UserPool, "_sessions", {}))
+        self.enterContext(patch.object(BotPool, "_bots", {}))
+        self.client = main.app.test_client()
+        self.guilds = [{
+            "id": GUILD_ID, "name": "Test server", "icon": None, "banner": None,
+            "owner": False, "permissions": "32",
+        }, {
+            "id": OTHER_GUILD, "name": "Different server", "icon": None, "banner": None,
+            "owner": True, "permissions": "1275593889",
+        }]
+
+        async def discord_api(url, method="GET", data=None, headers=None):
+            self.discord_calls.append((url, method))
+            if url.endswith("/oauth2/token") and method == "POST":
+                self.assertEqual(data["redirect_uri"], f"{ORIGIN}/callback")
+                return {"access_token": ACCESS_TOKEN, "token_type": "Bearer", "expires_in": 3600,
+                        "scope": "identify guilds", "refresh_token": "fixture-discord-refresh-token"}
+            if headers == {"Authorization": f"Bearer {ACCESS_TOKEN}"}:
+                if url.endswith("/users/@me"):
+                    return {"id": USER_ID, "global_name": "Test Listener", "username": "listener",
+                            "avatar": "fixture-avatar", "locale": "en-US"}
+                if url.endswith("/users/@me/guilds"):
+                    return self.guilds
+            raise AssertionError(f"Nieoczekiwane żądanie testowe {method} {url}")
+
+        self.discord_calls = []
+        self.enterContext(patch.object(main, "requests_api", side_effect=discord_api))
+
+    async def begin_login(self, client=None):
+        client = client or self.client
+        response = await client.get("/login", scheme="https")
+        self.assertEqual(response.status_code, 302)
+        query = parse_qs(urlsplit(response.location).query)
+        return response, query
+
+    async def finish_login(self, state, client=None):
+        client = client or self.client
+        return await client.get("/callback", scheme="https", query_string={
+            "code": "fixture-authorization-code", "state": state, "iss": "https://discord.com",
+        })
+
+    async def login(self):
+        _, query = await self.begin_login()
+        self.assertIn("state", query)
+        response = await self.finish_login(query["state"][0])
+        self.assertEqual(response.status_code, 302)
+        return response
+
+    async def test_login_redirect_uses_random_state_and_secure_cookie(self):
+        first, query = await self.begin_login()
+        _, second_query = await self.begin_login()
+        self.assertEqual(query["redirect_uri"], [f"{ORIGIN}/callback"])
+        self.assertEqual(query["scope"], ["identify guilds"])
+        self.assertIn("state", query)
+        self.assertNotEqual(query["state"], second_query["state"])
+        cookie = first.headers["Set-Cookie"]
+        for attribute in ("Secure", "HttpOnly", "SameSite=Lax", "Path=/"):
+            self.assertIn(attribute, cookie)
+
+    async def test_panel_defaults_to_polish_with_an_english_discord_profile(self):
+        await self.login()
+        home = await self.client.get("/", scheme="https")
+        self.assertIn('<html lang="pl">', await home.get_data(as_text=True))
+
+    async def test_shared_search_controls_render_in_polish_and_english(self):
+        await self.login()
+        home = await self.client.get("/", scheme="https")
+        html = await home.get_data(as_text=True)
+        self.assertIn('id="search-source" aria-label="Źródło wyszukiwania"', html)
+        self.assertRegex(html, r'<select[^>]*id="search-source"[^>]*>\s*<option value="both">YouTube \+ Spotify</option>')
+        for source in ("youtube", "youtube-music", "spotify"):
+            self.assertIn(f'<option value="{source}">', html)
+        self.assertIn('/static/js/search.min.js', html)
+        await self.client.get("/language/en", scheme="https")
+        home = await self.client.get("/", scheme="https")
+        self.assertIn('id="search-source" aria-label="Search source"', await home.get_data(as_text=True))
+
+    async def test_manual_language_survives_sign_out_and_another_login(self):
+        await self.login()
+        selected = await self.client.get("/language/en", scheme="https")
+        self.assertEqual(selected.status_code, 302)
+        home = await self.client.get("/", scheme="https")
+        html = await home.get_data(as_text=True)
+        self.assertIn('<html lang="en">', html)
+        csrf = re.search(r'name="csrf_token" value="([^"]+)"', html)[1]
+        await self.client.post("/logout", scheme="https", form={"csrf_token": csrf})
+        await self.login()
+        home = await self.client.get("/", scheme="https")
+        self.assertIn('<html lang="en">', await home.get_data(as_text=True))
+
+    async def test_translation_round_trips_as_json_inside_the_script(self):
+        await self.login()
+        translation = 'Tekst "z cytatem", ukośnikiem \\ i <znakiem>\noraz nową linią'
+        with patch.dict(main.app.jinja_env.globals, {"_": lambda text: translation if text == "Cancel" else text}):
+            home = await self.client.get("/", scheme="https")
+        html = await home.get_data(as_text=True)
+        encoded = re.search(r"^\s*cancel: (.*),$", html, re.MULTILINE)[1]
+        self.assertNotIn("<", encoded)
+        self.assertEqual(json.loads(encoded), translation)
+
+    async def test_callback_requires_an_oauth_flow_in_the_same_browser(self):
+        _, query = await self.begin_login()
+        response = await self.finish_login(query.get("state", [""])[0], main.app.test_client())
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.discord_calls, [])
+
+    async def test_callback_consumes_state_once(self):
+        _, query = await self.begin_login()
+        state = query.get("state", [""])[0]
+        response = await self.finish_login(state)
+        self.assertEqual(response.status_code, 302)
+        repeated = await self.finish_login(state)
+        self.assertEqual(repeated.status_code, 400)
+        token_calls = [url for url, _ in self.discord_calls if url.endswith("/oauth2/token")]
+        self.assertEqual(len(token_calls), 1)
+
+    async def test_callback_limits_access_to_the_configured_guild(self):
+        self.guilds.pop(0)
+        _, query = await self.begin_login()
+        response = await self.finish_login(query.get("state", [""])[0])
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue((await self.client.get("/", scheme="https")).location.endswith("/login"))
+
+    async def test_successful_login_keeps_discord_token_out_of_browser_session(self):
+        response = await self.login()
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        async with self.client.session_transaction() as browser_session:
+            self.assertNotIn("discord_token", browser_session)
+            self.assertNotIn(ACCESS_TOKEN, browser_session.values())
+        home = await self.client.get("/", scheme="https")
+        self.assertEqual(home.status_code, 200)
+        html = await home.get_data(as_text=True)
+        self.assertIn('href="/source.zip"', html)
+        self.assertNotIn(ACCESS_TOKEN, html)
+
+    async def test_user_websocket_requires_a_dashboard_session(self):
+        with self.assertRaises(WebsocketResponseError) as rejected:
+            async with self.client.websocket("/ws_user", headers={"Origin": ORIGIN}) as socket:
+                await asyncio.wait_for(socket.receive(), timeout=1)
+        self.assertEqual(rejected.exception.response.status_code, 403)
+
+    async def test_signing_out_invalidates_the_server_session(self):
+        await self.login()
+        home = await self.client.get("/", scheme="https")
+        html = await home.get_data(as_text=True)
+        match = re.search(r'name="csrf_token" value="([^"]+)"', html)
+        self.assertIsNotNone(match)
+        response = await self.client.post("/logout", scheme="https", form={"csrf_token": match[1]})
+        self.assertEqual(response.status_code, 302)
+        home = await self.client.get("/", scheme="https")
+        self.assertTrue(home.location.endswith("/login"))
+
+    async def test_dashboard_sends_a_fresh_script_nonce_on_each_response(self):
+        await self.login()
+        first = await self.client.get("/", scheme="https")
+        second = await self.client.get("/", scheme="https")
+        first_policy = first.headers.get("Content-Security-Policy", "")
+        self.assertRegex(first_policy, r"script-src 'nonce-[A-Za-z0-9_=-]+' 'strict-dynamic'")
+        nonce = re.search(r"'nonce-([^']+)'", first_policy)[1]
+        html = await first.get_data(as_text=True)
+        script_nonces = re.findall(r'<script\b[^>]*\bnonce="([^"]+)"', html)
+        self.assertEqual(len(script_nonces), len(re.findall(r"<script\b", html)))
+        self.assertEqual(set(script_nonces), {nonce})
+        self.assertNotEqual(first_policy, second.headers.get("Content-Security-Policy"))
+
+    async def test_dashboard_starts_offline_and_serves_health(self):
+        async with main.app.test_app() as application:
+            response = await application.test_client().get("/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(await response.get_json(), {"status": "ok"})
+
+    async def test_ipc_readiness_tracks_only_the_configured_bot_across_reconnections(self):
+        self.assertEqual((await self.client.get("/internal/ready")).status_code, 503)
+        wrong_bot = "523456789012345678"
+        with patch.object(main.SETTINGS, "client_id", int(BOT_ID)):
+            for bot_id, expected_status in ((wrong_bot, 503), (BOT_ID, 200), (BOT_ID, 200)):
+                headers = {"Authorization": BOT_PASSWORD, "User-Id": bot_id, "Client-Version": "v2.7.2"}
+                async with self.client.websocket("/ws_bot", headers=headers):
+                    async with asyncio.timeout(1):
+                        while BotPool.get(bot_id) is None:
+                            await asyncio.sleep(0.001)
+                    self.assertEqual((await self.client.get("/internal/ready")).status_code, expected_status)
+                async with asyncio.timeout(1):
+                    while BotPool.get(bot_id) is not None:
+                        await asyncio.sleep(0.001)
+                self.assertEqual((await self.client.get("/internal/ready")).status_code, 503)
+        self.assertEqual(self.discord_calls, [])
+
+    async def test_signing_out_closes_the_active_socket(self):
+        await self.login()
+        html = await (await self.client.get("/", scheme="https")).get_data(as_text=True)
+        csrf = re.search(r'name="csrf_token" value="([^"]+)"', html)[1]
+        async with self.client.websocket("/ws_user", headers={"Origin": ORIGIN}) as browser:
+            async with asyncio.timeout(1):
+                while not browser.accepted:
+                    await asyncio.sleep(0.001)
+            await self.client.post("/logout", scheme="https", form={"csrf_token": csrf})
+            with self.assertRaises(WebsocketDisconnectError):
+                await asyncio.wait_for(browser.receive(), timeout=1)
+
+    async def test_second_tab_replaces_the_first_with_a_distinct_close_code(self):
+        await self.login()
+        headers = {"Origin": ORIGIN}
+        async with self.client.websocket("/ws_user", headers=headers) as first:
+            async with asyncio.timeout(1):
+                while not first.accepted:
+                    await asyncio.sleep(0.001)
+            async with self.client.websocket("/ws_user", headers=headers) as second:
+                with self.assertRaises(WebsocketDisconnectError) as closed:
+                    await asyncio.wait_for(first.receive(), timeout=1)
+                self.assertEqual(closed.exception.args, (4001,))
+                self.assertTrue(second.accepted)
+
+    async def test_dashboard_rechecks_membership_on_an_open_socket(self):
+        with patch.object(main, "MEMBERSHIP_TTL", 0.1):
+            await self.login()
+            async with self.client.websocket("/ws_user", headers={"Origin": ORIGIN}) as browser:
+                async with asyncio.timeout(1):
+                    while not browser.accepted:
+                        await asyncio.sleep(0.001)
+                self.guilds.pop(0)
+                with self.assertRaises(WebsocketDisconnectError):
+                    await asyncio.wait_for(browser.receive(), timeout=1)
+        response = await self.client.get("/", scheme="https")
+        self.assertTrue(response.location.endswith("/login"))
+
+    async def test_logged_in_user_websocket_requires_the_configured_origin(self):
+        await self.login()
+        with self.assertRaises(WebsocketResponseError) as rejected:
+            async with self.client.websocket("/ws_user") as socket:
+                await asyncio.wait_for(socket.receive(), timeout=1)
+        self.assertEqual(rejected.exception.response.status_code, 403)
+
+    async def test_bot_websocket_requires_complete_private_ipc_headers(self):
+        with self.assertRaises(WebsocketResponseError) as rejected:
+            async with self.client.websocket("/ws_bot", headers={"Authorization": BOT_PASSWORD,
+                                                                 "User-Id": BOT_ID}) as socket:
+                await asyncio.wait_for(socket.receive(), timeout=1)
+        self.assertEqual(rejected.exception.response.status_code, 403)
+
+    async def test_valid_bot_and_browser_exchange_normal_ipc_messages(self):
+        await self.login()
+        bot_headers = {"Authorization": BOT_PASSWORD, "User-Id": BOT_ID, "Client-Version": "v2.7.2"}
+        async with self.client.websocket("/ws_bot", headers=bot_headers) as bot:
+            async with asyncio.timeout(1):
+                while not bot.accepted:
+                    await asyncio.sleep(0.001)
+            async with self.client.websocket("/ws_user", headers={"Origin": ORIGIN}) as browser:
+                self.assertEqual(await asyncio.wait_for(bot.receive_json(), timeout=1),
+                                 {"op": "initBot", "userId": USER_ID})
+                await bot.send_json({"op": "initBot", "userId": USER_ID, "botId": BOT_ID})
+                self.assertEqual((await asyncio.wait_for(browser.receive_json(), timeout=1))["botId"], BOT_ID)
+                await browser.send_json({"op": "updateSelectedBot", "botId": BOT_ID})
+                for op in ("initUser", "initPlayer"):
+                    self.assertEqual(await asyncio.wait_for(bot.receive_json(), timeout=1),
+                                     {"op": op, "userId": USER_ID})
+                search = {
+                    "op": "getTracks", "callback": "search-result-tracks", "query": "Bogurodzica",
+                    "source": "both", "requestId": 1,
+                }
+                await browser.send_json(search)
+                self.assertEqual(await asyncio.wait_for(bot.receive_json(), timeout=1),
+                                 {**search, "userId": USER_ID})
+                results = {
+                    "op": "getTracks", "callback": "search-result-tracks", "requestId": 1,
+                    "tracks": ["test-track"], "errors": {"spotify": "SEARCH_SPOTIFY_UNCONFIGURED"},
+                    "userId": USER_ID,
+                }
+                await bot.send_json(results)
+                self.assertEqual(await asyncio.wait_for(browser.receive_json(), timeout=1), results)
+                await browser.send_json({"op": "getMutualGuilds"})
+                message = await asyncio.wait_for(bot.receive_json(), timeout=1)
+                self.assertEqual(message["op"], "getMutualGuilds")
+                self.assertEqual(message["guilds"], {
+                    GUILD_ID: {"name": "Test server", "avatar": None, "banner": None},
+                })
+                await bot.send_json({
+                    "op": "updatePlaylist", "userId": USER_ID, "status": "created",
+                    "msg": "You have created 'Radio' playlist.",
+                    "msgId": "You have created '{0}' playlist.", "msgArgs": ["Radio"],
+                })
+                translated = await asyncio.wait_for(browser.receive_json(), timeout=1)
+                self.assertIn("Radio", translated["msg"])
+                self.assertIn("playlistę", translated["msg"])
+                await browser.send_json({"op": "getSettings", "guildId": int(GUILD_ID)})
+                self.assertEqual(await asyncio.wait_for(bot.receive_json(), timeout=1),
+                                 {"op": "getSettings", "userId": USER_ID, "guildId": GUILD_ID})
+
+
+if __name__ == "__main__":
+    unittest.main()

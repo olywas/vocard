@@ -1,0 +1,18 @@
+services:
+  vocard-web:
+    image: ghcr.io/olywas/vocard:latest
+    pull_policy: always
+    restart: unless-stopped
+    stop_grace_period: 45s
+    environment:
+      VOCARD_DOMAIN: ""         # np. muzyka.example.org
+      VOCARD_GUILD_ID: ""       # ID serwera Discord
+      VOCARD_CLIENT_ID: ""      # Application ID
+      VOCARD_CLIENT_SECRET: ""
+      VOCARD_TOKEN: ""
+    volumes:
+      - /mnt/POOL/vocard:/config  # Twój prywatny katalog na NAS
+networks:
+  default:
+    external: true
+    name: vocard-newt  # Nazwa istniejącej sieci Newta

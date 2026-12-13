@@ -1,0 +1,12 @@
+discord.py==2.7.1
+motor==3.7.1
+pymongo==4.20.3
+dnspython==2.9.2
+tldextract==5.4.0
+validators==0.36.0
+humanize==4.17.0
+beautifulsoup4==4.15.0
+psutil==7.2.2
+aiohttp==3.14.5
+python-dotenv==1.2.4
+requests==2.34.2

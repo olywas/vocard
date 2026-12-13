@@ -1,0 +1,23 @@
+# Zmiany w tym forku
+
+## 1.0.0 · 13 grudnia 2026
+
+Pierwsze łączne wydanie bota, panelu i instalacji TrueNAS. Wersja dotyczy forka. [Źródła i licencje](NOTICE.md).
+
+### Panel i odtwarzanie
+
+- Uzupełniono polskie tłumaczenia panelu i poprawiono odmianę liczby mnogiej. Polski jest domyślnym językiem WWW. Użytkownik może zmienić język w swoim profilu. Zachowano osobny wybór języka wiadomości bota, w tym polski dostępny w pierwowzorze.
+- Wspólna wyszukiwarka pyta równolegle YouTube i Spotify. Można ograniczyć źródło lub wybrać YouTube Music. Panel pokazuje wyniki dostępnego źródła także przy błędzie drugiego.
+- Dodano oznaczenia źródeł, miniatury, częściowe wyniki oraz ochronę przed nadpisaniem nowego zapytania starszą odpowiedzią.
+- Panel przypisuje dodany utwór do konta z sesji Discorda. Osoby współdzielą kolejkę serwera. Po wznowieniu połączenia panel pobiera bieżący stan.
+- Strumienie radiowe są dostępne przez pełne adresy z listy administratora. Spotify służy do wyszukiwania metadanych. Dopasowanie nagrania może dać inną wersję utworu.
+
+### Dostęp i utrzymanie
+
+- Jedna instalacja obsługuje jeden serwer. Panel weryfikuje członkostwo i stan OAuth. Bot sprawdza uprawnienia po stronie serwera. Dodano kontrolę pochodzenia połączeń WebSocket, wygasanie sesji i bezpieczniejsze wyświetlanie danych utworów.
+- Użytkownicy mają dostęp do panelu przez nginx. Połączenie bota z panelem pozostaje wewnętrzne. Uruchomienie nie wymaga usługi aktualizacji autora pierwowzoru.
+- Jedna usługa Compose, jeden obraz `latest`, jeden katalog danych. Wewnątrz działają bot, panel, nginx, MongoDB, Lavalink i moduł YouTube. Hasła wewnętrzne powstają lokalnie. Baza ma osobnego użytkownika aplikacji.
+- Dodano kontrole gotowości, nadzór procesów, zamykanie po sygnale i blokadę równoczesnego użycia jednego katalogu przez dwie instancje.
+- Dodano przykłady dla dwóch trybów Newta, testy konfiguracji, panelu i bota oraz procedurę publikacji do GitHub Container Registry.
+
+Instalacja zaczyna się od pustego katalogu. Nie ma automatycznej migracji wolumenów z innych instalacji Vocarda.

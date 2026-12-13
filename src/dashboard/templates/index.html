@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="{{ language.replace('_', '-') }}">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+        <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='img/favicon.ico') }}" />
+
+        <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard-style.css') }}" />
+
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
+        <link
+            href="https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,100;0,300;0,400;0,500;0,700;0,900;1,100;1,300;1,400;1,500;1,700;1,900&display=swap"
+            rel="stylesheet"
+        />
+
+        <script nonce="{{ csp_nonce }}"
+            src="https://code.jquery.com/jquery-3.7.1.min.js"
+            integrity="sha256-/JqT3SQfawRcv/BIHPThkBvs0OEvtFFmqPF/lYI/Cxo="
+            crossorigin="anonymous"
+        ></script>
+
+        <script nonce="{{ csp_nonce }}" src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js" integrity="sha384-DgmC6Xe2bSN2WjTDXzWYbUbxyhNP+NNkGDR/g78pCXV7E7rcVTGxVg0uIVCUUcBc" crossorigin="anonymous"></script>
+        <script nonce="{{ csp_nonce }}" src="https://cdn.jsdelivr.net/npm/jquery-sortablejs@1.0.1/jquery-sortable.js" integrity="sha384-fiwnldEx3f/C34snmbY8IsmkA2kCPWltZwgk9VycWm5saZQ9UP3njNfXtHm9jdMM" crossorigin="anonymous"></script>
+
+        <script nonce="{{ csp_nonce }}"
+            src="https://cdnjs.cloudflare.com/ajax/libs/color-thief/2.4.0/color-thief.min.js"
+            integrity="sha512-r2yd2GP87iHAsf2K+ARvu01VtR7Bs04la0geDLbFlB/38AruUbA5qfmtXwXx6FZBQGJRogiPtEqtfk/fnQfaYA=="
+            crossorigin="anonymous"
+            referrerpolicy="no-referrer"
+        ></script>
+
+        <link
+            rel="stylesheet"
+            href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
+            integrity="sha512-Evv84Mr4kqVGRNSgIGL/F/aIDqQb7xQ2vcrdIwxfjThSH8CSR7PBEakCr51Ck+w+/U6swU2Im1vVX0SVk9ABhg=="
+            crossorigin="anonymous"
+            referrerpolicy="no-referrer"
+        />
+
+        <script nonce="{{ csp_nonce }}">
+            // One fallback for dynamic covers, without inline event attributes.
+            document.addEventListener("error", event => {
+                const image = event.target
+                if (!(image instanceof HTMLImageElement) || image.dataset.replaced) return
+                image.dataset.replaced = "1"
+                image.src = image.dataset.fallback || "/static/img/notFound.png"
+            }, true)
+            const localeTexts = {
+                cancel: {{ _('Cancel') | tojson }},
+                confirm: {{ _('Confirm') | tojson }},
+                accept: {{ _('Accept') | tojson }},
+                copyLink: {{ _('Link copied to clipboard') | tojson }},
+                addTrack: {{ _('Added {0} into the queue.') | tojson }},
+                addMultipleTrack: {{ _('Added {0} songs into the queue.') | tojson }},
+                paused: {{ _('Paused the player.') | tojson }},
+                resumed: {{ _('Resumed the player.') | tojson }},
+                forward: {{ _('Forward the player to {0}.') | tojson }},
+                rewind: {{ _('Rewind the player to {0}.') | tojson }},
+                volume: {{ _('Set volume to {0}.') | tojson }},
+                swapTrack: {{ _('{0} and {1} are swapped.') | tojson }},
+                moveTrack: {{ _('Moved {0} to {1}.') | tojson }},
+                shuffleTracks: {{ _('Shuffled the {0}') | tojson }},
+                repeatTrack: {{ _('The repeat mode has been set to {0}') | tojson }},
+                removeTrack: {{ _('Removed {0} from the queue.') | tojson }},
+                removeMultiple: {{ _('Removed {0} tracks from the queue.') | tojson }},
+                clearQueue: {{ _('Cleared {0} list.') | tojson }},
+                autoplay: {{ _('Autoplay mode is now {0}.') | tojson }},
+                enabled: {{ _('enabled') | tojson }},
+                disabled: {{ _('disabled') | tojson }},
+                resultsFoundCount: {{ _('Results found') | tojson }},
+                search: {
+                    results: {{ _('Search results') | tojson }},
+                    loading: {{ _('Searching for tracks…') | tojson }},
+                    connecting: {{ _('Connecting to the player. Try again in a moment.') | tojson }},
+                    empty: {{ _('No tracks found. Try a different title or paste a link.') | tojson }},
+                    link: {{ _('Link') | tojson }},
+                    sourceError: {{ _('{0}: {1}') | tojson }},
+                    errors: {
+                        SEARCH_INVALID_QUERY: {{ _('Enter a track title or paste a valid music link.') | tojson }},
+                        SEARCH_SPOTIFY_UNCONFIGURED: {{ _('Spotify search is unavailable on this installation.') | tojson }},
+                        SEARCH_SOURCE_FAILED: {{ _('Search is unavailable. Try again later.') | tojson }},
+                        SEARCH_TIMEOUT: {{ _('The search took too long. Try again.') | tojson }},
+                        SEARCH_RATE_LIMIT: {{ _('Too many requests (HTTP 429). Try again later.') | tojson }},
+                    },
+                },
+                songs: {{ _('Songs') | tojson }},
+                live: {{ _('LIVE') | tojson }},
+                untitled: {{ _('Untitled') | tojson }},
+                spaceKey: {{ _('Space') | tojson }},
+                moreMembers: {{ _('{0} more') | tojson }},
+                play: {{ _('Play') | tojson }},
+                pause: {{ _('Pause') | tojson }},
+                queueLabels: {
+                    queue: {{ _('Playback queue') | tojson }},
+                    history: {{ _('Playback history') | tojson }},
+                },
+                repeatModes: {
+                    off: {{ _('Repeat off') | tojson }},
+                    track: {{ _('Repeat one track') | tojson }},
+                    queue: {{ _('Repeat queue') | tojson }},
+                },
+                errors: {
+                    selectBotError: {{ _('You are not able to select this bot!') | tojson }},
+                    noPlayerError: {{ _('You need to connect a bot in order to perform this action.') | tojson }},
+                    noInboxMessage: {{ _('No message for you at this time.') | tojson }},
+                    noEnoughTrackToShuffle: {{ _('Add more songs to the queue before shuffling.') | tojson }},
+                },
+                shortcuts: {
+                    title: {{ _('Keyboard Shortcuts') | tojson }},
+                    description: {{ _('Quick access to common actions') | tojson }},
+                    close: {{ _('Close') | tojson }},
+                    categories: {
+                        navigation: {{ _('Navigation') | tojson }},
+                        playbackControls: {{ _('Playback Controls') | tojson }},
+                        queueManagement: {{ _('Queue Management') | tojson }},
+                    },
+                    items: {
+                        showShortcuts: {{ _('Show keyboard shortcuts') | tojson }},
+                        focusSearch: {{ _('Focus search bar') | tojson }},
+                        playPause: {{ _('Play/Pause') | tojson }},
+                        forward10s: {{ _('Forward 10 seconds') | tojson }},
+                        rewind10s: {{ _('Rewind 10 seconds') | tojson }},
+                        previousTrack: {{ _('Previous track') | tojson }},
+                        nextTrack: {{ _('Next track') | tojson }},
+                        toggleRepeat: {{ _('Toggle repeat mode') | tojson }},
+                        toggleShuffle: {{ _('Toggle shuffle') | tojson }},
+                    },
+                },
+                track: {
+                    track: {{ _('Track') | tojson }},
+                    title: {{ _('Recommendation for this song') | tojson }},
+                    description: {{ _('Based on your song your picked') | tojson }},
+                },
+                playlist: {
+                    variable: {
+                        name: {{ _('Playlist name') | tojson }},
+                        namePlaceholder: {{ _('e.g. My playlist') | tojson }},
+                        type: {{ _('Playlist type') | tojson }},
+                        standard: {{ _('Standard Playlist') | tojson }},
+                        online: {{ _('Online Playlist') | tojson }},
+                        url: {{ _('Playlist Url') | tojson }},
+                        urlPlaceholder: {{ _('e.g. Youtube or Spotify playlist url') | tojson }},
+                        create: {{ _('Create') | tojson }},
+                        delete: {{ _('Delete') | tojson }},
+                    },
+                    type: {
+                        playlist: {{ _('playlist') | tojson }},
+                        share: {{ _('share') | tojson }},
+                        link: {{ _('link') | tojson }},
+                    },
+                    create: {
+                        title: {{ _('Create Playlist') | tojson }},
+                        description: {{ _('Create and personalize your playlist for every mood, crafted exclusively by you.') | tojson }},
+                    },
+                    rename: {
+                        title: {{ _('Rename Playlist') | tojson }},
+                        description: {{ _('Allows you to change the name of your existing collections of songs for better organization.') | tojson }},
+                    },
+                    delete: {
+                        title: {{ _('Delete Playlist') | tojson }},
+                        description: {{ _('Enables the removal of unwanted collections of songs from your library.') | tojson }},
+                    },
+                },
+                settings: {
+                    variable: {
+                        headerDescription: {{ _('Adjust the configurations on your server for an optimized experience.') | tojson }},
+                        general: {{ _('General') | tojson }},
+                        header1: {{ _('You are now listening in') | tojson }},
+                        header2: {{ _('My Servers') | tojson }},
+                        description2: {{ _('Please select a server whose settings you would like to modify') | tojson }},
+                        header3: {{ _('Invite the Bot to Your Server') | tojson }},
+                        description3: {{ _('The bot is not currently a member of the following server') | tojson }},
+                        barTitle: {{ _('Careful — you have unsaved changes!') | tojson }},
+                        barAction1: {{ _('Reset') | tojson }},
+                        barAction2: {{ _('Save Changes') | tojson }},
+                        inviteText: {{ _('Invite to this server') | tojson }},
+                        membersText: {{ _('members') | tojson }},
+                    },
+                    prefix: {
+                        title: {{ _('Prefix') | tojson }},
+                        description: {{ _('Change the default prefix for message commands.') | tojson }},
+                    },
+                    language: {
+                        title: {{ _('Language') | tojson }},
+                        description: {{ _('You can choose your preferred language, the bot message will change to the language you set.') | tojson }},
+                    },
+                    queueType: {
+                        title: {{ _('Queue Mode') | tojson }},
+                        description: {{ _('Change to another type of queue mode.') | tojson }},
+                    },
+                    dj: {
+                        title: {{ _('DJ Role') | tojson }},
+                        description: {{ _('Set a DJ role or remove DJ role.') | tojson }},
+                    },
+                    _247: {
+                        title: {{ _('24/7 Mode') | tojson }},
+                        description: {{ _('Toggles 24/7 mode, which disables automatic inactivity-based disconnects.') | tojson }},
+                    },
+                    voteDisable: {
+                        title: {{ _('Vote Bypass') | tojson }},
+                        description: {{ _('Toggles in the voting system provide you the option to participate or abstain from voting to skip a song.') | tojson }},
+                    },
+                    controllerMsg: {
+                        title: {{ _('Toggle Music Controller') | tojson }},
+                        description: {{ _('Toggles to send a message when clicking the button in the music controller.') | tojson }},
+                    },
+                    duplicateTrack: {
+                        title: {{ _('Duplicate Track') | tojson }},
+                        description: {{ _('Toggle Vocard to prevent duplicate songs from queuing.') | tojson }},
+                    },
+                    silentMsg: {
+                        title: {{ _('Silent Message') | tojson }},
+                        description: {{ _('Toggle silent messaging to send messages without alerting.') | tojson }}
+                    },
+                    stageAnnounceTemplate: {
+                        title: {{ _('Voice Status Template') | tojson }},
+                        description: {{ _('Customize the channel topic template (Displayed while playing music).') | tojson }},
+                    },
+                },
+                effects: {
+                    header: {{ _('Enable Effect') | tojson }},
+                    unknown: {{ _('Unknown Effect') | tojson }},
+                    description: {{ _('Turn on the music sound effect.') | tojson }},
+                    reset: {{ _('Reset all filter.') | tojson }},
+                    add: {{ _('Applied {0} filter.') | tojson }},
+                    remove: {{ _('Removed {0} filter.') | tojson }},
+                    tags: {
+                        none: {{ _('None') | tojson }},
+                        karaoke: {{ _('karaoke') | tojson }},
+                        tremolo: {{ _('tremolo') | tojson }},
+                        vibrato: {{ _('vibrato') | tojson }},
+                        rotation: {{ _('rotation') | tojson }},
+                        distortion: {{ _('distortion') | tojson }},
+                        lowpass: {{ _('lowpass') | tojson }},
+                        nightcore: {{ _('nightcore') | tojson }},
+                        eightD: {{ _('8D') | tojson }},
+                        vaporwave: {{ _('vaporwave') | tojson }},
+                    },
+                },
+                context: {
+                    playNow: {{ _('Play now') | tojson }},
+                    playNext: {{ _('Play next') | tojson }},
+                    addToQueue: {{ _('Add to queue') | tojson }},
+                    removeFromQueue: {{ _('Remove from queue') | tojson }},
+                    skipTo: {{ _('Skip to') | tojson }},
+                    backTo: {{ _('Back to') | tojson }},
+                    moveToTop: {{ _('Move to top') | tojson }},
+                    moveToBottom: {{ _('Move to bottom') | tojson }},
+                    copyLink: {{ _('Copy link') | tojson }},
+                    recommendation: {{ _('Recommendation') | tojson }},
+                    getLyrics: {{ _('Get lyrics') | tojson }},
+                    playShuffle: {{ _('Play shuffle') | tojson }},
+                    removeTrack: {{ _('Remove track') | tojson }},
+                    addToPlaylist: {{ _('Add to playlist') | tojson }},
+                },
+            }
+        </script>
+
+        <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/utils.min.js') }}"></script>
+        <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/search.min.js') }}"></script>
+        <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/websocket.min.js') }}"></script>
+        <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/objects.min.js') }}"></script>
+        <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/action.min.js') }}"></script>
+        <script nonce="{{ csp_nonce }}" type="text/javascript" src="{{ url_for('static', filename='js/transformer.min.js') }}"></script>
+
+        <title>Vocard</title>
+    </head>
+
+    <body>
+        <div id="screen-loader">
+            <div class="loader"></div>
+        </div>
+        <div class="main-grid-container">
+            {% include "header.html" %} {% include "menu.html" %}
+            <div id="menu-overlay" class="mobile-overlay"></div>
+            <div class="main-container">
+                <div class="warning-bar">
+                    <div class="loader" style="width: 14px"></div>
+                    <p>{{ _("Some errors occurred and the dashboard could not be connected") }}</p>
+                </div>
+                <div class="sections error-container" id="bot-not-found">
+                    <img src="{{ url_for('static', filename='img/not-found.svg') }}" alt />
+                    <div class="message">
+                        <h3>{{ _("Can't Find You on Discord") }}</h3>
+                        <p>
+                            {{ _("I'm unable to locate you in any Discord server. Please check that you've invited our bot and granted it the necessary
+                            permissions to access your server information.") }}
+                        </p>
+                    </div>
+                    <a href=".">
+                        <div class="reload-btn">
+                            <p>{{ _("Reload Page") }}</p>
+                        </div>
+                    </a>
+                </div>
+                <div class="sections error-container" id="no-history-found">
+                    <img src="{{ url_for('static', filename='img/no-history.svg') }}" alt />
+                    <div class="message">
+                        <h3>{{ _("No History Searches Found") }}</h3>
+                        <p>
+                            {{ _("It seems like you haven't searched for any songs yet. No worries, your musical journey can start right now! Simply enter the
+                            name of your favorite song or artist in the search bar.") }}
+                        </p>
+                    </div>
+                    <div class="reload-btn" id="focus-search-query">
+                        <p>{{ _("Search Now") }}</p>
+                    </div>
+                </div>
+                <div class="sections error-container" id="no-server-found">
+                    <img src="{{ url_for('static', filename='img/no-servers.svg') }}" alt />
+                    <div class="message">
+                        <h3>{{ _("Server Not Detected") }}</h3>
+                        <p>
+                            {{ _("Ensure that I'm added to your server. Please note, you must possess 'Manage Guild' permissions on the server you wish to
+                            manage.") }}
+                        </p>
+                    </div>
+                    <div class="reload-btn" id="reload-settings-page-btn">
+                        <p>{{ _("Refresh page") }}</p>
+                    </div>
+                </div>
+                <div class="sections error-container" id="no-lyrics-found">
+                    <img src="{{ url_for('static', filename='img/no-history.svg') }}" alt />
+                    <div class="message">
+                        <h3>{{ _("Lyrics Not Found") }}</h3>
+                        <p>{{ _("Sorry, but I'm unable to search for the lyrics of this song. Please try searching online.") }}</p>
+                    </div>
+                </div>
+                <div class="sections error-container" id="rate-limited">
+                    <img src="{{ url_for('static', filename='img/rate-limited.svg') }}" alt />
+                    <div class="message">
+                        <h3>{{ _("Temporary Access Limit Reached") }}</h3>
+                        <p>
+                            {{ _("It appears you've been quite active and have reached the limit for requests. Don't worry, this is only temporary. You'll be
+                            able to continue your activities after a short break.") }}
+                        </p>
+                    </div>
+                    <a href=".">
+                        <div class="reload-btn">
+                            <p>{{ _("Reload Page") }}</p>
+                        </div>
+                    </a>
+                </div>
+                <div class="sections" id="main-page">
+                    <div class="section">
+                        <div class="header">
+                            <div class="sub-title">
+                                <h2>{{ _("Recently played") }}</h2>
+                            </div>
+                        </div>
+                        <div class="card-container" id="history-tracks">
+                            {% for i in range(10) %}
+                            <div class="card skeleton">
+                                <div class="thumbnail">
+                                    <img alt />
+                                </div>
+                                <div class="track-info">
+                                    <p class="title"></p>
+                                    <p class="description"></p>
+                                </div>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div class="section">
+                        <div class="header">
+                            <div class="sub-title">
+                                <p>{{ _("Based on your song playback history") }}</p>
+                                <h2>{{ _("Recommendation for today") }}</h2>
+                            </div>
+                        </div>
+                        <div class="card-container recommendation-tracks" id="recommendation-tracks"></div>
+                        <div class="center">
+                            <div class="loader" id="recommendation-tracks-loader"></div>
+                        </div>
+                    </div>
+                    {% include "footer.html" %}
+                </div>
+                <div class="sections" id="explore-page">
+                    <div class="section">
+                        <div class="header">
+                            <div class="sub-title">
+                                <p>{{ _("Top 50 Global Hits") }}</p>
+                                <h2>{{ _("Trending Songs") }}</h2>
+                            </div>
+                        </div>
+                        <div class="card-container" id="global-top-tracks">
+                            {% for i in range(10) %}
+                            <div class="card skeleton">
+                                <div class="thumbnail">
+                                    <img alt />
+                                </div>
+                                <div class="track-info">
+                                    <p class="title"></p>
+                                    <p class="description"></p>
+                                </div>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% include "footer.html" %}
+                </div>
+                <div class="sections" id="user-settings-page">
+                    <div class="section">
+                        <div class="header">
+                            <div class="sub-title">
+                                <p>{{ _("Manage your account settings and preferences") }}</p>
+                                <h2>{{ _("Settings") }}</h2>
+                            </div>
+                        </div>
+                        <div class="settings-row">
+                            <div class="info">
+                                <h3 class="title">{{ _('Language') }}</h3>
+                                <p class="desc">{{ _("Default language for public dashboard.") }}</p>
+                            </div>
+                            <div class="select-container">
+                                <div class="selected-container">
+                                    <p>{{ languages[language]['name'] }}</p>
+                                    <span class="material-symbols-outlined">keyboard_arrow_up</span>
+                                </div>
+                                <div class="options">
+                                    {% for key, value in languages.items() %}
+                                    <a href="{{ url_for('set_language', language=key) }}">
+                                        <p class="option">{{ value["name"] }}</p>
+                                    </a>
+                                    {% endfor %}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="settings-column">
+                            <div class="settings-row">
+                                <div class="info">
+                                    <h3 class="title">{{ _('Dark Mode') }}</h3>
+                                    <p class="desc">{{ _('Quickly toggle between light and dark modes for a personalized.') }}</p>
+                                </div>
+                                <label class="switch">
+                                    <input data-id="toggle-dark-mode" type="checkbox" checked />
+                                    <span class="switch-slider"></span>
+                                </label>
+                            </div>
+                            <div class="color-select-container">
+                                <div class="color" data-id="purple" style="background-color: #8957ff"></div>
+                                <div class="color" data-id="pink" style="background-color: #fa8abb"></div>
+                                <div class="color" data-id="red" style="background-color: #ff3366"></div>
+                                <div class="color" data-id="yellow" style="background-color: #ffbb00"></div>
+                                <div class="color" data-id="blue" style="background-color: #02bbff"></div>
+                                <div class="color" data-id="green" style="background-color: #00cc88"></div>
+                            </div>
+                        </div>
+                    </div>
+                    {% include "footer.html" %}
+                </div>
+            </div>
+            {% include "queue.html" %}
+            <div id="queue-overlay" class="mobile-overlay"></div>
+            {% include "controller.html" %}
+        </div>
+    </body>
+</html>

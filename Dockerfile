@@ -1,0 +1,50 @@
+# Linux amd64. Only the complete application is released as :latest.
+FROM mongo:8@sha256:cfdf8c0faa29e1c50bc05925ce0851a5f358c43fe0ae352f605e6c17b1969b7b AS mongo
+FROM ghcr.io/lavalink-devs/lavalink:4.3.0@sha256:8fa81eeb4d7599536a4dfc2a4f1faab1b963280f63ae8c96805bc48672a85a8d AS audio
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python
+
+FROM python AS deps
+COPY src/bot/requirements.lock /tmp/bot.lock
+COPY src/dashboard/requirements.lock /tmp/dashboard.lock
+RUN for name in bot dashboard; do \
+      python -m pip install --no-cache-dir --disable-pip-version-check --require-hashes --no-deps \
+        --target /opt/$name-deps -r /tmp/$name.lock && \
+      PYTHONPATH=/opt/$name-deps python -m pip check || exit 1; \
+    done
+
+FROM python AS base
+ENV JAVA_HOME=/opt/java/openjdk PATH="/opt/java/openjdk/bin:${PATH}" \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp PYTHONPATH=/opt/bot-deps
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      libcurl4t64 libatomic1 nginx-light tini \
+    && rm -rf /var/lib/apt/lists/* && python -m pip uninstall -y pip
+COPY --from=mongo /usr/bin/mongod /usr/local/bin/mongod
+COPY --from=mongo /usr/share/doc/mongodb-org-server /usr/share/doc/mongodb-org-server/
+COPY --from=audio /opt/java/openjdk /opt/java/openjdk
+COPY --from=audio /opt/Lavalink/Lavalink.jar /opt/Lavalink/Lavalink.jar
+COPY --from=deps /opt /opt
+RUN install -d -o 568 -g 568 -m 0700 /config /opt/Lavalink/plugins \
+    && java -version && ldd /usr/local/bin/mongod | grep -q libc.so
+
+FROM python AS sources
+WORKDIR /source
+COPY . .
+RUN python -m zipfile -c /source.zip .
+
+FROM base
+WORKDIR /opt/runtime
+COPY docker/application.yml /opt/Lavalink/application.yml
+COPY docker/nginx.conf /etc/nginx/nginx.conf
+COPY src/bot /opt/bot/
+COPY docker/bot.config.json /opt/bot/settings.json
+COPY src/dashboard /opt/dashboard/
+COPY docker/dashboard.config.json /opt/dashboard/settings.json
+RUN PYTHONPATH=/opt/dashboard-deps /opt/dashboard-deps/bin/pybabel compile -d /opt/dashboard/translations \
+    && install -d -o 568 -g 568 /opt/dashboard/static/css /opt/dashboard/static/js
+COPY --from=sources /source.zip /srv/source.zip
+COPY docker/cipher.py docker/run.py ./
+USER 568:568
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 \
+    CMD ["python", "run.py", "health"]
+ENTRYPOINT ["/usr/bin/tini","--","python","run.py"]

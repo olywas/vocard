@@ -1,0 +1,6 @@
+aiohttp==3.14.5
+quart==0.22.0
+quart-babel==1.0.7
+libsass==0.23.0
+jsmin==3.0.1
+python-dotenv==1.2.4

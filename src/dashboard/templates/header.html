@@ -1,0 +1,81 @@
+{% block header %}
+<div class="header-container">
+    <div class="menu-bar-btn" id="menu-bar-btn">
+        <span class="material-symbols-outlined clickable">menu</span>
+    </div>
+
+    <div class="search-container">
+        <div class="back-page-btn" id="back-page-btn">
+            <span class="material-symbols-outlined clickable">arrow_back</span>
+        </div>
+        <div class="search-bar">
+            <button type="button" class="search-icon-button" id="search-submit" aria-label="{{ _('Search Now') }}">
+                <span class="material-symbols-outlined" aria-hidden="true">search</span>
+            </button>
+            <input type="search" id="search-query" placeholder="{{ _('Search Now') if language == 'pl' else _('Search your input and add it to the queue') }}" aria-label="{{ _('Search your input and add it to the queue') }}" title="{{ _('Search your input and add it to the queue') }}" />
+            <select id="search-source" aria-label="{{ _('Search source') }}">
+                <option value="both">YouTube + Spotify</option>
+                <option value="youtube">YouTube</option>
+                <option value="youtube-music">YouTube Music</option>
+                <option value="spotify">Spotify</option>
+            </select>
+            <div class="loader" id="search-loader" style="display: none"></div>
+            <div class="search-result">
+                <div class="header">
+                    <h4 id="result-count"></h4>
+                    <button type="button" class="btn" id="add-all-tracks-btn" hidden>
+                        <span class="material-symbols-outlined" aria-hidden="true">add</span>
+                        {{ _("Add All") }}
+                    </button>
+                    <button type="button" class="search-icon-button" id="search-close" aria-label="{{ _('Close search results') }}">
+                        <span class="material-symbols-outlined" aria-hidden="true">close</span>
+                    </button>
+                </div>
+                <p id="search-message" role="status" hidden></p>
+                <div class="tracks" id="search-result-tracks"></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="header-btn">
+        <div class="btn" id="toggle-inbox-panel">
+            <span class="material-symbols-outlined filled">inbox</span>
+            <p class="label">{{ _("Inbox") }}</p>
+        </div>
+        <div class="panel" id="inbox-panel">
+            <div class="header">
+                <span class="material-symbols-outlined filled">inbox</span>
+                <h3>{{ _("Inbox") }}</h3>
+            </div>
+            <div class="sections">
+                <div class="no-message">
+                    <img src="/static/img/noMessage.svg" alt />
+                    <p>{{ _("No message for you at this time.") }}</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="user-menu-container">
+        <div class="user-avatar" id="toggle-user-menu">
+            <img src="{{ user.avatar.url }}" alt />
+        </div>
+        <div class="panel user-menu-panel" id="user-menu">
+            <ul>
+                <li id="load-settings-page-btn">
+                    <a href="#"><span class="material-symbols-outlined">settings</span>{{ _("Settings") }}</a>
+                </li>
+                <li>
+                    <a href="https://discord.gg/wRCgB7vBQv" target="_blank"><span class="material-symbols-outlined">help</span>{{ _("Help") }}</a>
+                </li>
+                <li>
+                    <form method="post" action="/logout">
+                        <input type="hidden" name="csrf_token" value="{{ user.logout_token }}" />
+                        <button type="submit" class="logout-link"><span class="material-symbols-outlined">logout</span>{{ _("Logout") }}</button>
+                    </form>
+                </li>
+            </ul>
+        </div>
+    </div>
+</div>
+{% endblock %}

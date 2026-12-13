@@ -1,0 +1,418 @@
+"""Container startup, process supervision and local readiness for Vocard."""
+
+import fcntl
+import http.client
+import json
+import os
+import re
+import secrets
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+CONFIG = Path("/config")
+LOOPBACK = "127.0.0.1"
+REQUIRED = ("VOCARD_DOMAIN", "VOCARD_CLIENT_ID", "VOCARD_GUILD_ID", "VOCARD_TOKEN", "VOCARD_CLIENT_SECRET")
+SPOTIFY = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
+RADIO = "VOCARD_RADIO_URLS"
+DEFAULT_RADIO = "https://stream.rcs.revma.com/ypqt40u0x1zuv,https://icecast.radiofrance.fr/fip-midfi.mp3"
+SECRET_NAMES = ("mongo_admin", "mongo_app", "audio", "ipc", "session")
+CIPHER_PATH = "/tmp/yt-server"
+SHUTDOWN_GRACE_SECONDS = 30
+
+
+class RuntimeFailure(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class StopRequested(Exception):
+    pass
+
+
+def report_failure(error):
+    incident = secrets.token_hex(6)
+    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if isinstance(error, RuntimeFailure):
+        code, detail = error.code, str(error)
+    else:
+        code, detail = "RUNTIME_UNEXPECTED", f"Unexpected {type(error).__name__}. Check the image and configuration."
+    print(f"{timestamp} vocard runtime {code} reference={incident} {detail}", file=sys.stderr, flush=True)
+
+
+def load_settings(config, environ):
+    from dotenv import dotenv_values
+
+    try:
+        with (config / "vocard.env").open(encoding="utf-8-sig") as stream:
+            file_values = dotenv_values(stream=stream, interpolate=False)
+    except FileNotFoundError:
+        file_values = {}
+    except (OSError, UnicodeError) as error:
+        raise RuntimeFailure("RUNTIME_CONFIG_READ", "Check access and encoding of /config/vocard.env.") from error
+
+    values = {}
+    for key in (*REQUIRED, *SPOTIFY, RADIO):
+        value = environ.get(key) or ""
+        if not value.strip():
+            value = file_values.get(key) or ""
+        values[key] = value if value.strip() else ""
+
+    if missing := [key for key in REQUIRED if not values[key]]:
+        raise RuntimeFailure("RUNTIME_CONFIG_REQUIRED", f"Set {', '.join(missing)} in the app or /config/vocard.env.")
+    if bool(values[SPOTIFY[0]]) != bool(values[SPOTIFY[1]]):
+        raise RuntimeFailure("RUNTIME_CONFIG_SPOTIFY_PAIR", "Set both Spotify fields or leave both empty.")
+
+    invalid = []
+    domain = values["VOCARD_DOMAIN"]
+    host, _, port = domain.partition(":")
+    dns_label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    if (len(host) > 253 or not all(re.fullmatch(dns_label, label) for label in host.split("."))
+            or (":" in domain and not (re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535))):
+        invalid.append("VOCARD_DOMAIN")
+    for key in ("VOCARD_CLIENT_ID", "VOCARD_GUILD_ID"):
+        value = values[key]
+        if not re.fullmatch(r"[1-9][0-9]{16,19}", value) or int(value) >= 2**64:
+            invalid.append(key)
+    for key in ("VOCARD_TOKEN", "VOCARD_CLIENT_SECRET", *SPOTIFY):
+        if len(values[key]) > 4096 or any(not 33 <= ord(char) <= 126 for char in values[key]):
+            invalid.append(key)
+    radio_urls = [url.strip() for url in (values[RADIO] or DEFAULT_RADIO).split(",")]
+    if not all(valid_radio_url(url) for url in radio_urls):
+        invalid.append(RADIO)
+    if invalid:
+        raise RuntimeFailure("RUNTIME_CONFIG_INVALID", f"Check the documented format of {', '.join(invalid)}.")
+    values[RADIO] = ",".join(radio_urls)
+    return values
+
+
+def valid_radio_url(value):
+    try:
+        url = urlsplit(value)
+        return (url.scheme in ("http", "https") and bool(url.hostname) and url.username is None
+                and url.password is None and not url.fragment and (url.port is None or url.port > 0)
+                and not any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value))
+    except ValueError:
+        return False
+
+
+@contextmanager
+def lock_config(config):
+    try:
+        descriptor = os.open(config / ".runtime.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError as error:
+        raise RuntimeFailure("RUNTIME_CONFIG_UNWRITABLE", "Give UID 568 write access to /config.") from error
+    with os.fdopen(descriptor, "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeFailure("RUNTIME_CONFIG_IN_USE", "Use a separate /config for each running instance.") from error
+        yield
+
+
+def load_secrets(config, *, create=False):
+    path = config / ".runtime-secrets.json"
+    try:
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            db = config / "db"
+            if not create or (db.exists() and any(db.iterdir())):
+                raise RuntimeFailure("RUNTIME_SECRETS_MISSING", "Restore /config/.runtime-secrets.json from its matching backup.")
+            values = {name: secrets.token_hex(32) for name in SECRET_NAMES}
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=config) as file:
+                json.dump(values, file)
+                file.flush()
+                os.fsync(file.fileno())
+                os.link(file.name, path)
+                directory = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            return values
+
+        with os.fdopen(descriptor, encoding="utf-8") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+                raise RuntimeFailure("RUNTIME_SECRETS_PERMISSIONS", "Restore a regular secrets file with permissions 0600.")
+            values = json.loads(file.read(4096))
+    except OSError as error:
+        raise RuntimeFailure("RUNTIME_SECRETS_IO", "Check access to /config and its secrets file.") from error
+    except ValueError:
+        values = None
+
+    if (not isinstance(values, dict) or set(values) != set(SECRET_NAMES)
+            or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in values.values())):
+        raise RuntimeFailure("RUNTIME_SECRETS_INVALID", "Restore /config/.runtime-secrets.json from its matching backup.")
+    return values
+
+
+def child_environments(values, passwords):
+    common = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
+    common.update(HOME="/tmp", TMPDIR="/tmp")
+    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
+    discord_ids = {"CLIENT_ID": values["VOCARD_CLIENT_ID"], "VOCARD_GUILD_ID": values["VOCARD_GUILD_ID"]}
+    return {
+        "mongo": common,
+        "cipher": common | {"HOST": LOOPBACK, "PORT": "8001", "XDG_CACHE_HOME": "/tmp/.cache"},
+        "lavalink": common | {"LAVALINK_SERVER_PASSWORD": passwords["audio"]} | {key: values[key] for key in SPOTIFY},
+        "dashboard": python | discord_ids | {
+            "HOST": LOOPBACK,
+            "PORT": "8000",
+            "PYTHONPATH": "/opt/dashboard-deps",
+            "CLIENT_SECRET_ID": values["VOCARD_CLIENT_SECRET"],
+            "SECRET_KEY": passwords["session"],
+            "PASSWORD": passwords["ipc"],
+            "REDIRECT_URL": f"https://{values['VOCARD_DOMAIN']}/callback",
+        },
+        "bot": python | discord_ids | {
+            "PYTHONPATH": "/opt/bot-deps",
+            "TOKEN": values["VOCARD_TOKEN"],
+            "VOCARD_DOMAIN": values["VOCARD_DOMAIN"],
+            RADIO: values[RADIO],
+            "VOCARD_AUDIO": passwords["audio"],
+            "VOCARD_IPC": passwords["ipc"],
+            "HAS_SPOTIFY_ID": "1" if values[SPOTIFY[0]] else "",
+            "HAS_SPOTIFY_SECRET": "1" if values[SPOTIFY[1]] else "",
+            "MONGODB_URL": f"mongodb://vocard:{passwords['mongo_app']}@{LOOPBACK}:27017/vocard?authSource=vocard",
+        },
+        "nginx": common,
+    }
+
+
+class Supervisor:
+    def __init__(self):
+        self.processes = {}
+        self.stopping = False
+
+    def request_stop(self, _signum, _frame):
+        self.stopping = True
+
+    def check(self, task=None):
+        if self.stopping:
+            raise StopRequested
+        for name, process in self.processes.items():
+            if name != task and (status := process.poll()) is not None:
+                raise RuntimeFailure(f"RUNTIME_{name.upper()}_EXITED", f"{name} exited with status {status}. Check its logs.")
+
+    def start(self, name, args, *, env, cwd="/tmp"):
+        self.check()
+        try:
+            process = subprocess.Popen(args, env=env, cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL)
+        except OSError as error:
+            raise RuntimeFailure(f"RUNTIME_{name.upper()}_START", f"Could not start {name}. Check the image and file access.") from error
+        self.processes[name] = process
+        return process
+
+    def wait_ready(self, name, probe, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.check()
+            if probe():
+                self.check()
+                print(f"vocard runtime: {name} ready", flush=True)
+                return
+            time.sleep(0.25)
+        raise RuntimeFailure(f"RUNTIME_{name.upper()}_TIMEOUT", f"{name} did not become ready. Check its logs and resources.")
+
+    def wait_task(self, name, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.check(task=name)
+            if (status := self.processes[name].poll()) is not None:
+                if status:
+                    raise RuntimeFailure(f"RUNTIME_{name.upper()}_EXITED", f"{name} failed. Check its logs.")
+                del self.processes[name]
+                return
+            time.sleep(0.25)
+        raise RuntimeFailure(f"RUNTIME_{name.upper()}_TIMEOUT", f"{name} timed out. Check network and storage access.")
+
+    def close(self):
+        processes = list(reversed(self.processes.items()))
+        for _, process in processes:
+            signal_group(process, signal.SIGTERM)
+        deadline = time.monotonic() + SHUTDOWN_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            for _, process in processes:
+                process.poll()
+            if not any(signal_group(process, 0) for _, process in processes):
+                break
+            time.sleep(0.1)
+        forced = [name for name, process in processes if signal_group(process, signal.SIGKILL)]
+        if forced:
+            report_failure(RuntimeFailure("RUNTIME_STOP_FORCED", f"Forced shutdown of {', '.join(forced)} after the grace period."))
+        deadline = time.monotonic() + 2
+        for _, process in processes:
+            try:
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
+        self.processes.clear()
+
+
+def signal_group(process, signum):
+    try:
+        os.killpg(process.pid, signum)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def mongo_client(**auth):
+    from pymongo import MongoClient
+
+    return MongoClient(LOOPBACK, 27017, directConnection=True, serverSelectionTimeoutMS=800, timeoutMS=3000, **auth)
+
+
+def mongo_ready(password=None):
+    from pymongo.errors import PyMongoError
+
+    auth = {"username": "vocard", "password": password, "authSource": "vocard"} if password else {}
+    try:
+        with mongo_client(**auth) as client:
+            if password:
+                client.vocard.command("listCollections", nameOnly=True)
+            else:
+                client.admin.command("ping")
+        return True
+    except PyMongoError:
+        return False
+
+
+def initialize_mongo(passwords):
+    from pymongo.errors import OperationFailure, PyMongoError
+
+    auth = {"username": "vocardadmin", "password": passwords["mongo_admin"], "authSource": "admin"}
+    try:
+        with mongo_client(**auth) as admin:
+            try:
+                admin.admin.command("ping")
+            except OperationFailure as error:
+                if error.code != 18:
+                    raise
+                # The localhost exception permits the first admin user only.
+                with mongo_client() as local:
+                    local.admin.command("createUser", "vocardadmin", pwd=passwords["mongo_admin"], roles=["root"])
+        # A failed SCRAM handshake can leave the previous client's server marked unavailable.
+        with mongo_client(**auth) as admin:
+            if not admin.vocard.command("usersInfo", "vocard")["users"]:
+                admin.vocard.command("createUser", "vocard", pwd=passwords["mongo_app"], roles=["readWrite"])
+    except PyMongoError as error:
+        raise RuntimeFailure("RUNTIME_MONGO_AUTH", "Check that /config/db and the secrets file are from the same instance.") from error
+
+
+def tcp_ready(port):
+    try:
+        with socket.create_connection((LOOPBACK, port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def http_ready(port, path, headers=None):
+    connection = http.client.HTTPConnection(LOOPBACK, port, timeout=1)
+    try:
+        connection.request("GET", path, headers=headers or {})
+        return connection.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def lavalink_ready(password):
+    return http_ready(2333, "/version", {"Authorization": password})
+
+
+def health():
+    passwords = load_secrets(CONFIG)
+    for name, probe in (
+        ("mongo", lambda: mongo_ready(passwords["mongo_app"])),
+        ("cipher", lambda: tcp_ready(8001)),
+        ("lavalink", lambda: lavalink_ready(passwords["audio"])),
+        ("dashboard", lambda: http_ready(8000, "/health")),
+        ("nginx", lambda: http_ready(8080, "/health")),
+        ("bot_ipc", lambda: http_ready(8000, "/internal/ready")),
+    ):
+        if not probe():
+            raise RuntimeFailure(f"RUNTIME_HEALTH_{name.upper()}", f"{name} is not ready. Check the container logs.")
+
+
+def serve(supervisor, values):
+    passwords = load_secrets(CONFIG, create=True)
+    db = CONFIG / "db"
+    try:
+        db.mkdir(mode=0o700, exist_ok=True)
+    except OSError as error:
+        raise RuntimeFailure("RUNTIME_MONGO_DIRECTORY", "Give UID 568 write access to /config/db.") from error
+    env = child_environments(values, passwords)
+
+    supervisor.start("mongo", ["mongod", "--dbpath", str(db), "--bind_ip", LOOPBACK, "--auth",
+                               "--noscripting", "--wiredTigerCacheSizeGB", "0.5"], env=env["mongo"])
+    supervisor.wait_ready("mongo", mongo_ready, 90)
+    initialize_mongo(passwords)
+    supervisor.wait_ready("mongo_auth", lambda: mongo_ready(passwords["mongo_app"]), 15)
+
+    supervisor.start("cipher_install", [sys.executable, __file__, "install-cipher"],
+                     env=env["cipher"] | {"PYTHONDONTWRITEBYTECODE": "1"})
+    supervisor.wait_task("cipher_install", 240)
+    supervisor.start("cipher", [CIPHER_PATH], env=env["cipher"])
+    supervisor.wait_ready("cipher", lambda: tcp_ready(8001), 60)
+    supervisor.start("lavalink", ["java", "-Xmx1G", "-jar", "Lavalink.jar"], env=env["lavalink"], cwd="/opt/Lavalink")
+    supervisor.start("dashboard", [sys.executable, "main.py"], env=env["dashboard"], cwd="/opt/dashboard")
+    supervisor.wait_ready("dashboard", lambda: http_ready(8000, "/health"), 60)
+    supervisor.wait_ready("lavalink", lambda: lavalink_ready(passwords["audio"]), 180)
+    supervisor.start("bot", [sys.executable, "main.py"], env=env["bot"], cwd="/opt/bot")
+    supervisor.start("nginx", ["nginx", "-g", "daemon off;"], env=env["nginx"])
+    supervisor.wait_ready("nginx", lambda: http_ready(8080, "/health"), 20)
+    while True:
+        supervisor.check()
+        time.sleep(0.25)
+
+
+def main(args):
+    try:
+        if args == ["health"]:
+            health()
+            return 0
+        if args == ["install-cipher"]:
+            from cipher import install
+
+            try:
+                install()
+            except Exception as error:
+                raise RuntimeFailure("RUNTIME_CIPHER_INSTALL", "Check GHCR access and write permissions under /config/cache and /tmp.") from error
+            return 0
+        if args:
+            raise RuntimeFailure("RUNTIME_USAGE", "Use run.py or run.py health.")
+        supervisor = Supervisor()
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(signum, supervisor.request_stop)
+        values = load_settings(CONFIG, os.environ)
+        with lock_config(CONFIG):
+            try:
+                serve(supervisor, values)
+            finally:
+                supervisor.close()
+    except StopRequested:
+        print("vocard runtime: stopped", flush=True)
+        return 0
+    except Exception as error:
+        report_failure(error)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

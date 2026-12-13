@@ -1,0 +1,22 @@
+# Pochodzenie kodu i licencje
+
+Fork rozwija dwa niezależne projekty. Zmiany z 13 grudnia 2026 opisuje [historia wydania](CHANGELOG.md).
+
+| Składnik | Źródło i warunki |
+|---|---|
+| Bot w `src/bot` | [ChocoMeow/Vocard 2.7.3](https://github.com/ChocoMeow/Vocard/tree/9447b0a41075f53959ad0022d64808abc78732b3), [MIT](src/bot/LICENSE). Zachowano informacje o autorach. |
+| Panel w `src/dashboard` | [ChocoMeow/Vocard-Dashboard](https://github.com/ChocoMeow/Vocard-Dashboard/tree/938be0d767fa73b8e146cfc7e0196fd7d710ab45), [GNU AGPLv3](src/dashboard/LICENSE). Zmieniono m.in. uwierzytelnianie, sesje, szablony, lokalizację, wyszukiwanie i sposób uruchamiania. |
+| Nowe pliki uruchomieniowe, testy i dokumentacja forka | [GNU AGPLv3](LICENSE). Licencje poszczególnych składników i zachowane informacje o prawach autorskich pozostają w mocy. |
+
+Panel udostępnia kod bieżącej wersji w `/source.zip`. Archiwum zawiera źródła, pliki budowania i licencje. Powstaje podczas budowania obrazu, przed podłączeniem prywatnego katalogu danych. Zachowaj dostęp do odpowiadających źródeł i opisuj własne zmiany przy dalszej dystrybucji.
+
+## Oprogramowanie towarzyszące
+
+Oddzielne procesy i narzędzia podlegają własnym licencjom. Identyfikatory obrazów bazowych zapisano w [Dockerfile](Dockerfile), wersje i sumy pakietów Pythona w [liście bota](src/bot/requirements.lock) i [liście panelu](src/dashboard/requirements.lock).
+
+- [MongoDB Community Server 8.3.18](https://github.com/mongodb/mongo/tree/a54b13a295381f761425b429e801ea24a4a0df66) jest osobnym serwerem bazy danych na [SSPL](https://www.mongodb.com/legal/licensing/server-side-public-license). [Źródła](https://github.com/mongodb/mongo/archive/a54b13a295381f761425b429e801ea24a4a0df66.tar.gz) odpowiadają wersji binarnej. Baza jest dostępna tylko wewnątrz kontenera.
+- [Lavalink](https://github.com/lavalink-devs/Lavalink/tree/4.3.0) działa na [Eclipse Temurin](https://adoptium.net/temurin/). Konfiguracja [application.yml](docker/application.yml) wskazuje pluginy [YouTube](https://github.com/lavalink-devs/youtube-source), [LavaSrc](https://github.com/topi314/LavaSrc) i [LavaLyrics](https://github.com/topi314/LavaLyrics).
+- Przy pierwszym starcie aplikacja pobiera plik wykonywalny [kikkia/yt-cipher](https://github.com/kikkia/yt-cipher/tree/7f1b4df8720bbc36cc30117bef0abe2cf74b4403) z publicznego obrazu autora w GHCR. [Instalator](docker/cipher.py) sprawdza rozmiar i sumy SHA-256. Obraz forka nie redystrybuuje tego pliku.
+- Obraz korzysta z [Pythona](https://www.python.org/), [Debiana](https://www.debian.org/), [nginx](https://nginx.org/) i [Tini](https://github.com/krallin/tini). Informacje o pakietach systemowych znajdziesz w `/usr/share/doc`, o środowisku Java w `/opt/java/openjdk/legal`.
+
+Projekt społecznościowy. Nazwy Discord, YouTube i Spotify należą do ich właścicieli.
