@@ -1047,19 +1047,21 @@ class Player(VoiceProtocol):
 
         return removed_tracks
 
-    async def seek(self, position: float, requester: Member = None) -> float:
-        """Seeks to a position in the currently playing track milliseconds"""
+    async def seek(self, position: float, requester: Member = None, *, playback_id: str | None = None) -> float:
+        """Seeks to a position in milliseconds, ignoring requests for a previous playback."""
         track = self._current
+        if playback_id is not None and (not track or playback_id != self._playback_id):
+            return self.position
         if not track:
             raise VoicelinkException("Nothing is playing right now")
 
-        if position < 0 or position > track.length:
-            raise TrackInvalidPosition("Seek position must be between 0 and the track length")
-
-        position = int(position)
         async with self._play_lock:
-            if self._current is not track:
+            if self._current is not track or (playback_id is not None and playback_id != self._playback_id):
                 return self.position
+            if position < 0 or position > track.length:
+                raise TrackInvalidPosition("Seek position must be between 0 and the track length")
+
+            position = int(position)
             await self.send(method=RequestMethod.PATCH, data={"position": position})
             self._invalidate_recommendations()
             if self._current is not track:

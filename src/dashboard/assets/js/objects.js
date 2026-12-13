@@ -1176,8 +1176,10 @@ class Player {
         this.send({ op: "backTo", index: index });
     }
 
-    seekTo(tempPosition) {
-        this.send({ op: "updatePosition", position: Math.trunc(tempPosition) });
+    seekTo(tempPosition, playbackId) {
+        const message = { op: "updatePosition", position: Math.trunc(tempPosition) };
+        if (playbackId) message.playbackId = playbackId;
+        this.send(message);
     }
 
     shuffle() {

@@ -86,9 +86,52 @@ class DjCues {
     }
 }
 
-function djScrubPosition(gesture, x) {
-    const { startX, startPosition, width, length } = gesture;
-    return djClamp(startPosition + (x - startX) * length / width, 0, length - 1);
+const DJ_MILLISECONDS_PER_TURN = 24_000;
+const DJ_DRAG_THRESHOLD = 3;
+
+class DjScrubGesture {
+    constructor(event, bounds, playback, position, length) {
+        this.id = event.pointerId;
+        this.playback = playback;
+        this.label = Boolean(event.target.closest(".dj-vinyl-label"));
+        this.startX = event.clientX;
+        this.startY = event.clientY;
+        this.startPosition = djClamp(position, 0, length - 1);
+        this.position = this.startPosition;
+        this.rotation = 0;
+        this.length = length;
+        this.width = bounds.width;
+        this.centerX = bounds.left + bounds.width / 2;
+        this.centerY = bounds.top + bounds.height / 2;
+        this.lastAngle = this.angleAt(event);
+    }
+
+    angleAt({ clientX, clientY }) {
+        const x = clientX - this.centerX;
+        const y = clientY - this.centerY;
+        if (Math.hypot(x, y) < this.width * 0.1) return null;
+        return Math.atan2(y, x) * 180 / Math.PI;
+    }
+
+    move(event) {
+        const x = event.clientX - this.startX;
+        const distance = this.label ? Math.abs(x) : Math.hypot(x, event.clientY - this.startY);
+        if (!this.moved && distance < DJ_DRAG_THRESHOLD) return;
+        this.moved = true;
+
+        if (this.label) {
+            this.rotation = x / this.width * 360;
+            this.position = djClamp(this.startPosition + x / this.width * this.length, 0, this.length - 1);
+            return;
+        }
+
+        const previous = this.lastAngle;
+        this.lastAngle = this.angleAt(event);
+        if (previous === null || this.lastAngle === null) return;
+        const delta = (this.lastAngle - previous + 540) % 360 - 180;
+        this.rotation += delta;
+        this.position = djClamp(this.position + delta / 360 * DJ_MILLISECONDS_PER_TURN, 0, this.length - 1);
+    }
 }
 
 function djNextTrack({ queue, currentQueuePosition, repeat }) {
@@ -214,6 +257,7 @@ class DjConsole {
         this.previewGain = null;
         this.previewDuration = null;
         this.gesture = null;
+        this.scrubRotation = 0;
         this.clearSeek();
         this.writes.reset();
         this.showIssue("");
@@ -260,7 +304,7 @@ class DjConsole {
             this.clearSeek();
             this.renderPosition();
         }, 5000);
-        this.player.seekTo(this.seekTarget);
+        this.player.seekTo(this.seekTarget, this.playbackId);
         this.renderPosition();
     }
 
@@ -281,6 +325,7 @@ class DjConsole {
             this.gesture = null;
             this.clearSeek();
         }
+        if (trackChanged) this.scrubRotation = 0;
         this.playback = playback;
         this.cues.updateTrack(track, playbackId);
     }
@@ -408,31 +453,34 @@ class DjConsole {
 
     bindDeck() {
         const record = this.nodes.record;
+        record.addEventListener("dragstart", event => event.preventDefault());
         record.addEventListener("pointerdown", event => {
             if (event.button !== 0 || !event.isPrimary || !this.canSeek) return;
+            const bounds = record.getBoundingClientRect();
+            if (!bounds.width) return;
             record.focus({ preventScroll: true });
             record.setPointerCapture(event.pointerId);
-            this.gesture = {
-                id: event.pointerId,
-                identity: this.cues.identity,
-                startX: event.clientX,
-                width: record.clientWidth,
-                length: this.currentTrack.length,
-                startPosition: this.deckPosition,
-            };
+            this.gesture = new DjScrubGesture(event, bounds, this.playback, this.deckPosition, this.currentTrack.length);
             this.renderPosition();
         });
         record.addEventListener("pointermove", event => {
             if (this.gesture?.id !== event.pointerId || !this.canSeek) return;
-            this.gesture.position = djScrubPosition(this.gesture, event.clientX);
+            if (!this.gesture.label) {
+                for (const sample of event.getCoalescedEvents?.() ?? []) this.gesture.move(sample);
+            }
+            this.gesture.move(event);
             this.renderPosition();
         });
         record.addEventListener("pointerup", event => {
             const gesture = this.gesture;
             if (gesture?.id !== event.pointerId) return;
             this.gesture = null;
-            if (this.canSeek && gesture.identity === this.cues.identity && Math.abs(event.clientX - gesture.startX) >= 3) {
-                this.seek(djScrubPosition(gesture, event.clientX));
+            if (this.canSeek && gesture.playback === (this.playbackId ?? this.currentTrack)) {
+                gesture.move(event);
+                this.scrubRotation = ((this.scrubRotation ?? 0) + gesture.rotation) % 360;
+                if (Math.round(gesture.position) !== Math.round(gesture.startPosition)) {
+                    return this.seek(Math.round(gesture.position));
+                }
             }
             this.renderPosition();
         });
@@ -503,9 +551,9 @@ class DjConsole {
     }
 
     renderPosition() {
-        const start = this.gesture?.position;
         const length = this.currentTrack?.length || 0;
-        const position = djClamp(start ?? this.deckPosition, 0, length);
+        const preview = this.gesture?.position;
+        const position = Math.round(djClamp(preview ?? this.deckPosition, 0, length));
         const text = msToReadableTime(position);
         const max = String(Math.floor(length / 1000));
         const spinning = Boolean(this.currentTrack && this.player.isConnected && !this.player.isPaused && !this.gesture);
@@ -513,8 +561,9 @@ class DjConsole {
         this.nodes.record.setAttribute("aria-valuemax", max);
         this.nodes.record.setAttribute("aria-valuenow", String(Math.floor(position / 1000)));
         this.nodes.record.setAttribute("aria-valuetext", text);
-        this.nodes.record.style.setProperty("--dj-scrub", `${start === undefined ? 0 : (start - this.gesture.startPosition) / length * 360}deg`);
-        this.nodes["scrub-time"].hidden = start === undefined;
+        const rotation = (this.scrubRotation ?? 0) + (this.gesture?.rotation ?? 0);
+        this.nodes.record.style.setProperty("--dj-scrub", `${rotation}deg`);
+        this.nodes["scrub-time"].hidden = preview === undefined;
         this.nodes["scrub-time"].textContent = text;
     }
 

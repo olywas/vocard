@@ -5,21 +5,23 @@ const vm = require("node:vm")
 
 const path = "src/dashboard/assets/js/dj-console.js"
 const source = fs.existsSync(path) ? fs.readFileSync(path, "utf8") : ""
+const playerSource = fs.readFileSync("src/dashboard/assets/js/objects.js", "utf8")
 const timers = new Map()
 let timerId = 0
-const dj = vm.runInNewContext(source + `\n;({
+const dj = vm.runInNewContext(source + "\n" + playerSource + `\n;({
     mixer: typeof DjMixer === "undefined" ? null : DjMixer,
     cues: typeof DjCues === "undefined" ? null : DjCues,
     writes: typeof DjWrites === "undefined" ? null : DjWrites,
-    scrub: typeof djScrubPosition === "undefined" ? null : djScrubPosition,
     next: typeof djNextTrack === "undefined" ? null : djNextTrack,
     console: typeof DjConsole === "undefined" ? null : DjConsole,
     effects: typeof djEffectGroups === "undefined" ? null : djEffectGroups,
     effectChange: typeof djEffectChange === "undefined" ? null : djEffectChange,
+    seekTo: Player.prototype.seekTo,
 })`, {
     setTimeout(callback) { timers.set(++timerId, callback); return timerId },
     clearTimeout(id) { timers.delete(id) },
     msToReadableTime: position => `${position} ms`,
+    localeTexts: { effects: { tags: {} } },
 })
 
 test("three knobs read and edit the same fifteen bands", () => {
@@ -92,11 +94,121 @@ test("successive keyboard seeks accumulate before the server replies", () => {
     timers.clear()
 })
 
-test("vinyl scrubs proportionally to movement and never past the song", () => {
-    assert.ok(dj.scrub, "DJ scrub control is available")
-    assert.equal(dj.scrub({ startX: 400, startPosition: 60_000, width: 300, length: 180_000 }, 550), 150_000)
-    assert.equal(dj.scrub({ startX: 400, startPosition: 60_000, width: 300, length: 180_000 }, 600), 179_999)
-    assert.equal(dj.scrub({ startX: 400, startPosition: 60_000, width: 300, length: 180_000 }, 200), 0)
+function makeVinyl() {
+    const deck = makeDeck([])
+    const seeks = []
+    const messages = []
+    const listeners = new Map()
+    const css = new Map()
+    const time = {}
+    deck.player.currentTrack.length = 180_000
+    deck.player.currentPosition = 60_000
+    deck.player.seekTo = dj.seekTo
+    deck.player.send = message => {
+        seeks.push(message.position)
+        messages.push({ ...message })
+    }
+    deck.nodes = {
+        record: {
+            addEventListener: (type, listener) => listeners.set(type, listener),
+            setAttribute() {}, setPointerCapture() {}, focus() {},
+            clientWidth: 300,
+            getBoundingClientRect: () => ({ left: 250, top: 100, width: 300, height: 300 }),
+            style: { setProperty: (key, value) => css.set(key, value) },
+        },
+        "scrub-time": time,
+    }
+    deck.bindDeck()
+    const point = (type, clientX, clientY, label = false, coalesced) => listeners.get(type)({
+        clientX, clientY, button: 0, isPrimary: true, pointerId: 1,
+        target: { closest: () => label ? {} : null }, preventDefault() {},
+        getCoalescedEvents: () => coalesced ?? [],
+    })
+    const angle = (type, degrees) => point(type, 400 + 120 * Math.cos(degrees * Math.PI / 180), 250 + 120 * Math.sin(degrees * Math.PI / 180))
+    return { deck, seeks, messages, time, css, point, angle }
+}
+
+test("the platter tracks two complete turns through the angle boundary and seeks once", () => {
+    const { angle, seeks, time, css } = makeVinyl()
+    angle("pointerdown", 170)
+    angle("pointermove", 190)
+    assert.equal(Math.round(parseFloat(css.get("--dj-scrub"))), 20)
+    assert.equal(time.textContent, "61333 ms")
+    assert.deepEqual(seeks, [])
+    for (const degrees of [260, 350, 440, 530, 620, 710, 800, 890]) angle("pointermove", degrees)
+    assert.equal(Math.round(parseFloat(css.get("--dj-scrub"))), 720)
+    angle("pointerup", 890)
+    assert.deepEqual(seeks, [108_000])
+    assert.equal(time.textContent, "108000 ms")
+    timers.clear()
+})
+
+test("dragging the center label horizontally seeks across the track", () => {
+    const { point, seeks, time } = makeVinyl()
+    point("pointerdown", 400, 250, true)
+    point("pointermove", 550, 280)
+    assert.equal(time.textContent, "150000 ms")
+    assert.deepEqual(seeks, [])
+    point("pointerup", 600, 280)
+    assert.deepEqual(seeks, [179_999])
+    timers.clear()
+})
+
+test("a fast turn uses intermediate pointer samples instead of reversing direction", () => {
+    const { angle, point, seeks } = makeVinyl()
+    angle("pointerdown", 0)
+    point("pointermove", 400, 130, false, [{ clientX: 400, clientY: 370 }, { clientX: 280, clientY: 250 }])
+    angle("pointerup", 270)
+    assert.deepEqual(seeks, [78_000])
+    timers.clear()
+})
+
+test("the DJ sends the current playback ID with the seek while other player seeks omit it", () => {
+    const { angle, deck, messages } = makeVinyl()
+    deck.render = () => {}
+    deck.receive({ op: "initPlayer", mixer: {}, transition: { active: false }, playbackId: "playing-01" })
+    angle("pointerdown", 0)
+    angle("pointermove", 90)
+    angle("pointerup", 90)
+    deck.player.seekTo(5000)
+    assert.deepEqual(messages, [
+        { op: "updatePosition", position: 66_000, playbackId: "playing-01" },
+        { op: "updatePosition", position: 5000 },
+    ])
+    timers.clear()
+})
+
+test("a quarter turn retains its angle after release until playback changes", () => {
+    const { angle, css, deck } = makeVinyl()
+    angle("pointerdown", 0)
+    angle("pointermove", 90)
+    assert.equal(css.get("--dj-scrub"), "90deg")
+    angle("pointerup", 90)
+    assert.equal(css.get("--dj-scrub"), "90deg")
+    deck.player.currentTrack = { trackId: "next", length: 60_000 }
+    deck.syncPlayback()
+    deck.renderPosition()
+    assert.equal(css.get("--dj-scrub"), "0deg")
+})
+
+test("a canceled turn, track change, stationary click, and live stream do not seek", () => {
+    const { deck, point, angle, seeks } = makeVinyl()
+    angle("pointerdown", 0)
+    angle("pointermove", 90)
+    point("pointercancel", 400, 370)
+    angle("pointerup", 180)
+    angle("pointerdown", 0)
+    angle("pointermove", 180)
+    deck.player.currentTrack = { trackId: "next", length: 180_000 }
+    deck.syncPlayback()
+    angle("pointerup", 180)
+    angle("pointerdown", 0)
+    angle("pointerup", 0)
+    deck.player.currentTrack = { trackId: "live", length: 180_000, isStream: true }
+    deck.syncPlayback()
+    angle("pointerdown", 0)
+    angle("pointerup", 70)
+    assert.deepEqual(seeks, [])
 })
 
 test("the vinyl marker spins during playback and stops for a pause, touch gesture, or missing track", () => {

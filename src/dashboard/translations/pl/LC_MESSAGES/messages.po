@@ -1560,8 +1560,8 @@ msgstr "Płyta winylowa"
 msgid "Playback position"
 msgstr "Pozycja odtwarzania"
 
-msgid "Drag the record sideways or use the arrow keys to seek."
-msgstr "Przeciągnij płytę na boki lub użyj strzałek, aby przewinąć utwór."
+msgid "Turn the record to seek. Drag the center label left or right for larger jumps. You can also use the arrow keys."
+msgstr "Obróć płytę, żeby przewinąć utwór. Żeby przeskoczyć dalej, przeciągnij środkową etykietę w lewo lub w prawo. Możesz też użyć strzałek."
 
 msgid "Tempo and pitch"
 msgstr "Tempo i tonacja"

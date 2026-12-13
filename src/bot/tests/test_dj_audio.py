@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from voicelink import NodePool, Player, Track
 from voicelink.exceptions import NodeException, VoicelinkException
-from voicelink.ipc.methods import initPlayer, updateFilter
+from voicelink.ipc.methods import initPlayer, updateFilter, updatePosition
 
 
 class DjAudioTests(unittest.IsolatedAsyncioTestCase):
@@ -34,9 +34,9 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         guild.voice_client = self.player
         self.addAsyncCleanup(self.finish_tasks)
 
-    def track(self, identifier, *, live=False):
+    def track(self, identifier, *, live=False, length=60_000):
         return Track(track_id=f"encoded-{identifier}", requester=self.member, info={
-            "length": 60_000, "sourceName": "youtube", "isStream": live, "identifier": identifier,
+            "length": length, "sourceName": "youtube", "isStream": live, "identifier": identifier,
             "uri": f"https://youtu.be/{identifier}", "title": identifier,
         })
 
@@ -197,6 +197,56 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs((await self.state())["transition"]["active"], False)
         self.assertEqual(self.player.volume, 123)
         self.assertEqual(self.fade_volumes()[-1], 123)
+
+    async def test_stale_seek_is_ignored_when_the_next_track_is_shorter(self):
+        await self.start_queue(with_next=False)
+        previous = (await self.state())["playbackId"]
+        await self.player.play(self.track("short", length=10_000))
+        self.patches.clear()
+        self.player._ipc_client.send.reset_mock()
+
+        result = await updatePosition(self.player, self.member, {
+            "position": 30_000, "playbackId": previous,
+        })
+
+        self.assertIsNone(result)
+        self.assertEqual(self.patches, [])
+        self.player._ipc_client.send.assert_not_awaited()
+
+    async def test_seek_waiting_for_the_play_lock_cannot_seek_a_replay_of_the_same_track(self):
+        track, _ = await self.start_queue(with_next=False)
+        previous = (await self.state())["playbackId"]
+        play_sent, play_ready = asyncio.Event(), asyncio.Event()
+
+        async def hold_replay(method, query, data):
+            if "track" in data:
+                play_sent.set()
+                await play_ready.wait()
+            return await self.node_request(method, query, data)
+
+        self.node.send.side_effect = hold_replay
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            tasks.create_task(self.player.play(track))
+            await play_sent.wait()
+            seek = tasks.create_task(updatePosition(self.player, self.member, {
+                "position": 25_000, "playbackId": previous,
+            }))
+            await asyncio.sleep(0)
+            play_ready.set()
+
+        self.assertIsNone(seek.result())
+        self.assertNotEqual((await self.state())["playbackId"], previous)
+        self.assertFalse(any(data == {"position": 25_000} for data in self.patches))
+        self.player._ipc_client.send.assert_not_awaited()
+
+    async def test_seek_applies_for_the_current_playback_or_a_legacy_request(self):
+        await self.start_queue(with_next=False)
+        current = (await self.state())["playbackId"]
+
+        await updatePosition(self.player, self.member, {"position": 10_000, "playbackId": current})
+        await updatePosition(self.player, self.member, {"position": 20_000})
+
+        self.assertEqual(self.patches[-2:], [{"position": 10_000}, {"position": 20_000}])
 
     async def test_live_and_empty_queue_do_not_transition(self):
         await self.start_queue(live=True)

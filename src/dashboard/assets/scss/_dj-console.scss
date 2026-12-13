@@ -105,9 +105,11 @@
             conic-gradient(from 2deg, #121214 0%, #171719 20%, #28282a 29%, #88898d 36%, #45464a 42%, #101011 50%, #18181a 72%, #39393e 80%, #a4a4a9 86%, #424246 92%, #121214 100%);
         box-shadow: inset 0 0 0 3px #0e0e10, inset 0 0 1.15rem #000b, 0 0.5rem 1.4rem #0009;
         touch-action: pan-y;
+        user-select: none;
 
-        &[aria-disabled="false"] { cursor: grab; }
+        &[aria-disabled="false"] { cursor: grab; touch-action: none; }
         &[aria-disabled="false"]:active { cursor: grabbing; }
+        &[aria-disabled="false"] .dj-vinyl-label { cursor: ew-resize; }
     }
 
     .dj-vinyl-label {
@@ -135,7 +137,7 @@
     .dj-vinyl-marker {
         position: absolute;
         inset: 0;
-        animation: dj-vinyl-turn 12s linear infinite paused;
+        animation: dj-vinyl-turn 5.5s linear infinite paused;
         &::before {
             content: "";
             position: absolute;
@@ -152,10 +154,12 @@
     .dj-record[data-dj-spinning="true"] .dj-vinyl-marker { animation-play-state: running; }
     @media (prefers-reduced-motion: reduce) {
         .dj-vinyl-marker { animation: none; }
+        .dj-vinyl-label { transform: none; }
     }
 
     .dj-vinyl-spindle {
         position: absolute;
+        pointer-events: none;
         width: 4%;
         aspect-ratio: 1;
         border: 1px solid #31333a;

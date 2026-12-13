@@ -445,8 +445,7 @@ async def updatePause(player: Player, member: Member, data: Dict) -> None:
 
 @require_permission()
 async def updatePosition(player: Player, member: Member, data: Dict) -> None:
-    position = data.get("position");
-    await player.seek(position, member);
+    await player.seek(data.get("position"), member, playback_id=data.get("playbackId"))
 
 async def toggleAutoplay(player: Player, member: Member, data: Dict) -> Dict:
     if not player.is_privileged(member):

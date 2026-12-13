@@ -4,14 +4,16 @@
 
 **Polski**
 
-- Wybierz **Konsola DJ** w menu. Płytą przewiniesz utwór, a przyciskami zmienisz tempo i tonację. Zapisz pozycję pod A, B lub C i naciśnij ponownie, żeby do niej wrócić. Punkty znikają przy zmianie utworu.
+- Wybierz **Konsola DJ** w menu. Przyciskami zmienisz tempo i tonację. Zapisz pozycję pod A, B lub C i naciśnij ponownie, żeby do niej wrócić. Punkty znikają przy zmianie utworu.
+- Obracaj płytę myszą lub palcem. Ćwierć obrotu przesuwa pozycję o 6 sekund. Większy skok zrobisz, przeciągając środkową etykietę w bok. Czas zmienia się od razu, a bot przewija utwór po puszczeniu płyty.
 - Korektor ma 15 pasm i widok trzech pokręteł. Oba pokazują te same ustawienia. W trybie edycji możesz przesuwać bloki, zmieniać ich rozmiary i przywrócić układ domyślny. Przeglądarka zapamiętuje układ osobno dla każdego konta.
 - Rozwiń wykres przejścia, żeby sprawdzić, co zagra dalej. Połowa ustawionego czasu przypada na wyciszenie utworu, a druga połowa na wejście kolejnego. Funkcja wymaga następnego utworu w kolejce. Radio na żywo nie obsługuje przejść.
 - Widok demonstracyjny używa przykładowej kolejki. Konsola czeka na ocenę i nie jest jeszcze dostępna w `latest`.
 
 **English**
 
-- Open **DJ Console** in the sidebar. Drag the record to seek and use the controls to adjust tempo and pitch. Press A, B or C to save a cue point and press it again to jump back. Cue points clear when the track changes.
+- Open **DJ Console** in the sidebar. Use the controls to adjust tempo and pitch. Press A, B or C to save a cue point and press it again to jump back. Cue points clear when the track changes.
+- Turn the record with your mouse or finger. A quarter turn moves the playhead by 6 seconds. For larger jumps, drag the center label left or right. The time updates as you drag and the bot seeks when you release the record.
 - Switch between 15 equalizer bands and three knobs. Both views share the same settings. In layout editing mode you can move or resize blocks and restore the default layout. Your browser saves a separate layout for each account.
 - Expand the transition graph to see what's next. Half the duration fades out the current track and the other half fades in the next one. Transitions require another track in the queue and are unavailable for live radio.
 - The visual demo uses a sample queue. The console is awaiting review and isn't included in `latest` yet.
