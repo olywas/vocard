@@ -1,5 +1,11 @@
 # Zmiany w tym forku
 
+## 1.1.3 · 13 grudnia 2026
+
+- Raport dźwięku zestawia teraz w czasie UTC przerwy w wysyłaniu UDP, ograniczenia CPU, oczekiwanie na pamięć i pauzy Javy. Pomiar liczników UDP działa podczas odtwarzania i zatrzymuje się po włączeniu pauzy.
+- Dane zostają w kontenerze. Raport nie zawiera nagrań, adresów ani tytułów. Instrukcję znajdziesz w sekcji [Dźwięk i krótkie przerwy](README.md#dźwięk-i-krótkie-przerwy).
+- Ustawienia jakości, buforów i plik Compose pozostają bez zmian.
+
 ## 1.1.2 · 13 grudnia 2026
 
 - Numer wersji zniknął z rogu panelu. Aby go sprawdzić, kliknij swój awatar i wybierz **Ustawienia**. Wiersz **Wersja aplikacji** znajdziesz pod wyborem koloru.

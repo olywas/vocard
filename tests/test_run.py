@@ -10,7 +10,7 @@ import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 RUNTIME_PATH = Path(__file__).resolve().parents[1] / "docker" / "run.py"
@@ -239,6 +239,66 @@ sys.exit(run.main(["health"]))
             self.runtime.load_secrets(self.config, create=True)
         self.assertEqual(result.exception.code, "RUNTIME_SECRETS_MISSING")
         self.assertFalse((self.config / ".runtime-secrets.json").exists())
+
+    def lavalink_args(self, path):
+        supervisor = Mock()
+        supervisor.check.side_effect = self.runtime.StopRequested
+        values = self.runtime.load_settings(self.config, PUBLIC)
+        with (patch.object(self.runtime, "CONFIG", self.config),
+              patch.object(self.runtime, "LAVALINK_PAUSE_LOG", path, create=True),
+              patch.object(self.runtime, "load_secrets", return_value=INTERNAL),
+              patch.object(self.runtime, "initialize_mongo"),
+              self.assertRaises(self.runtime.StopRequested)):
+            self.runtime.serve(supervisor, values)
+        [args] = [call.args[1] for call in supervisor.start.call_args_list if call.args[0] == "lavalink"]
+        return args
+
+    def test_lavalink_starts_with_bounded_pause_logging(self):
+        path = self.config / "vocard-jvm" / "pauses.log"
+        self.assertEqual(self.lavalink_args(path), ["java", "-Xmx1G", "-Xlog:async",
+                                                  f"-Xlog:gc=info,safepoint=info:file={path}:utctime,tags:"
+                                                  "filecount=1,filesize=512K", "-jar", "Lavalink.jar"])
+        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        self.assertEqual(list(path.parent.iterdir()), [])
+
+    def test_lavalink_starts_when_pause_log_directory_cannot_be_written(self):
+        path = self.config / "vocard-jvm" / "pauses.log"
+        output = io.StringIO()
+        with (patch.object(tempfile, "NamedTemporaryFile", side_effect=PermissionError("private-detail")),
+              redirect_stderr(output)):
+            self.assertEqual(self.lavalink_args(path), ["java", "-Xmx1G", "-jar", "Lavalink.jar"])
+        self.assertIn("RUNTIME_LAVALINK_PAUSE_LOG_UNAVAILABLE", output.getvalue())
+        self.assertNotIn("private-detail", output.getvalue())
+
+    def test_lavalink_pause_logging_refuses_links_in_each_output_path(self):
+        target = self.config / "untouched"
+        target.write_bytes(b"outside logging")
+        for name in ("directory", "pauses.log", "pauses.log.0"):
+            with self.subTest(name=name):
+                path = self.config / name / "pauses.log"
+                if name == "directory":
+                    path.parent.symlink_to(self.config, target_is_directory=True)
+                else:
+                    path.parent.mkdir(mode=0o700)
+                    (path.parent / name).symlink_to(target)
+                with redirect_stderr(io.StringIO()) as output:
+                    self.assertEqual(self.lavalink_args(path), ["java", "-Xmx1G", "-jar", "Lavalink.jar"])
+                self.assertIn("RUNTIME_LAVALINK_PAUSE_LOG_UNAVAILABLE", output.getvalue())
+        self.assertEqual(target.read_bytes(), b"outside logging")
+
+    def test_lavalink_pause_logging_requires_a_private_directory_owned_by_the_runtime(self):
+        directory = self.config / "vocard-jvm"
+        directory.mkdir(mode=0o755)
+        path = directory / "pauses.log"
+        fallback = ["java", "-Xmx1G", "-jar", "Lavalink.jar"]
+        with redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(self.lavalink_args(path), fallback)
+        self.assertIn("RUNTIME_LAVALINK_PAUSE_LOG_UNAVAILABLE", output.getvalue())
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
+        directory.chmod(0o700)
+        with patch.object(os, "geteuid", return_value=directory.stat().st_uid + 1), redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(self.lavalink_args(path), fallback)
+        self.assertIn("RUNTIME_LAVALINK_PAUSE_LOG_UNAVAILABLE", output.getvalue())
 
     def test_health_fails_while_dashboard_has_no_ipc_connection(self):
         def healthy_http(port, path, headers=None):

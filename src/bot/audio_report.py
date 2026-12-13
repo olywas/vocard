@@ -12,8 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Thread
+from uuid import NAMESPACE_OID, uuid5
 
 REPORT_DIR = Path('/tmp/vocard-audio')
+JVM_DIR = Path('/tmp/vocard-jvm')
 LOG_FILE = 'events.jsonl'
 PREVIOUS_LOG = 'events.jsonl.1'
 CONTAINER_UID = 568
@@ -25,7 +27,7 @@ EVENTS = frozenset('''
     AUDIO_PLAYBACK_STATS AUDIO_FRAME_GAP AUDIO_NODE_DISCONNECTED AUDIO_NODE_RECOVERED
     AUDIO_NODE_RETRY_FAILED AUDIO_NODE_EVENT_FAILED AUDIO_PLAYER_PENDING_FAILED
     AUDIO_PLAYER_RECOVERY_FAILED AUDIO_VOICE_STATE AUDIO_VOICE_PING AUDIO_CONTROL
-    AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT
+    AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
 '''.split())
 ERRORS = frozenset('''
     AttributeError ClientConnectionError ClientConnectorError ClientConnectorDNSError
@@ -34,7 +36,7 @@ ERRORS = frozenset('''
     IncompleteReadError InvalidState InvalidURL JSONDecodeError KeyError NodeException
     NodeNotAvailable OSError RuntimeError ServerConnectionError ServerDisconnectedError
     ServerTimeoutError SocketTimeoutError TimeoutError TypeError UnicodeDecodeError
-    ValueError WSServerHandshakeError
+    ValueError WSServerHandshakeError PermissionError FileNotFoundError
 '''.split())
 ENUMS = {
     'action': frozenset('play volume pause seek filter stop'.split()),
@@ -44,7 +46,7 @@ ENUMS = {
         finished stopped replaced loadFailed cleanup stuck exception closed disconnected
         high_ping recovered BINARY PING PONG CLOSE CLOSING CLOSED ERROR CONTINUATION
     '''.split()),
-    'stage': frozenset('player voice audio'.split()),
+    'stage': frozenset('player voice audio udp'.split()),
     'error': ERRORS,
 }
 INT_FIELDS = {
@@ -52,10 +54,19 @@ INT_FIELDS = {
     'attempt': (1, 100_000), 'sent': (0, 1_000_000_000), 'nulled': (0, 1_000_000_000),
     'deficit': (-1_000_000_000, 1_000_000_000), 'discord_ping_ms': (0, 86_400_000),
     'ping_max_ms': (0, 86_400_000), 'lag_ms': (0, 86_400_000),
+    'duration_ms': (0, 86_400_000), 'gap_ms': (0, 86_400_000),
+    'quiet_max_ms': (0, 86_400_000), 'sample_max_ms': (0, 86_400_000),
+    'gaps': (0, 1_000_000_000), 'sndbuf_errors': (0, 1_000_000_000),
+    'throttled_count': (0, 1_000_000_000), 'throttled_ms': (0, 86_400_000),
+    'cpu_pressure_ms': (0, 86_400_000), 'memory_pressure_ms': (0, 86_400_000),
+    'memory_bytes': (0, 2**50),
 }
 FLOAT_FIELDS = frozenset({'jvm_load', 'system_load'})
 BOOL_FIELDS = frozenset({'paused', 'connected', 'live', 'restored', 'resumed'})
-UNKNOWN_FIELDS = FLOAT_FIELDS | {'sent', 'nulled', 'deficit', 'discord_ping_ms', 'ping_max_ms', 'lag_ms'}
+UNKNOWN_FIELDS = FLOAT_FIELDS | {
+    'sent', 'nulled', 'deficit', 'discord_ping_ms', 'ping_max_ms', 'lag_ms',
+    'memory_bytes', 'memory_pressure_ms', 'cpu_pressure_ms', 'throttled_count', 'throttled_ms', 'sndbuf_errors',
+}
 VERSION = re.compile(r'dev|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}')
 INCIDENT = re.compile(r'[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}')
 TIMESTAMP = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+00:00', re.ASCII)
@@ -121,12 +132,14 @@ def _report_directory(path, *, write=False):
 
 
 @contextmanager
-def _log_file(directory_fd, owner, name, flags=os.O_RDONLY):
+def _log_file(directory_fd, owner, name, flags=os.O_RDONLY, *, jvm=False):
     fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory_fd)
     try:
         info = os.fstat(fd)
+        # HotSpot creates 0644 files under a private 0700 directory.
+        modes = (0o600, 0o640, 0o644) if jvm else (0o600,)
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != owner
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > FILE_LIMIT):
+                or stat.S_IMODE(info.st_mode) not in modes or info.st_size > FILE_LIMIT):
             raise PermissionError('Unsafe audio report file')
         yield fd, info.st_size
     finally:
@@ -177,6 +190,40 @@ def read_report(path=REPORT_DIR):
         yield json.dumps(safe, separators=(',', ':')) + '\n'
 
 
+PAUSE = re.compile(
+    rb'\[([0-9T:.-]{23})\+0000\]\[(?:gc *\] GC\(\d+\) Pause .*? (\d{1,8}\.\d{1,6})ms'
+    rb'|safepoint *\] Safepoint .*? Total: (\d{1,14}) ns)\n'
+)
+
+
+def read_pauses(path=JVM_DIR, version=None):
+    """Extract only timestamp, stage and duration. Never export arbitrary JVM messages."""
+    with suppress(FileNotFoundError), _report_directory(path) as (directory, owner):
+        for name in ('pauses.log.0', 'pauses.log'):
+            with suppress(FileNotFoundError), _log_file(directory, owner, name, jvm=True) as (fd, size):
+                with os.fdopen(os.dup(fd), 'rb') as file:
+                    lines = file.read(size).splitlines(keepends=True)
+                for line in lines:
+                    if len(line) > LINE_LIMIT or not (match := PAUSE.fullmatch(line)):
+                        continue
+                    stamp, gc_ms, total_ns = match.groups()
+                    elapsed = float(gc_ms) if gc_ms else int(total_ns) / 1_000_000
+                    if not 10 <= elapsed <= 86_400_000:
+                        continue
+                    try:
+                        when = datetime.strptime(stamp.decode('ascii'), '%Y-%m-%dT%H:%M:%S.%f')
+                    except ValueError:
+                        continue
+                    stage = 'gc' if gc_ms else 'safepoint'
+                    timestamp = when.replace(tzinfo=timezone.utc).isoformat(timespec='milliseconds')
+                    row = {'event': 'AUDIO_JVM_PAUSE', 'component': 'jvm', 'time': timestamp,
+                           'stage': stage, 'pause_ms': round(elapsed, 3),
+                           'id': uuid5(NAMESPACE_OID, f'{timestamp}/{stage}/{elapsed}').hex}
+                    if version and VERSION.fullmatch(version):
+                        row['version'] = version
+                    yield json.dumps(row, separators=(',', ':')) + '\n'
+
+
 class AudioReportHandler(logging.Handler):
     def __init__(self, path=REPORT_DIR):
         super().__init__(logging.INFO)
@@ -215,7 +262,14 @@ class AudioReportHandler(logging.Handler):
 
 def main():
     try:
-        sys.stdout.writelines(read_report())
+        events = [json.loads(line) for line in read_report()]
+        version = next((e['version'] for e in reversed(events) if 'version' in e), None)
+        try:
+            events.extend(json.loads(line) for line in read_pauses(version=version))
+        except OSError:
+            print('AUDIO_JVM_REPORT_UNAVAILABLE', file=sys.stderr)
+        for event in sorted(events, key=lambda row: row['time']):
+            sys.stdout.write(json.dumps(event, separators=(',', ':')) + '\n')
         sys.stdout.flush()
     except BrokenPipeError:
         return 0

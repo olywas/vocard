@@ -49,7 +49,7 @@ from discord.ext import commands
 
 from . import events
 from .config import Config
-from .pool import Node, NodePool
+from .pool import Node, NodePool, sync_cadence
 from .objects import Track, Playlist
 from .filters import Filter, Filters
 from .enums import SearchType, LoopType, RequestMethod
@@ -484,6 +484,7 @@ class Player(VoiceProtocol):
             self._logger.info("AUDIO_TRACK_EVENT version=%s component=player reason=%s", RELEASE, event.reason)
             self._current = None
             self._playback_id = None
+            sync_cadence(self._node)
 
         if isinstance(event, TrackExceptionEvent) and self._current and self._current.source == "http":
             await self._radio_failure(self._current, "stream")
@@ -710,6 +711,7 @@ class Player(VoiceProtocol):
     async def stop(self):
         """Stops the currently playing track."""
         self._current = None
+        sync_cadence(self._node)
         await self.send(method=RequestMethod.PATCH, data={'encodedTrack': None})
 
     async def disconnect(self, *, force: bool = False):
@@ -720,6 +722,7 @@ class Player(VoiceProtocol):
             self.cleanup()
             self._is_connected = False
             self.channel = None
+            sync_cadence(self._node)
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been disconnected from a voice channel.")
 
@@ -769,6 +772,7 @@ class Player(VoiceProtocol):
             self._current = track
             self._playback_id = playback
             self._last_position, self._last_update = start_position, time.time() * 1000
+            sync_cadence(self._node)
         source = track.source if track.source in {"http", "youtube", "youtubemusic", "spotify", "soundcloud"} else "other"
         self._logger.info("AUDIO_PLAYBACK_START version=%s component=player source=%s live=%s volume=%s restored=%s",
                           RELEASE, source, track.is_stream, self.volume, restore_state)
@@ -889,6 +893,7 @@ class Player(VoiceProtocol):
         position = confirmed_position if type(confirmed_position) is int and confirmed_position >= 0 else self.position
         self._last_position, self._last_update = position, time.time() * 1000
         self._paused = pause
+        sync_cadence(self._node)
         self.pause_votes.clear() if pause else self.resume_votes.clear()
 
         if self.is_ipc_connected:
@@ -1041,6 +1046,7 @@ class Player(VoiceProtocol):
             return await self.teardown()
 
         self._node._players.pop(self.guild.id)
+        sync_cadence(self._node)
         self._node = node
         self._node._players[self.guild.id] = self
 

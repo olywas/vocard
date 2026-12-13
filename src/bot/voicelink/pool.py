@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import aiohttp
 import logging
 
@@ -66,6 +67,11 @@ NODE_MAX_RETRY_DELAY_SECONDS = 10
 AUDIO_STATS_LOG_INTERVAL_SECONDS = 55
 AUDIO_PING_MAX_AGE_MS = 30_000
 AUDIO_FRAME_DEFICIT_THRESHOLD = 5  # 100 ms total in a minute, not necessarily consecutive.
+
+
+def sync_cadence(node: "Node") -> None:
+    if (cadence := getattr(node, "_cadence", None)) is not None:
+        cadence.set_active(any(p.is_playing and not p.is_paused for p in node.players.values()))
 
 
 def _read_stat_count(value: Any, *, allow_negative: bool = False) -> int | None:
@@ -133,6 +139,10 @@ class Node:
         }
 
         self._players: Dict[int, Player] = {}
+        self._cadence = None
+        if sys.platform == "linux" and (release := os.getenv("VOCARD_RELEASE")):
+            from audio_cadence import AudioCadence
+            self._cadence = AudioCadence(release)
         self._info: Optional[NodeInfo] = None
 
         self.yt_ratelimit: Optional[YTRatelimit] = STRATEGY.get(yt_ratelimit.get("strategy"))(self, yt_ratelimit) if yt_ratelimit and yt_ratelimit.get("tokens") else None
@@ -308,6 +318,7 @@ class Node:
             await player._dispatch_event(data)
         elif op == "playerUpdate":
             await player._update_state(data)
+            sync_cadence(self)
 
     def _handle_stats(self, data: dict) -> None:
         memory = data.get("memory")
@@ -442,6 +453,8 @@ class Node:
                 for player in self.players.copy().values():
                     await player.teardown()
             finally:
+                if self._cadence is not None:
+                    self._cadence.set_active(False)
                 if self._task is not None:
                     self._task.cancel()
                     await asyncio.gather(self._task, return_exceptions=True)

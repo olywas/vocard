@@ -67,6 +67,54 @@ class AudioReportTests(unittest.TestCase):
         self.assertEqual(control['source'], 'youtubemusic')
         self.assertEqual(set(track), {'event', 'time'})
 
+    def test_udp_report_preserves_bounds_and_unknowns(self):
+        handler = self.handler()
+        handler.handle(self.record(
+            'AUDIO_UDP_WINDOW component=audio stage=udp version=%s sent=%s duration_ms=%s gaps=%s '
+            'quiet_max_ms=%s sample_max_ms=%s throttled_count=%s throttled_ms=%s cpu_pressure_ms=%s '
+            'memory_pressure_ms=%s memory_bytes=%s sndbuf_errors=%s host=%s',
+            '1.1.3', 1498, 30005, 2, 91, 13, 0, 0, 24, 'unknown', 804211712, 0, 'private',
+        ))
+        handler.handle(self.record('AUDIO_UDP_GAP stage=udp gap_ms=%s sample_max_ms=%s', 86, -5))
+        handler.handle(self.record('AUDIO_UDP_UNAVAILABLE stage=udp error=%s', 'PermissionError'))
+        handler.close()
+        window, gap, unavailable = self.read()
+        self.assertEqual(window['memory_pressure_ms'], 'unknown')
+        self.assertEqual(window['memory_bytes'], 804211712)
+        self.assertNotIn('host', window)
+        self.assertEqual(window['gaps'], 2)
+        self.assertEqual(window['sndbuf_errors'], 0)
+        self.assertEqual(gap['gap_ms'], 86)
+        self.assertNotIn('sample_max_ms', gap)
+        self.assertEqual(unavailable['error'], 'PermissionError')
+
+    def test_private_jvm_files_export_only_bounded_numeric_pauses_in_order(self):
+        self.directory.mkdir(mode=0o700)
+        stamp = '[2026-12-13T18:20:56.839+0000]'
+        (self.directory / 'pauses.log.0').write_text(
+            stamp + '[gc       ] GC(1) Pause Full (private) 0M->0M(10M) 16.321ms\n'
+            + stamp + '[gc] GC(2) Pause Minor 9.999ms\n'
+            + stamp + '[gc] GC(3) Concurrent Cycle 100.456ms\n')
+        (self.directory / 'pauses.log').write_text(
+            stamp + '[safepoint] Safepoint "private", arbitrary, Total: 17123000 ns\n'
+            + '[2026-99-99T12:23:00.010+0000][gc] GC(9) Pause Full 100.314ms\n'
+            + stamp + '[gc] GC(4) Pause Partial 100.001ms')
+        lines = list(audio_report.read_pauses(self.directory))
+        gc, point = map(json.loads, lines)
+        self.assertNotIn('private', ''.join(lines))
+        self.assertEqual(gc['time'], '2026-12-13T18:20:56.839+00:00')
+        self.assertEqual(gc['event'], 'AUDIO_JVM_PAUSE')
+        self.assertEqual((gc['stage'], gc['pause_ms']), ('gc', 16.321))
+        self.assertEqual((point['stage'], point['pause_ms']), ('safepoint', 17.123))
+        self.assertEqual(len(gc['id']), 32)
+        self.assertEqual(list(audio_report.read_pauses(self.directory)), lines)
+
+    def test_excludes_jvm_symlinks(self):
+        self.directory.mkdir(mode=0o700)
+        (self.directory / 'pauses.log').symlink_to(self.directory / 'missing')
+        with self.assertRaises(OSError):
+            list(audio_report.read_pauses(self.directory))
+
     def test_rotation_keeps_newest_events_with_bounded_space(self):
         self.enterContext(patch.object(audio_report, 'FILE_LIMIT', 350))
         handler = self.handler()

@@ -30,6 +30,7 @@ if not STATIONS_FILE.is_file():  # Source checkout
 DEFAULT_RADIO = ",".join(station["url"] for station in json.loads(STATIONS_FILE.read_text("utf-8")))
 SECRET_NAMES = ("mongo_admin", "mongo_app", "audio", "ipc", "session")
 CIPHER_PATH = "/tmp/yt-server"
+LAVALINK_PAUSE_LOG = Path("/tmp/vocard-jvm/pauses.log")
 SHUTDOWN_GRACE_SECONDS = 30
 
 
@@ -175,7 +176,7 @@ def load_secrets(config, *, create=False):
 def child_environments(values, passwords):
     common = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
     common.update(HOME="/tmp", TMPDIR="/tmp")
-    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": "1.1.2"}
+    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": "1.1.3"}
     discord_ids = {"CLIENT_ID": values["VOCARD_CLIENT_ID"], "VOCARD_GUILD_ID": values["VOCARD_GUILD_ID"]}
     return {
         "mongo": common,
@@ -363,6 +364,34 @@ def health():
             raise RuntimeFailure(f"RUNTIME_HEALTH_{name.upper()}", f"{name} is not ready. Check the container logs.")
 
 
+def lavalink_pause_logging():
+    path = LAVALINK_PAUSE_LOG
+    uid = os.geteuid()
+    try:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        directory = path.parent.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != uid or stat.S_IMODE(directory.st_mode) != 0o700:
+            raise PermissionError
+        for log in (path, path.with_suffix(".log.0")):
+            try:
+                info = log.lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1:
+                raise PermissionError
+        # JVM log startup rotates an existing file. Probe write access without touching the log history.
+        with tempfile.NamedTemporaryFile(dir=path.parent) as probe:
+            probe.write(b"\n")
+            probe.flush()
+    except OSError:
+        report_failure(RuntimeFailure(
+            "RUNTIME_LAVALINK_PAUSE_LOG_UNAVAILABLE",
+            "Lavalink will start without JVM pause logs. Check ownership and write access in /tmp/vocard-jvm.",
+        ))
+        return []
+    return ["-Xlog:async", f"-Xlog:gc=info,safepoint=info:file={path}:utctime,tags:filecount=1,filesize=512K"]
+
+
 def serve(supervisor, values):
     passwords = load_secrets(CONFIG, create=True)
     db = CONFIG / "db"
@@ -383,7 +412,8 @@ def serve(supervisor, values):
     supervisor.wait_task("cipher_install", 240)
     supervisor.start("cipher", [CIPHER_PATH], env=env["cipher"])
     supervisor.wait_ready("cipher", lambda: tcp_ready(8001), 60)
-    supervisor.start("lavalink", ["java", "-Xmx1G", "-jar", "Lavalink.jar"], env=env["lavalink"], cwd="/opt/Lavalink")
+    supervisor.start("lavalink", ["java", "-Xmx1G", *lavalink_pause_logging(), "-jar", "Lavalink.jar"],
+                     env=env["lavalink"], cwd="/opt/Lavalink")
     supervisor.start("dashboard", [sys.executable, "main.py"], env=env["dashboard"], cwd="/opt/dashboard")
     supervisor.wait_ready("dashboard", lambda: http_ready(8000, "/health"), 60)
     supervisor.wait_ready("lavalink", lambda: lavalink_ready(passwords["audio"]), 180)

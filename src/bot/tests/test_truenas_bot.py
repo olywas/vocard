@@ -755,6 +755,18 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(player._last_ping_update, 99_000)
         self.assertEqual([entry.args[0]["currentPosition"] for entry in player._ipc_client.send.await_args_list], [13_120, 13_120])
 
+    async def test_pause_resume_and_stop_update_monitor_without_waiting_for_server_stats(self):
+        player = self.make_timed_player()
+        player._node.players = {1: player}
+        monitor = player._node._cadence = Mock()
+        await player.set_pause(True)
+        monitor.set_active.assert_called_once_with(False)
+        await player.set_pause(False)
+        monitor.set_active.assert_called_with(True)
+        await player.stop()
+        monitor.set_active.assert_called_with(False)
+        self.assertEqual(monitor.set_active.call_count, 3)
+
     async def test_failed_controls_leave_the_position_and_pause_state_unchanged(self):
         player = self.make_timed_player()
         player.send.side_effect = RuntimeError("rejected")

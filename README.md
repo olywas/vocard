@@ -90,13 +90,17 @@ Panel przez HTTPS i WebSocket wysyła polecenia. Lavalink pobiera nagranie na se
 
 Przy głośności **100% w panelu** i wyłączonych efektach Lavaplayer może [przekazać zgodny Opus bez ponownego kodowania](https://github.com/lavalink-devs/lavaplayer/tree/2.2.7). Jeśli chcesz ściszyć muzykę tylko dla siebie, zmień głośność bota u siebie w Discordzie. Suwak panelu działa dla całego kanału.
 
-Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. Porównaj chwilę przerwy u dwóch słuchaczy. W logach aplikacji w TrueNAS wyszukaj `AUDIO_` lub w powłoce kontenera uruchom poniższe polecenie przed odtworzeniem kontenera.
+Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. Zanotuj godzinę z sekundami i porównaj ją u dwóch słuchaczy, najlepiej w różnych sieciach. Powtórz próbę z radiem. Po zakłóceniu odczekaj minutę, a następnie w powłoce działającego kontenera uruchom poniższe polecenie.
 
 ```sh
 python /opt/bot/audio_report.py | tail -n 40
 ```
 
-Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techniczne bez tytułów, adresów strumieni, tokenów i identyfikatorów użytkowników. Jest lokalny i zajmuje do 2 MiB w katalogu tymczasowym kontenera. Zapisz godzinę problemu i numer wersji. Aby sprawdzić numer, kliknij swój awatar i wybierz **Ustawienia → Wersja aplikacji**.
+Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techniczne bez nagrań, tytułów, adresów strumieni, tokenów i identyfikatorów użytkowników. Dane są rotowane w katalogu tymczasowym kontenera. Na zdarzenia przeznaczono 2 MiB, a na dzienniki Javy około 1 MiB. Zapisz wynik przed wymianą kontenera. Aby sprawdzić wersję, kliknij swój awatar i wybierz **Ustawienia → Wersja aplikacji**.
+
+- `AUDIO_UDP_WINDOW` co około 30 sekund odtwarzania i po pauzie podaje liczbę datagramów, błędy bufora wysyłki, najdłuższy zaobserwowany brak ruchu (`quiet_max_ms`) i odstęp między pomiarami (`sample_max_ms`). Duży odstęp ogranicza dokładność. `throttled_ms` dotyczy ograniczeń CPU, a `cpu_pressure_ms` i `memory_pressure_ms` czasu oczekiwania na zasoby w cgroup v2. `memory_bytes` obejmuje także pamięć podręczną.
+- `AUDIO_UDP_GAP` to co najmniej 60 ms bez przyrostu licznika między wysyłkami. Wpis pojawia się po powrocie ruchu, najwyżej raz na 10 sekund. Licznik obejmuje cały ruch UDP kontenera, więc inny ruch może zamaskować przerwę. Nie mierzy dostarczenia pakietów ani strat po drodze. `AUDIO_UDP_UNAVAILABLE` oznacza brak pomiaru. Sprawdź dostęp do liczników w `/proc/net` bez rozszerzania uprawnień kontenera.
+- `AUDIO_JVM_PAUSE` wskazuje pauzę Javy od 10 ms. Ten sam postój może wystąpić jako `gc` i `safepoint`. Nie sumuj tych czasów. Porównaj godzinę z luką UDP i dźwiękiem. Przy `RUNTIME_LAVALINK_PAUSE_LOG_UNAVAILABLE` lub `AUDIO_JVM_REPORT_UNAVAILABLE` sprawdź dostępność katalogu tymczasowego. Pozostałe pomiary działają niezależnie.
 
 - `AUDIO_CONTROL` i `AUDIO_PLAYBACK_START` wskazują zmianę ustawień lub początek odtwarzania. `AUDIO_NODE_DISCONNECTED` i `AUDIO_NODE_RECOVERED` dotyczą połączenia bota z Lavalinkiem. [Wznowienie sesji](https://lavalink.dev/api/index.html#resuming) pozwala zachować odtwarzacz przez maksymalnie 60 sekund po zerwaniu tego połączenia.
 - `AUDIO_PLAYBACK_STATS` podaje co około minutę liczbę ramek, obciążenie i ping połączenia głosowego w ms, w tym najwyższy zaobserwowany wynik. `unknown` oznacza brak pomiaru. `AUDIO_VOICE_PING` sygnalizuje ping co najmniej 250 ms. Sam ping nie mierzy strat dźwięku.

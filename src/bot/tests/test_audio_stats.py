@@ -2,7 +2,7 @@ import logging
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from voicelink import Node
 
@@ -29,6 +29,19 @@ class AudioStatsTests(unittest.IsolatedAsyncioTestCase):
         )
         self.player = SimpleNamespace(is_playing=True, is_paused=False, _ping=42, _last_ping_update=time.time() * 1_000)
         self.node.players[456789012345678901] = self.player
+
+    async def test_updates_run_monitor_only_for_active_players(self):
+        watcher = self.node._cadence = Mock()
+        self.player._update_state = AsyncMock()
+        update = dict(op="playerUpdate", guildId="456789012345678901")
+        await self.node._handle_payload(update)
+        self.player.is_paused = True
+        await self.node._handle_payload(update)
+        self.node.players[1] = SimpleNamespace(is_playing=True, is_paused=False)
+        await self.node._handle_payload(update)
+        self.node.players[1].is_playing = False
+        await self.node._handle_payload(update)
+        self.assertEqual(watcher.set_active.call_args_list, [call(True), call(False), call(True), call(False)])
 
     async def test_native_health_sample_keeps_zeros_and_safe_fields(self):
         with self.assertLogs(LOGGER, "INFO") as logs:
