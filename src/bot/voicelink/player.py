@@ -28,6 +28,7 @@ import time, logging, asyncio
 from math import ceil
 from random import shuffle, choice
 from typing import Any, Dict, List, Optional, Union, Tuple, TYPE_CHECKING
+from uuid import uuid4
 
 from discord import (
     Client,
@@ -38,6 +39,7 @@ from discord import (
     Message,
     PartialMessage,
     Interaction,
+    Locale,
     errors,
     ChannelType
 )
@@ -51,7 +53,7 @@ from .objects import Track, Playlist
 from .filters import Filter, Filters
 from .enums import SearchType, LoopType, RequestMethod
 from .events import VoicelinkEvent, TrackEndEvent, TrackStartEvent, TrackExceptionEvent
-from .exceptions import VoicelinkException, FilterInvalidArgument, TrackInvalidPosition, FilterTagAlreadyInUse, DuplicateTrack
+from .exceptions import VoiceAccessError, VoicelinkException, FilterInvalidArgument, TrackInvalidPosition, FilterTagAlreadyInUse, DuplicateTrack
 from .placeholders import PlayerPlaceholder
 from .queue import Queue, QUEUE_TYPES
 from .mongodb import MongoDBHandler
@@ -63,27 +65,60 @@ from .audio_sources import validate_track_source
 if TYPE_CHECKING:
     from .ipc import IPCClient
 
-async def connect_channel(ctx: Union[commands.Context, Interaction], channel: VoiceChannel = None):
-    texts = await LangHandler.get_lang(ctx.guild.id, "voice.connection.noChannel", "voice.connection.noPermission")
-    try:
-        channel = channel or ctx.author.voice.channel if isinstance(ctx, commands.Context) else ctx.user.voice.channel
-    except:
-        raise VoicelinkException(texts[0])
-
+def check_voice_permissions(channel: VoiceChannel, member: Member) -> None:
+    if channel is None:
+        raise VoiceAccessError("noChannel")
     if channel.guild.id != Config().guild_id:
-        raise VoicelinkException(texts[1])
+        raise VoiceAccessError("memberPermission")
+    permissions = channel.permissions_for(member)
+    if not (permissions.view_channel and permissions.connect):
+        raise VoiceAccessError("memberPermission")
+    bot_member = channel.guild.me
+    if bot_member is None:
+        raise VoiceAccessError("noPermission")
+    permissions = channel.permissions_for(bot_member)
+    if not (permissions.view_channel and permissions.connect and permissions.speak):
+        raise VoiceAccessError("noPermission")
 
-    member = ctx.author if isinstance(ctx, commands.Context) else ctx.user
-    check = channel.permissions_for(ctx.guild.me)
-    if not (check.connect and check.speak and channel.permissions_for(member).connect):
-        raise VoicelinkException(texts[1])
 
-    settings = await MongoDBHandler.get_settings(channel.guild.id)
-    player: Player = await channel.connect(
-        cls=Player(
-            ctx.bot if isinstance(ctx, commands.Context) else ctx.client,
-            channel, ctx, settings
-        ))
+async def _localized_voice_failure(ctx: Union[commands.Context, Interaction], failure: VoiceAccessError) -> VoicelinkException:
+    interaction = ctx if isinstance(ctx, Interaction) else ctx.interaction
+    key = f"voice.connection.{failure.reason}"
+    if interaction is not None and interaction.locale is Locale.polish:
+        message = LangHandler._get_lang("PL", key)
+    else:
+        message = await LangHandler.get_lang(ctx.guild.id, key)
+        if message == "Not found!":
+            message = LangHandler._get_lang("EN", key)
+    reference = uuid4().hex
+    logging.getLogger("vocard.voice").warning(
+        "%s id=%s version=%s reason=%s", failure.code, reference, Config().version, failure.reason,
+    )
+    return VoicelinkException(f"{message} [{failure.code} · {reference}]")
+
+
+async def ensure_command_voice_access(ctx: Union[commands.Context, Interaction], channel: VoiceChannel) -> None:
+    member = ctx.user if isinstance(ctx, Interaction) else ctx.author
+    try:
+        check_voice_permissions(channel, member)
+    except VoiceAccessError as failure:
+        raise await _localized_voice_failure(ctx, failure) from None
+
+
+async def connect_channel(ctx: Union[commands.Context, Interaction], channel: VoiceChannel = None):
+    member = ctx.user if isinstance(ctx, Interaction) else ctx.author
+    voice = member.voice
+    target = channel if channel is not None else voice.channel if voice else None
+    await ensure_command_voice_access(ctx, target)
+    settings = await MongoDBHandler.get_settings(target.guild.id)
+    if channel is None and (member.voice is None or member.voice.channel != target):
+        raise await _localized_voice_failure(ctx, VoiceAccessError("noChannel"))
+    try:
+        player: Player = await target.connect(
+            cls=Player(ctx.client if isinstance(ctx, Interaction) else ctx.bot, target, ctx, settings)
+        )
+    except errors.Forbidden:
+        raise await _localized_voice_failure(ctx, VoiceAccessError("noPermission")) from None
 
     if player.volume != 100:
         await player.set_volume(player.volume)

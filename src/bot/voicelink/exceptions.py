@@ -25,6 +25,20 @@ class VoicelinkException(Exception):
     """Base of all Voicelink exceptions."""
 
 
+class VoiceAccessError(VoicelinkException):
+    codes = {
+        "noChannel": "IPC_VOICE_CHANNEL_REQUIRED",
+        "wrongChannel": "IPC_VOICE_CHANNEL_REQUIRED",
+        "noPermission": "IPC_VOICE_PERMISSION_DENIED",
+        "memberPermission": "IPC_VOICE_MEMBER_ACCESS_DENIED",
+    }
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        self.code = self.codes[reason]
+        super().__init__(self.code)
+
+
 class NodeException(Exception):
     """Base exception for nodes."""
 

@@ -37,7 +37,7 @@ async def login(client, stack, code):
     async with client.get(BASE + "/", headers=headers, allow_redirects=False) as response:
         html = await response.text()
         assert response.status == 200 and '<html lang="pl">' in html
-        assert 'id="search-source"' in html and "search.min.js" in html
+        assert 'id="search-source"' not in html and 'id="search-query"' in html and "search.min.js" in html
     ws = await stack.enter_async_context(client.ws_connect(BASE + "/ws_user", headers=headers, origin="https://" + HOST))
     assert (await receive(ws, "initBot"))["botId"] == BOT
     await ws.send_json({"op": "updateSelectedBot", "botId": BOT})
@@ -47,12 +47,12 @@ async def login(client, stack, code):
     return ws
 
 
-async def search(ws, query, source):
-    await ws.send_json({"op": "getTracks", "callback": "search-result-tracks", "source": source,
+async def search(ws, query):
+    await ws.send_json({"op": "getTracks", "callback": "search-result-tracks", "source": "both",
                         "query": query, "requestId": 1})
     data = await receive(ws, "getTracks")
     assert data["requestId"] == 1 and data["tracks"], data.get("errors", {})
-    assert data["errors"] == ({"spotify": "SEARCH_SPOTIFY_UNCONFIGURED"} if source == "both" else {})
+    assert data["errors"] == {"spotify": "SEARCH_SPOTIFY_UNCONFIGURED"}
     return data["tracks"][0]
 
 
@@ -64,6 +64,8 @@ def create_player(bot):
             voice=SimpleNamespace(channel=channel), guild_permissions=SimpleNamespace(manage_guild=False)))
     members = {member.id: member for member in channel.members}
     guild = channel.guild = SimpleNamespace(id=int(GUILD), name="Test", get_member=members.get)
+    guild.me = bot.user
+    channel.permissions_for = lambda _: SimpleNamespace(view_channel=True, connect=True, speak=True)
     bot.get_guild = lambda guild_id: guild if guild_id == guild.id else None
     ctx = SimpleNamespace(author=channel.members[0])
     player = guild.voice_client = Player(bot, channel, ctx, {})
@@ -96,8 +98,8 @@ async def run():
         client = await stack.enter_async_context(aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()))
         sockets = [await login(client, stack, code) for code in LISTENERS]
         first, second = await asyncio.gather(
-            search(sockets[0], "Daft Punk One More Time", "both"),
-            search(sockets[1], "The Weeknd Blinding Lights", "youtube-music"),
+            search(sockets[0], "Daft Punk One More Time"),
+            search(sockets[1], "The Weeknd Blinding Lights"),
         )
         assert first != second
         for ws, uid, track in zip(sockets, LISTENERS.values(), (first, second)):

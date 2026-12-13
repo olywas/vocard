@@ -954,6 +954,18 @@ msgstr "Wybierz głośność od 0 do 150. Podaj liczbę całkowitą. (IPC_VOLUME
 msgid "IPC_VOICE_PERMISSION_DENIED: check permissions to connect and speak in the voice channel."
 msgstr "Sprawdź uprawnienia do łączenia się z kanałem głosowym i mówienia na nim. (IPC_VOICE_PERMISSION_DENIED)"
 
+msgid "IPC_VOICE_CHANNEL_REQUIRED: join a voice channel in Discord and try again. If you are already in a private channel, ask an administrator to check the bot's channel permissions. Reference {0}."
+msgstr "Wejdź na kanał głosowy na Discordzie i wybierz utwór ponownie. Jeśli jesteś już na prywatnym kanale, poproś administratora o sprawdzenie uprawnień bota. IPC_VOICE_CHANNEL_REQUIRED · {0}"
+
+msgid "IPC_VOICE_CHANNEL_REQUIRED: join the bot's voice channel in Discord and try again. Reference {0}."
+msgstr "Wejdź na ten sam kanał głosowy co bot i spróbuj ponownie. IPC_VOICE_CHANNEL_REQUIRED · {0}"
+
+msgid "IPC_VOICE_PERMISSION_DENIED: ask an administrator to allow the bot to View Channel, Connect and Speak in this voice channel. Reference {0}."
+msgstr "Na tym kanale bot potrzebuje uprawnień do wyświetlania kanału, łączenia i mówienia. Poproś administratora o ich włączenie. IPC_VOICE_PERMISSION_DENIED · {0}"
+
+msgid "IPC_VOICE_MEMBER_ACCESS_DENIED: ask an administrator to check your View Channel and Connect permissions for this voice channel. Reference {0}."
+msgstr "Poproś administratora o sprawdzenie Twoich uprawnień do wyświetlania kanału i łączenia. IPC_VOICE_MEMBER_ACCESS_DENIED · {0}"
+
 msgid "IPC_VOICE_CHANNEL_REQUIRED: join the playback voice channel and try again."
 msgstr "Dołącz do kanału głosowego, na którym gra bot, i spróbuj ponownie. (IPC_VOICE_CHANNEL_REQUIRED)"
 
@@ -984,9 +996,6 @@ msgstr "Tylko DJ lub administrator może zmienić tryb autoodtwarzania."
 msgid "AUDIO_SOURCE_NOT_ALLOWED: use a supported music link or an approved radio station URL."
 msgstr "Wklej link z obsługiwanego serwisu muzycznego lub adres radia z listy stacji. (AUDIO_SOURCE_NOT_ALLOWED)"
 
-msgid "Search source"
-msgstr "Źródło wyszukiwania"
-
 msgid "Link"
 msgstr "Link"
 
@@ -999,8 +1008,29 @@ msgstr "Wyniki wyszukiwania"
 msgid "Searching for tracks…"
 msgstr "Szukam utworów…"
 
-msgid "Connecting to the player. Try again in a moment."
-msgstr "Łączenie z odtwarzaczem. Spróbuj ponownie za chwilę."
+msgid "Connecting to the player…"
+msgstr "Łączenie z odtwarzaczem…"
+
+msgid "Could not connect to the bot"
+msgstr "Nie udało się połączyć z botem"
+
+msgid "Add the bot to this server"
+msgstr "Dodaj bota do tego serwera"
+
+msgid "Discord could not confirm the bot has access to this server. Check the server ID and bot installation."
+msgstr "Discord nie potwierdził dostępu bota do serwera. Sprawdź ID serwera i instalację bota."
+
+msgid "The bot could not confirm your server membership. Check the signed-in Discord account and try again."
+msgstr "Bot nie potwierdził Twojego członkostwa na serwerze. Sprawdź, czy logujesz się właściwym kontem Discord, i spróbuj ponownie."
+
+msgid "The bot could not start the session. The panel will retry automatically."
+msgstr "Bot nie mógł rozpocząć sesji. Panel automatycznie ponowi próbę."
+
+msgid "The bot has not replied yet. The panel will retry automatically."
+msgstr "Bot jeszcze nie odpowiedział. Panel automatycznie ponowi próbę."
+
+msgid "IPC_GUILD_UNAVAILABLE ({0}): the Discord server is unavailable. Try again in a moment."
+msgstr "IPC_GUILD_UNAVAILABLE ({0}) — serwer Discord jest niedostępny. Spróbuj ponownie za chwilę."
 
 msgid "No tracks found. Try a different title or paste a link."
 msgstr "Nie znaleziono utworów. Spróbuj innego tytułu lub wklej link."

@@ -7,7 +7,7 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 | Źródło | Jak korzystać |
 |---|---|
 | YouTube i YouTube Music | Wpisz tytuł, wykonawcę lub link. W podstawowej konfiguracji nie potrzebujesz klucza YouTube Data API. |
-| Spotify | Po dodaniu kluczy wyszukuj razem z YouTube lub osobno. Bot pobiera metadane i szuka nagrania na YouTube. |
+| Spotify | Po dodaniu kluczy panel automatycznie przeszukuje też Spotify. Możesz wkleić link. Bot pobiera metadane i szuka nagrania na YouTube. |
 | Radio internetowe | Wklej dokładny adres strumienia dopuszczony przez administratora. Domyślne stacje to Radio Nowy Świat i FIP. |
 
 ## Instalacja na TrueNAS
@@ -21,6 +21,8 @@ Potrzebujesz TrueNAS z Dockerem i Apps, procesora x86-64 z AVX, domeny HTTPS i r
 3. W **OAuth2 → Redirects** dodaj adres panelu z końcówką `/callback`, np. `https://muzyka.example.org/callback`.
 4. W **Installation → Guild Install** wybierz `bot` oraz `applications.commands`. Nadaj View Channels, Send Messages, Embed Links, Read Message History, Connect i Speak na potrzebnych kanałach. Zainstaluj bota na serwerze.
 5. W ustawieniach Discorda włącz tryb deweloperski. Kliknij ikonę serwera prawym przyciskiem i skopiuj jego ID.
+
+Jeśli w **Ustawienia serwera → Integracje** widać komunikat „Aplikacja nie ma bota na tym serwerze”, zainstaluj aplikację ponownie z zakresem `bot`. Same komendy mogą działać bez członka bota. W panelu osoba zarządzająca serwerem może użyć przycisku **Dodaj bota do tego serwera** przy błędzie dostępu do serwera. Zachowaj istniejącą integrację. Webhook nie jest potrzebny.
 
 ### 2. Wklej [YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml) w Apps
 
@@ -52,7 +54,11 @@ W swoim reverse proxy skieruj **`https://muzyka.example.org` → `http://192.168
 
 Port `47825` udostępnia HTTP w sieci lokalnej. Ogranicz dostęp do niego do swojej bramki i nie przekierowuj go z internetu. Użytkownikom podaj wyłącznie adres HTTPS.
 
-Otwórz domenę, zaloguj się przez Discord i wejdź na kanał głosowy. Wpisz tytuł, wybierz wynik i dodaj go do kolejki. Druga osoba na tym samym kanale zobaczy tę samą kolejkę. Możesz też użyć `/play` na Discordzie. Część operacji wymaga roli DJ lub uprawnień administratora serwera.
+Otwórz domenę i zaloguj się przez Discord. Muzykę możesz wyszukiwać od razu. Aby ją odtworzyć, wejdź na kanał głosowy na Discordzie i kliknij utwór w wynikach panelu. Jeśli bot jeszcze nie gra, dołączy do Ciebie. Druga osoba na tym samym kanale zobaczy tę samą kolejkę. Na Discordzie możesz też użyć `/connect` lub `/play` z tytułem. Część operacji wymaga roli DJ lub uprawnień administratora serwera.
+
+Na prywatnym kanale głosowym nadaj botowi uprawnienia **Wyświetlanie kanału**, **Łączenie** i **Mówienie**. Sprawdź ustawienia tego konkretnego kanału, nawet jeśli bot odpowiada na komendy tekstowe. Nie trzeba upubliczniać kanału ani przyznawać botowi roli administratora.
+
+Sesja panelu trwa maksymalnie godzinę. Panel ponownie sprawdza członkostwo co pięć minut. Gdy Discord pozwala skorzystać z udzielonej wcześniej zgody, [ponowne logowanie pomija ekran autoryzacji](https://docs.discord.com/developers/topics/oauth2#authorization-code-grant). Po ręcznym wylogowaniu panel wymaga ponownego potwierdzenia.
 
 ## Co można ustawić w przeglądarce?
 
@@ -81,6 +87,9 @@ Przy aktualizacji samego obrazu możesz zachować działający YAML. Jeśli prze
 Przy błędzie `502` sprawdź z sieci reverse proxy, czy odpowiada `http://192.168.1.50:47825/health` po podstawieniu adresu NAS-a. Przy zapętleniu logowania sprawdź zgodność domeny, HTTPS i adresu OAuth2. `/health` potwierdza dostęp do panelu. Gotowość połączenia z botem i bazą sprawdza dodatkowo Docker. Błędy startu zawierają kod i identyfikator `reference` w logach aplikacji.
 
 ## Typowe problemy z uruchomieniem
+
+- **`IPC_GUILD_UNAVAILABLE`** — sprawdź ID serwera, instalację bota i połączenie z Discordem. **`IPC_MEMBER_UNAVAILABLE`** oznacza, że bot nie potwierdził członkostwa zalogowanego konta.
+- **`IPC_INIT_TIMEOUT`** lub **`IPC_INIT_FAILED`** — panel czeka na bota albo nie udało się rozpocząć sesji. Spróbuje ponownie. W logach aplikacji wyszukaj identyfikator z komunikatu. Nie udostępniaj nagłówków, ciasteczek ani tokenów.
 
 - **`RUNTIME_SECRETS_PERMISSIONS`** — sprawdź, czy katalog danych na NAS-ie jest prywatny i dostępny dla UID `568`. Plik montowany jako `/config/.runtime-secrets.json` musi być zwykłym plikiem należącym do UID `568`, bez dostępu dla grupy i innych użytkowników. Zalecany tryb to `0600`. Aplikacja akceptuje także `0700`.
 - **`PrivilegedIntentsRequired`** — w ustawieniach aplikacji Discord przejdź do **Bot → Privileged Gateway Intents**. Włącz **Server Members Intent** i **Message Content Intent**, zapisz zmiany i uruchom Vocard ponownie. [Dokumentacja Discorda](https://docs.discord.com/developers/events/gateway#privileged-intents).

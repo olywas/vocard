@@ -88,9 +88,10 @@
     },
     "voice": {
         "connection": {
-            "noChannel": "No voice channel to connect. Please either provide one or join one.",
+            "noChannel": "Join a voice channel in Discord, then run `/play` or select a track in the web panel. If you are already in a private channel, ask an administrator to check the bot's channel permissions.",
             "alreadyConnected": "Already connected to a voice channel.",
-            "noPermission": "Sorry! i don't have permissions to join or speak in your voice channel.",
+            "noPermission": "Ask an administrator to allow the bot to View Channel, Connect and Speak in this voice channel.",
+            "memberPermission": "Ask an administrator to check your View Channel and Connect permissions for this voice channel.",
             "notInChannel": "{0}, you must be in {1} to use voice commands. Please rejoin if you are in voice!",
             "connect": "Connected to {0}"
         },

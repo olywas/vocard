@@ -4,7 +4,7 @@ import os
 import secrets
 from time import monotonic
 
-from utils import DEFAULT_LANGUAGE, localize_bot_message
+from utils import DEFAULT_LANGUAGE, LOGGER, localize_bot_message
 
 USER_OPERATIONS = frozenset({
     "addTracks", "backTo", "clearQueue", "getLyrics", "getMutualGuilds",
@@ -18,6 +18,7 @@ ADMINISTRATOR = 1 << 3
 MAX_USER_MESSAGE_SIZE = 128 * 1024
 MAX_BOT_MESSAGE_SIZE = 4 * 1024 * 1024
 CONNECTION_REPLACED = 4001
+BOT_INIT_TIMEOUT = 12
 
 
 def is_snowflake(value):
@@ -66,8 +67,27 @@ class User:
         self._language = DEFAULT_LANGUAGE
         self.bot = None
         self.guild = None
+        self.init_deadline = None
+
+    @property
+    def can_manage_guild(self):
+        if self.allowed_guild.get("owner") is True:
+            return True
+        try:
+            permissions = int(self.allowed_guild.get("permissions", 0))
+        except (TypeError, ValueError):
+            return False
+        return permissions >= 0 and bool(permissions & (ADMINISTRATOR | MANAGE_GUILD))
+
+    async def discover_bot(self):
+        if self.bot is None and self.is_connected:
+            self.init_deadline = monotonic() + BOT_INIT_TIMEOUT
+            await BotPool.broadcast({"op": "initBot", "userId": self.id})
 
     async def assign_bot(self, bot):
+        if self.bot is bot:
+            return
+        self.init_deadline = None
         if self.guild:
             await self.guild.remove_user(self)
         if self.bot:
@@ -92,21 +112,18 @@ class User:
             if type(bot_id) is int:
                 bot_id = str(bot_id)
             bot = BotPool.get(bot_id) if is_snowflake(bot_id) else None
-            if not bot:
+            # Only a successful initBot reply can bind a browser session.
+            if not bot or self.bot is not bot:
                 return await self.send({"op": "botNotFound"})
-            return await self.assign_bot(bot)
+            return
         if not self.bot:
             return
 
         payload["userId"] = self.id
         if method == "getMutualGuilds":
             guild = self.allowed_guild
-            try:
-                permissions = int(guild.get("permissions", 0))
-            except (TypeError, ValueError):
-                permissions = 0
             payload["guilds"] = {}
-            if guild.get("owner") is True or (permissions >= 0 and permissions & (ADMINISTRATOR | MANAGE_GUILD)):
+            if self.can_manage_guild:
                 icon, banner = guild.get("icon"), guild.get("banner")
                 payload["guilds"][guild_id] = {
                     "avatar": f"https://cdn.discordapp.com/icons/{guild_id}/{icon}.webp" if icon else None,
@@ -130,17 +147,27 @@ class User:
             self._language = language
             self._websocket = socket
         try:
-            await BotPool.broadcast({"op": "initBot", "userId": self.id})
+            await self.discover_bot()
             while self._websocket is socket:
                 if not await has_access(self):
                     if self._websocket is socket:
                         await socket.close(1008, "Dashboard session expired")
                     break
-                timeout = max(0, min(self.expires_at, self.membership_expires_at) - monotonic())
+                deadline = min(self.expires_at, self.membership_expires_at)
+                if self.init_deadline is not None:
+                    deadline = min(deadline, self.init_deadline)
+                timeout = max(0, deadline - monotonic())
                 try:
                     async with asyncio.timeout(timeout):
                         payload = await receive_payload(socket, MAX_USER_MESSAGE_SIZE)
                 except TimeoutError:
+                    if (self._websocket is socket and self.bot is None
+                            and self.init_deadline is not None and monotonic() >= self.init_deadline):
+                        self.init_deadline = None
+                        reference = secrets.token_hex(16)
+                        LOGGER.warning("dashboard IPC_INIT_TIMEOUT reference=%s version=1.0.4 stage=initBot connected=%s",
+                                       reference, bool(BotPool._bots))
+                        await self.send({"op": "botUnavailable", "code": "IPC_INIT_TIMEOUT", "reference": reference})
                     continue
                 if payload is None or self._websocket is not socket:
                     break
@@ -149,8 +176,8 @@ class User:
                         await socket.close(1008, "Dashboard session expired")
                     break
                 if payload["op"] == "heartbeat":
-                    if not self.bot:
-                        await BotPool.broadcast({"op": "initBot", "userId": self.id})
+                    if self.init_deadline is None:
+                        await self.discover_bot()
                 elif self._websocket is socket:
                     await self.send_to_bot(payload)
         finally:
@@ -263,7 +290,21 @@ class Bot:
                     await self.guild.remove_all_users()
 
             if is_snowflake(user_id := data.get("userId")):
-                user = UserPool.get(user_id=user_id) if method == "initBot" else self.users.get(user_id)
+                if method in ("initBot", "botUnavailable"):
+                    user = UserPool.get(user_id=user_id)
+                    if (not user or not user.is_connected or user.allowed_guild["id"] != self.guild.id
+                            or monotonic() >= min(user.expires_at, user.membership_expires_at)):
+                        continue
+                    if method == "initBot":
+                        if data.get("botId") != self.id:
+                            continue
+                        await user.assign_bot(self)
+                    elif user.bot is None:
+                        user.init_deadline = None
+                    else:
+                        continue
+                else:
+                    user = self.users.get(user_id)
                 if user:
                     await user.send(data)
             elif "userId" not in data and guild_id:
@@ -297,6 +338,10 @@ class BotPool:
         try:
             if previous:
                 await previous.disconnect()
+            # A browser can finish OAuth before the Discord gateway is ready.
+            for user in list(UserPool._users.values()):
+                if user.allowed_guild["id"] == guild_id and monotonic() < min(user.expires_at, user.membership_expires_at):
+                    await user.discover_bot()
             await bot.listen(socket)
         finally:
             if cls._bots.get(bot_id) is bot:

@@ -88,7 +88,7 @@ function toggleQueueView(init = false) {
     $("#toggle-queue-view").toggleClass("active", isClose)
     container.toggleClass("close")
     if (!init) {
-        localStorage.setItem("queueView", isClose)
+        preferences.setItem("queueView", isClose)
     }
 }
 
@@ -643,22 +643,22 @@ $(document).ready(function () {
 
     $(".main-container .sections").slice(1).hide()
     changePage("bot-not-found", false, false)
-    if (localStorage.getItem("theme") == "light") {
+    if (preferences.getItem("theme") == "light") {
         $("html").addClass("light-theme")
         $("#user-settings-page .settings-row input[data-id='toggle-dark-mode']").prop("checked", false)
     }
 
     // Check and set the queue view based on local storage
     $("#toggle-queue-view").addClass("active")
-    if (localStorage.getItem("queueView") === "false") {
+    if (preferences.getItem("queueView") === "false") {
         toggleQueueView(true)
     }
 
     // Manage menu visibility based on local storage
-    const menuView = localStorage.getItem("menuView") === "true"
+    const menuView = preferences.getItem("menuView") === "true"
     $(".menu-container").toggleClass("hide", menuView)
 
-    updatePrimaryColor(localStorage.getItem("primaryColor") ?? "purple")
+    updatePrimaryColor(preferences.getItem("primaryColor") ?? "purple")
 
     // Fade out the screen loader when fonts is loaded
     document.fonts.ready.then(() => {
@@ -728,7 +728,7 @@ $(document).ready(function () {
                 break
             case pageContainerId.startsWith("user-settings-page"):
                 $("html").toggleClass("light-theme", !value)
-                localStorage.setItem("theme", !value ? "light" : "dark")
+                preferences.setItem("theme", !value ? "light" : "dark")
                 break
         }
     })
@@ -787,7 +787,7 @@ $(document).ready(function () {
             if ($target.closest(".bot-selection").length) {
                 const $bot = $target.closest(".option")
                 if ($bot.length) {
-                    player.updateSelectedBot($bot.data("id"))
+                    player.updateSelectedBot($bot.attr("data-id"))
                 }
                 return
             }
@@ -1030,7 +1030,7 @@ $(document).ready(function () {
                 case "menu-bar":
                     let $menuContainer = $(".menu-container")
                     $menuContainer.toggleClass("hide")
-                    localStorage.setItem("menuView", $menuContainer.hasClass("hide"))
+                    preferences.setItem("menuView", $menuContainer.hasClass("hide"))
                     break
 
                 case "back-page":
@@ -1392,7 +1392,7 @@ $(document).ready(function () {
                 if ($colorOption && $colorOption.length) {
                     const color = $colorOption.data("id")
                     updatePrimaryColor(color)
-                    localStorage.setItem("primaryColor", color)
+                    preferences.setItem("primaryColor", color)
                 }
             }
         }

@@ -284,6 +284,10 @@ class CurrentArtistPortrait {
 const methods = {
     closeConnection: function (player, data) {
         updateWarningBar(true);
+        player.botIssue = null;
+        $("#bot-not-found h3").text(localeTexts.search.connecting);
+        $("#bot-not-found .message p, #bot-not-found code").text("");
+        $("#bot-not-found a").prop("hidden", true);
         changePage("bot-not-found");
         player.updateSelectedBot(null);
     },
@@ -296,17 +300,32 @@ const methods = {
         changePage("bot-not-found");
     },
 
+    botUnavailable: function (player, data) {
+        if (player.selectedBot) return;
+        const messages = localeTexts.connection;
+        const code = /^IPC_[A-Z_]+$/.test(data.code) && Object.hasOwn(messages, data.code)
+            ? data.code : "IPC_INIT_FAILED";
+        const incident = /^[a-f0-9]{32}$/.test(data.reference) ? code + " · " + data.reference : code;
+        player.botIssue = messages[code] + " " + incident;
+        $("#bot-not-found h3").text(messages.failed);
+        $("#bot-not-found .message p").text(messages[code]);
+        $("#bot-not-found code").text(incident);
+        $("#retry-bot").prop("hidden", false);
+        $("#install-bot").prop("hidden", code !== "IPC_GUILD_UNAVAILABLE");
+        if (player.search?.waitingForBot) player.search.setMessage(player.botIssue);
+        changePage("bot-not-found");
+    },
+
     initBot: function (player, data) {
         const bot = new Bot(data);
         if (!player.bots.has(bot.id)) {
             player.bots.set(bot.id, bot);
         }
-        let selectedBotId = localStorage.getItem("selectedBot");
-        if (
-            player.selectedBot == null &&
-            (selectedBotId == undefined || bot.id == selectedBotId)
-        ) {
+        if (player.selectedBot == null) {
+            player.botIssue = null;
+            updateWarningBar(false);
             player.updateSelectedBot(bot.id);
+            player.search?.resume();
         }
         player.updateSelectedBotView();
     },
@@ -836,7 +855,7 @@ const methods = {
                             <p class="title">${escapeHtml(serverData.name)}</p>
                             <p class="description">${isInvite
                     ? localeTexts.settings.variable.inviteText
-                    : `${escapeHtml(serverData.memberCount)}&nbsp;${localeTexts.settings.variable.membersText}`
+                    : serverData.memberCount == null ? "" : `${escapeHtml(serverData.memberCount)}&nbsp;${localeTexts.settings.variable.membersText}`
                 }</p>
                         </div>
                     </div>
@@ -884,8 +903,8 @@ const methods = {
                 </div>
             </div>`;
 
-        // Invite Bot Section
-        html += `
+        // The configured server is already installed in normal operation.
+        if (Object.keys(data.inviteGuilds).length && document.getElementById("install-bot")) html += `
             <div class="section">
                 <div class="header">
                     <div class="sub-title">
@@ -897,7 +916,7 @@ const methods = {
                     ${Object.entries(data.inviteGuilds)
                 .map(
                     ([serverId, serverData]) => `
-                        <a href="https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(player.selectedBot.id)}&amp;permissions=2184538176&amp;scope=bot%20applications.commands" target="_blank" rel="noopener noreferrer">
+                        <a href="${escapeHtml(document.getElementById("install-bot").href)}" target="_blank" rel="noopener noreferrer">
                             ${createServerCard(serverId, serverData, true)}
                         </a>
                     `
@@ -1206,7 +1225,6 @@ class Player {
                 $(".bot-selection .selected .left").html(
                     `<img src="${escapeHtml(imageUrl(bot.avatar, "/static/img/notFound.png"))}" alt=""><p>${escapeHtml(bot.name)}</p>`
                 );
-                localStorage.setItem("selectedBot", botId);
                 this.send({ op: "updateSelectedBot", botId: botId });
                 this.selectedBot = bot;
             } else {
@@ -1341,7 +1359,7 @@ class Player {
                 let adjustedColor = dominantColor;
 
                 if (
-                    localStorage.getItem("theme") != "light" &&
+                    preferences.getItem("theme") != "light" &&
                     !isDarkColor(dominantColor)
                 ) {
                     adjustedColor = darkenColor(dominantColor, 0.3); // Darken by 30%

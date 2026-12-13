@@ -4,6 +4,7 @@ import runpy
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
+from uuid import UUID
 
 import discord
 import aiohttp
@@ -16,11 +17,12 @@ import main
 import update
 import voicelink.audio_sources
 import voicelink.mongodb
+from cogs.basic import Basic
 from cogs.listeners import Listeners
 from cogs.settings import Settings
 from voicelink import Config, IPCClient, MongoDBHandler, Node, Player, Track, VoicelinkException
 from voicelink.enums import RequestMethod, SearchType
-from voicelink.ipc.methods import addTracks, process_methods, updateVolume
+from voicelink.ipc.methods import METHODS, addTracks, process_methods, updateVolume
 from voicelink.placeholders import PlayerPlaceholder
 from voicelink.transformer import encode
 
@@ -111,6 +113,7 @@ class IpcTests(unittest.IsolatedAsyncioTestCase):
         self.bot = SimpleNamespace(
             loop=asyncio.get_running_loop(),
             get_guild=Mock(return_value=self.guild),
+            fetch_guild=AsyncMock(return_value=None),
             get_user=Mock(return_value=self.user),
             user=SimpleNamespace(id=1, display_name="Vocard", display_avatar=SimpleNamespace(url="avatar")),
         )
@@ -118,11 +121,231 @@ class IpcTests(unittest.IsolatedAsyncioTestCase):
     async def test_discovery_works_for_a_member_of_the_configured_guild(self):
         await process_methods(self.ipc, self.bot, {"op": "initBot", "userId": str(MEMBER_ID)})
         self.assertEqual(self.ipc.send.await_args.args[0]["op"], "initBot")
+        self.bot.fetch_guild.assert_not_awaited()
+        self.guild.fetch_member.assert_not_awaited()
 
     async def test_discovery_requires_a_member(self):
         self.guild.get_member.return_value = None
         await process_methods(self.ipc, self.bot, {"op": "initBot", "userId": str(MEMBER_ID)})
-        self.assertNotEqual(self.ipc.send.await_args.args[0]["op"] if self.ipc.send.await_args else None, "initBot")
+        self.assert_discovery_error("IPC_MEMBER_UNAVAILABLE", "member_missing")
+
+    def assert_discovery_error(self, code, cause):
+        self.ipc.send.assert_awaited_once()
+        response = self.ipc.send.await_args.args[0]
+        self.assertEqual(set(response), {"op", "userId", "code", "reference"})
+        self.assertEqual(response["op"], "botUnavailable")
+        self.assertEqual(response["userId"], str(MEMBER_ID))
+        self.assertEqual(response["code"], code)
+        self.assertEqual(UUID(hex=response["reference"]).version, 4)
+        self.assertEqual(len(response["reference"]), 32)
+        log_entry = str(self.ipc._logger.mock_calls)
+        for value in (code, response["reference"], Config().version, cause):
+            self.assertIn(value, log_entry)
+        self.assertNotIn("sensitive detail", log_entry + str(response))
+
+    async def test_discovery_reports_a_guild_missing_from_discord(self):
+        self.bot.get_guild.return_value = None
+        await process_methods(self.ipc, self.bot, {"op": "initBot", "userId": str(MEMBER_ID)})
+        self.assert_discovery_error("IPC_GUILD_UNAVAILABLE", "guild_missing")
+        self.bot.fetch_guild.assert_awaited_once_with(GUILD_ID, with_counts=False)
+
+    async def test_discovery_distinguishes_discord_rest_denials(self):
+        for stage, status, error_type, code in (
+            ("guild", 403, discord.Forbidden, "IPC_GUILD_UNAVAILABLE"),
+            ("guild", 404, discord.NotFound, "IPC_GUILD_UNAVAILABLE"),
+            ("member", 403, discord.Forbidden, "IPC_MEMBER_UNAVAILABLE"),
+            ("member", 404, discord.NotFound, "IPC_MEMBER_UNAVAILABLE"),
+        ):
+            with self.subTest(stage=stage, status=status):
+                self.ipc.send.reset_mock()
+                self.ipc._logger.reset_mock()
+                self.bot.get_guild.return_value = None if stage == "guild" else self.guild
+                self.guild.get_member.return_value = None
+                endpoint = self.bot.fetch_guild if stage == "guild" else self.guild.fetch_member
+                endpoint.side_effect = error_type(SimpleNamespace(status=status, reason="reason"), "sensitive detail")
+                await process_methods(self.ipc, self.bot, {"op": "initBot", "userId": str(MEMBER_ID)})
+                self.assert_discovery_error(code, error_type.__name__)
+
+    async def test_discovery_reports_unexpected_errors_without_exception_text(self):
+        for error in (RuntimeError, VoicelinkException):
+            with self.subTest(error=error.__name__):
+                self.ipc.send.reset_mock()
+                self.ipc._logger.reset_mock()
+                method = AsyncMock(side_effect=error("sensitive detail"))
+                with patch.object(METHODS["initBot"], "function", method):
+                    await process_methods(self.ipc, self.bot, {"op": "initBot", "userId": str(MEMBER_ID)})
+                self.assert_discovery_error("IPC_INIT_FAILED", error.__name__)
+
+    async def test_rest_recovery_allows_discovery_profile_and_search_without_voice_state(self):
+        self.bot.get_guild.return_value = None
+        rest_guild = SimpleNamespace(id=GUILD_ID, get_member=Mock(return_value=None), fetch_member=AsyncMock(return_value=self.user))
+        self.bot.fetch_guild.return_value = rest_guild
+        node = SimpleNamespace(get_tracks=AsyncMock(return_value=[SimpleNamespace(track_id="song")]))
+        with (
+            patch.object(MongoDBHandler, "get_user", new=AsyncMock(return_value={"inbox": []})),
+            patch("voicelink.ipc.methods.NodePool.get_node", return_value=node),
+        ):
+            for payload, expected_op in (
+                ({"op": "initBot"}, "initBot"),
+                ({"op": "initUser"}, "initUser"),
+                ({"op": "getTracks", "callback": "search-result-tracks", "source": "youtube", "query": "Song"}, "getTracks"),
+            ):
+                with self.subTest(op=expected_op):
+                    self.ipc.send.reset_mock()
+                    await process_methods(self.ipc, self.bot, {**payload, "userId": str(MEMBER_ID)})
+                    self.ipc.send.assert_awaited_once()
+                    result = self.ipc.send.await_args.args[0]
+                    self.assertEqual(result["op"], expected_op)
+                    if expected_op == "getTracks":
+                        self.assertEqual(result["tracks"], ["song"])
+        self.assertEqual(rest_guild.fetch_member.await_args_list, [call(MEMBER_ID)] * 3)
+        self.assertIsNone(self.bot.get_guild(GUILD_ID))
+
+    async def test_opening_the_player_does_not_report_an_error_without_a_voice_channel(self):
+        self.user.voice = None
+        self.guild.voice_client = SimpleNamespace(channel=object())
+        await process_methods(self.ipc, self.bot, {"op": "initPlayer", "userId": str(MEMBER_ID)})
+        self.ipc.send.assert_not_awaited()
+
+    async def test_opening_the_player_waits_for_an_uninitialized_player_channel(self):
+        self.user.voice = SimpleNamespace(channel=object())
+        self.guild.voice_client = SimpleNamespace(channel=None)
+        await process_methods(self.ipc, self.bot, {"op": "initPlayer", "userId": str(MEMBER_ID)})
+        self.ipc.send.assert_not_awaited()
+
+    async def test_playback_still_requires_voice(self):
+        self.user.voice = None
+        await process_methods(self.ipc, self.bot, {"op": "addTracks", "userId": str(MEMBER_ID)})
+        self.ipc.send.assert_awaited_once()
+        response = self.ipc.send.await_args.args[0]
+        self.assertEqual(response["op"], "errorMsg")
+        self.assertTrue(response["msg"].startswith("IPC_VOICE_CHANNEL_REQUIRED:"))
+        self.assertIn("private channel", response["msg"])
+
+    def private_channel(self):
+        self.guild.me = self.bot.user
+        bot_permissions = discord.Permissions(view_channel=True, connect=True, speak=True)
+        member_permissions = discord.Permissions(view_channel=True, connect=True)
+        channel = SimpleNamespace(
+            guild=self.guild, connect=AsyncMock(),
+            permissions_for=lambda member: bot_permissions if member is self.guild.me else member_permissions,
+        )
+        self.user.voice = SimpleNamespace(channel=channel)
+        return channel, bot_permissions, member_permissions
+
+    async def test_panel_add_tracks_connects_to_the_members_private_voice_channel(self):
+        channel, _, _ = self.private_channel()
+        player = SimpleNamespace(add_track=AsyncMock(), do_next=AsyncMock(), is_playing=False)
+        channel.connect.return_value = player
+        track = {"uri": "https://www.youtube.com/watch?v=example", "identifier": "example", "sourceName": "youtube"}
+        with (
+            patch.object(MongoDBHandler, "get_settings", new=AsyncMock(return_value={})),
+            patch("voicelink.ipc.methods.Player", return_value=player),
+            patch.object(Track, "decode", return_value=track),
+        ):
+            await process_methods(self.ipc, self.bot, {"op": "addTracks", "userId": str(MEMBER_ID), "tracks": ["song"]})
+        channel.connect.assert_awaited_once_with(cls=player)
+        queued = player.add_track.await_args.args[0]
+        self.assertEqual([item.track_id for item in queued], ["song"])
+        self.assertIs(queued[0].requester, self.user)
+        player.do_next.assert_awaited_once()
+
+    async def test_panel_does_not_connect_when_effective_channel_permissions_deny_access(self):
+        for role, denied in (
+            ("bot", "view_channel"), ("bot", "connect"), ("bot", "speak"),
+            ("member", "view_channel"), ("member", "connect"),
+        ):
+            with self.subTest(role=role, denied=denied):
+                self.ipc.send.reset_mock()
+                channel, bot_permissions, member_permissions = self.private_channel()
+                setattr(bot_permissions if role == "bot" else member_permissions, denied, False)
+                with patch.object(MongoDBHandler, "get_settings", new_callable=AsyncMock) as get_settings:
+                    await process_methods(self.ipc, self.bot, {"op": "addTracks", "userId": str(MEMBER_ID), "tracks": ["song"]})
+                get_settings.assert_not_awaited()
+                channel.connect.assert_not_awaited()
+                self.ipc.send.assert_awaited_once()
+                response = self.ipc.send.await_args.args[0]
+                code = "IPC_VOICE_PERMISSION_DENIED" if role == "bot" else "IPC_VOICE_MEMBER_ACCESS_DENIED"
+                self.assertEqual(response["op"], "errorMsg")
+                self.assertTrue(response.get("msgId", "").startswith(code + ":"))
+                self.assertEqual(UUID(hex=response["msgArgs"][0]).version, 4)
+
+    async def test_play_explains_joining_and_private_permissions_in_polish(self):
+        self.user.voice = None
+        ctx = SimpleNamespace(author=self.user, user=self.user, guild=self.guild, interaction=SimpleNamespace(locale=discord.Locale.polish))
+        with patch.object(MongoDBHandler, "get_settings", new=AsyncMock(return_value={"lang": "EN"})):
+            with self.assertRaisesRegex(VoicelinkException, r"Dołącz do kanału głosowego.*prywatn"):
+                await Basic.play.callback(None, ctx, query="song")
+
+    async def test_play_cannot_bypass_a_private_channel_deny_with_manage_guild(self):
+        channel, _, member_permissions = self.private_channel()
+        member_permissions.view_channel = False
+        player = SimpleNamespace(channel=channel, is_user_join=Mock(return_value=True), get_tracks=AsyncMock(return_value=[]))
+        self.guild.voice_client = player
+        interaction = SimpleNamespace(locale=discord.Locale.polish, response=SimpleNamespace(defer=AsyncMock()))
+        ctx = SimpleNamespace(author=self.user, guild=self.guild, interaction=interaction)
+        with (
+            patch.object(MongoDBHandler, "get_settings", new=AsyncMock(return_value={})),
+            patch("cogs.basic.send_localized_message", new_callable=AsyncMock),
+        ):
+            with self.assertRaisesRegex(VoicelinkException, r"IPC_VOICE_MEMBER_ACCESS_DENIED"):
+                await Basic.play.callback(None, ctx, query="song")
+        player.get_tracks.assert_not_awaited()
+
+    async def test_missing_gateway_guild_never_enables_other_operations_via_rest(self):
+        self.bot.get_guild.return_value = None
+        self.bot.fetch_guild.return_value = self.guild
+        for payload in (
+            {"op": "initPlayer"},
+            {"op": "getTracks", "callback": "current-artist"},
+            {"op": "getTracks", "callback": "global-top-tracks"},
+            {"op": "initBot", "guildId": str(GUILD_ID + 1)},
+        ):
+            with self.subTest(payload=payload):
+                await process_methods(self.ipc, self.bot, {**payload, "userId": str(MEMBER_ID)})
+                self.bot.fetch_guild.assert_not_awaited()
+                self.ipc.send.assert_not_awaited()
+
+    async def test_missing_gateway_guild_explains_why_playback_and_settings_cannot_run(self):
+        self.bot.get_guild.return_value = None
+        self.bot.fetch_guild.return_value = self.guild
+        with (
+            patch.object(MongoDBHandler, "get_settings", new_callable=AsyncMock) as get_settings,
+            patch.object(MongoDBHandler, "update_settings", new_callable=AsyncMock) as update_settings,
+        ):
+            for op in ("addTracks", "updatePause", "getSettings", "updateSettings"):
+                with self.subTest(op=op):
+                    self.ipc.send.reset_mock()
+                    await process_methods(self.ipc, self.bot, {"op": op, "userId": str(MEMBER_ID)})
+                    self.ipc.send.assert_awaited_once()
+                    response = self.ipc.send.await_args.args[0]
+                    self.assertEqual(response["op"], "errorMsg")
+                    self.assertEqual(response["level"], "error")
+                    self.assertTrue(response["msg"].startswith("IPC_GUILD_UNAVAILABLE ("))
+                    self.assertIn("Try again", response["msg"])
+                    self.assertEqual(UUID(hex=response["msgArgs"][0]).version, 4)
+                    self.assertIn(response["msgArgs"][0], str(self.ipc._logger.mock_calls))
+            self.bot.fetch_guild.assert_not_awaited()
+            get_settings.assert_not_awaited()
+            update_settings.assert_not_awaited()
+
+    async def test_missing_rest_member_cannot_read_profile_or_guild_or_search(self):
+        self.bot.get_guild.return_value = None
+        self.guild.get_member.return_value = None
+        self.bot.fetch_guild.return_value = self.guild
+        with (
+            patch.object(MongoDBHandler, "get_user", new_callable=AsyncMock) as get_user,
+            patch("voicelink.ipc.methods.NodePool.get_node") as get_node,
+        ):
+            for payload in (
+                {"op": "initUser"},
+                {"op": "getMutualGuilds"},
+                {"op": "getTracks", "callback": "search-result-tracks", "source": "youtube", "query": "Song"},
+            ):
+                await process_methods(self.ipc, self.bot, {**payload, "userId": str(MEMBER_ID)})
+            get_user.assert_not_awaited()
+            get_node.assert_not_called()
+        self.ipc.send.assert_not_awaited()
 
     async def test_guild_list_only_includes_the_configured_server(self):
         await process_methods(self.ipc, self.bot, {
@@ -131,7 +354,27 @@ class IpcTests(unittest.IsolatedAsyncioTestCase):
         })
         result = self.ipc.send.await_args.args[0]
         self.assertEqual(list(result["mutualGuilds"]), [str(GUILD_ID)])
+        self.assertEqual(result["mutualGuilds"][str(GUILD_ID)]["memberCount"], 1)
         self.assertEqual(result["inviteGuilds"], {})
+        self.bot.get_guild.assert_called_once_with(GUILD_ID)
+        self.bot.fetch_guild.assert_not_awaited()
+
+    async def test_guild_list_uses_authorized_rest_data_without_claiming_a_member_count(self):
+        self.bot.get_guild.return_value = None
+        self.guild.get_member.return_value = None
+        self.guild.fetch_member.return_value = self.user
+        self.guild.member_count = None
+        self.bot.fetch_guild.return_value = self.guild
+        await process_methods(self.ipc, self.bot, {"op": "getMutualGuilds", "userId": str(MEMBER_ID)})
+        self.ipc.send.assert_awaited_once_with({
+            "op": "getMutualGuilds",
+            "mutualGuilds": {str(GUILD_ID): {"name": "Test", "avatar": None, "banner": None, "memberCount": None}},
+            "inviteGuilds": {},
+            "userId": str(MEMBER_ID),
+        })
+        self.bot.get_guild.assert_called_once_with(GUILD_ID)
+        self.bot.fetch_guild.assert_awaited_once_with(GUILD_ID, with_counts=False)
+        self.guild.fetch_member.assert_awaited_once_with(MEMBER_ID)
 
     async def test_close_operation_leaves_other_guilds_unaffected(self):
         player = SimpleNamespace(_ipc_connection=True)

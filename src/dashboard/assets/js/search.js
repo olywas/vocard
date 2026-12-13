@@ -34,7 +34,6 @@ class DashboardSearch {
         this.player = player;
         this.elements = {
             input: document.getElementById("search-query"),
-            source: document.getElementById("search-source"),
             submit: document.getElementById("search-submit"),
             close: document.getElementById("search-close"),
             message: document.getElementById("search-message"),
@@ -43,15 +42,19 @@ class DashboardSearch {
             results: document.getElementById(SEARCH_CALLBACK),
         };
         this.nextRequestId = 0;
+        this.waitingForBot = false;
         this.pending = null;
         this.debounce = null;
         this.timeout = null;
 
-        const { input, source, submit, close } = this.elements;
+        const { input, submit, close } = this.elements;
         input.addEventListener("input", () => {
             this.clear();
-            this.dismiss();
-            if (input.value.trim()) this.debounce = setTimeout(() => this.search(), 550);
+            if (input.value.trim()) {
+                this.debounce = setTimeout(() => this.search(), 550);
+            } else {
+                this.dismiss();
+            }
         });
         input.addEventListener("keydown", event => {
             if (event.key === "Enter") {
@@ -60,7 +63,6 @@ class DashboardSearch {
             }
         });
         submit.addEventListener("click", () => this.search());
-        source.addEventListener("change", () => this.search());
         close.addEventListener("click", () => this.close());
         document.addEventListener("keydown", event => {
             if (event.key === "Escape" && $(".search-result").is(":visible")) this.close();
@@ -80,6 +82,7 @@ class DashboardSearch {
     }
 
     clear() {
+        this.waitingForBot = false;
         this.cancelPending();
         this.player.searchList = [];
         this.elements.results.replaceChildren();
@@ -90,7 +93,13 @@ class DashboardSearch {
     }
 
     dismiss() {
+        this.waitingForBot = false;
+        clearTimeout(this.debounce);
         $(".search-result").hide();
+    }
+
+    resume() {
+        if (this.waitingForBot) this.search();
     }
 
     close() {
@@ -115,16 +124,16 @@ class DashboardSearch {
         $(".search-result").css("display", "flex");
         const { socket } = this.player;
         if (socket.socket?.readyState !== WebSocket.OPEN || !this.player.selectedBot) {
-            this.setMessage(localeTexts.search.connecting);
+            this.waitingForBot = true;
+            this.setMessage(this.player.botIssue || localeTexts.search.connecting);
             return;
         }
 
-        const source = this.elements.source.value;
         const requestId = ++this.nextRequestId;
         this.pending = requestId;
         $("#search-loader").show();
         this.setMessage(localeTexts.search.loading);
-        this.player.send({ op: "getTracks", query, source, requestId, callback: SEARCH_CALLBACK });
+        this.player.send({ op: "getTracks", query, source: "both", requestId, callback: SEARCH_CALLBACK });
         this.timeout = setTimeout(() => {
             this.cancelPending();
             this.setMessage(localeTexts.search.errors.SEARCH_TIMEOUT);
@@ -157,6 +166,7 @@ class DashboardSearch {
         this.elements.addAll.hidden = count === 0;
         const messages = partial ? [localeTexts.search.loading] : [];
         for (const [source, code] of Object.entries(data.errors ?? {})) {
+            if (source === "spotify" && code === "SEARCH_SPOTIFY_UNCONFIGURED" && count > 0) continue;
             const errors = localeTexts.search.errors;
             if (source === "query" && code === "SEARCH_INVALID_QUERY") {
                 messages.push(errors.SEARCH_INVALID_QUERY);

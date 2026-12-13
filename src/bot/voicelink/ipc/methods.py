@@ -6,17 +6,34 @@ from uuid import uuid4
 
 from typing import List, Dict, Union, Optional, TYPE_CHECKING
 
-from discord import Member, NotFound
+from discord import Forbidden, Guild, Member, NotFound
 from discord.ext import commands
 from voicelink import Player, Track, Playlist, NodePool, LoopType, Filters, Config, MongoDBHandler, LangHandler, LYRICS_PLATFORMS, VoicelinkException
 from voicelink.audio_sources import validate_track_source
+from voicelink.exceptions import VoiceAccessError
 from voicelink.panel_search import empty_artist_reply, panel_search
+from voicelink.player import check_voice_permissions
 from voicelink.utils import TempCtx
 
 if TYPE_CHECKING:
     from .client import IPCClient
 
 RATELIMIT_COUNTER: Dict[int, Dict[str, float]] = {}
+VOICE_MESSAGES = {
+    "noChannel": (
+        "IPC_VOICE_CHANNEL_REQUIRED: join a voice channel in Discord and try again. "
+        "If you are already in a private channel, ask an administrator to check the bot's channel permissions. Reference {0}."
+    ),
+    "wrongChannel": "IPC_VOICE_CHANNEL_REQUIRED: join the bot's voice channel in Discord and try again. Reference {0}.",
+    "noPermission": (
+        "IPC_VOICE_PERMISSION_DENIED: ask an administrator to allow the bot to View Channel, Connect and Speak "
+        "in this voice channel. Reference {0}."
+    ),
+    "memberPermission": (
+        "IPC_VOICE_MEMBER_ACCESS_DENIED: ask an administrator to check your View Channel and Connect permissions "
+        "for this voice channel. Reference {0}."
+    ),
+}
 SCOPES = {
     "prefix": str,
     "lang": str,
@@ -68,14 +85,15 @@ def error_msg(msg: str, *args, user_id: int = None, guild_id: int = None, level:
 
     return payload
 
-async def connect_channel(member: Member, bot: commands.Bot) -> Player:
-    channel = member.voice.channel
-    bot_permissions = channel.permissions_for(channel.guild.me)
-    if not (bot_permissions.connect and bot_permissions.speak and channel.permissions_for(member).connect):
-        raise VoicelinkException("IPC_VOICE_PERMISSION_DENIED: check permissions to connect and speak in the voice channel.")
-
+async def connect_channel(member: Member, bot: commands.Bot, channel) -> Player:
     settings = await MongoDBHandler.get_settings(channel.guild.id)
-    return await channel.connect(cls=Player(bot, channel, TempCtx(member, channel), settings))
+    voice = member.voice
+    if voice is None or voice.channel != channel:
+        raise VoiceAccessError("noChannel")
+    try:
+        return await channel.connect(cls=Player(bot, channel, TempCtx(member, channel), settings))
+    except Forbidden:
+        raise VoiceAccessError("noPermission") from None
 
 async def initBot(bot: commands.Bot, data: Dict) -> Dict:
     return {
@@ -631,8 +649,7 @@ async def updatePlaylist(bot: commands.Bot, data: Dict) -> Dict:
             await MongoDBHandler.update_user(user_id, {"$set": {"inbox": inbox}})
             return payload
 
-async def getMutualGuilds(bot: commands.Bot, data: Dict) -> Dict:
-    guild = bot.get_guild(Config().guild_id)
+async def getMutualGuilds(guild: Guild, data: Dict) -> Dict:
     return {
         "op": "getMutualGuilds",
         "mutualGuilds": {
@@ -759,12 +776,14 @@ METHODS: Dict[str, Union[SystemMethod, PlayerMethod]] = {
     "searchAndPlay": PlayerMethod(searchAndPlay, credit=5, auto_connect=True)
 }
 
-async def get_ipc_member(guild, user_id: int) -> Member | None:
+async def get_ipc_member(guild, user_id: int, *, allow_missing: bool = True) -> Member | None:
     if member := guild.get_member(user_id):
         return member
     try:
         return await guild.fetch_member(user_id)
     except NotFound:
+        if not allow_missing:
+            raise
         return None
 
 
@@ -790,6 +809,27 @@ def _can_lookup_current_artist(guild, member, query) -> bool:
     )
 
 
+def _log_unavailable(ipc_client: IPCClient, op: str, code: str, reason: str) -> str:
+    reference = uuid4().hex
+    ipc_client._logger.warning(
+        "%s id=%s version=%s op=%s reason=%s", code, reference, Config().version, op, reason,
+    )
+    return reference
+
+
+async def _send_bot_unavailable(ipc_client: IPCClient, user_id: int, code: str, reason: str) -> None:
+    reference = _log_unavailable(ipc_client, "initBot", code, reason)
+    await ipc_client.send({"op": "botUnavailable", "userId": str(user_id), "code": code, "reference": reference})
+
+
+async def _send_guild_unavailable(ipc_client: IPCClient, user_id: int, op: str, reason: str) -> None:
+    reference = _log_unavailable(ipc_client, op, "IPC_GUILD_UNAVAILABLE", reason)
+    await ipc_client.send(error_msg(
+        "IPC_GUILD_UNAVAILABLE ({0}): the Discord server is unavailable. Try again in a moment.",
+        reference, user_id=user_id, level="error",
+    ))
+
+
 async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) -> None:
     if not isinstance(data, dict):
         return
@@ -800,8 +840,12 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
 
     guild_id = Config().guild_id
     callback = data.get("callback")
+    discovering = op == "initBot"
     is_artist_lookup = op == "getTracks" and callback == "current-artist"
-    is_panel_search = op == "getTracks" and callback == "search-result-tracks" and "source" in data
+    is_search = op == "getTracks" and callback == "search-result-tracks"
+    needs_guild_feedback = op in ("getMutualGuilds", "getSettings", "updateSettings") or (
+        isinstance(method, PlayerMethod) and op != "initPlayer"
+    )
     if not is_artist_lookup:
         now = time.monotonic()
         limit = RATELIMIT_COUNTER.get(user_id)
@@ -811,29 +855,54 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
             return await ipc_client.send({"op": "rateLimited", "userId": str(user_id)})
         limit["count"] += method.credit
 
+    unavailable_code = "IPC_GUILD_UNAVAILABLE"
     try:
         guild = bot.get_guild(guild_id)
-        member = await get_ipc_member(guild, user_id) if guild else None
-        if not member or member.bot:
+        if guild is None and (op in ("initBot", "initUser", "getMutualGuilds") or is_search):
+            # A REST guild can establish membership but has no gateway voice state.
+            guild = await bot.fetch_guild(guild_id, with_counts=False)
+            if guild is not None and guild.id != guild_id:
+                guild = None
+        if guild is None:
+            if discovering:
+                await _send_bot_unavailable(ipc_client, user_id, unavailable_code, "guild_missing")
+            elif needs_guild_feedback:
+                await _send_guild_unavailable(ipc_client, user_id, op, "guild_missing")
             return
 
+        unavailable_code = "IPC_MEMBER_UNAVAILABLE"
+        member = await get_ipc_member(guild, user_id, allow_missing=not discovering)
+        if member is None or member.bot:
+            if discovering:
+                reason = "member_missing" if member is None else "member_is_bot"
+                await _send_bot_unavailable(ipc_client, user_id, unavailable_code, reason)
+            return
+
+        unavailable_code = "IPC_INIT_FAILED"
         data = {**data, "guildId": str(guild_id)}
         if is_artist_lookup and not _can_lookup_current_artist(guild, member, data.get("query")):
             response = empty_artist_reply(data)
-        elif is_panel_search:
+        elif is_search and "source" in data:
             response = await method.function(bot, data, send_partial=ipc_client.send)
+        elif op == "getMutualGuilds":
+            response = await method.function(guild, data)
         elif isinstance(method, PlayerMethod):
-            channel = member.voice.channel if member.voice else None
+            voice = member.voice
+            channel = voice.channel if voice else None
             player = guild.voice_client
-            if not channel or (player is not None and player.channel != channel):
-                return await ipc_client.send(error_msg(
-                    "IPC_VOICE_CHANNEL_REQUIRED: join the playback voice channel and try again.",
-                    user_id=user_id, level="error",
-                ))
+            player_channel = player.channel if player is not None else None
+            if op == "initPlayer" and (channel is None or player_channel is None):
+                return
+            if channel is None:
+                raise VoiceAccessError("noChannel")
+            if player is not None and player_channel != channel:
+                raise VoiceAccessError("wrongChannel")
+            if method.auto_connect:
+                check_voice_permissions(channel, member)
             if not player:
                 if not method.auto_connect:
                     return
-                player = await connect_channel(member, bot)
+                player = await connect_channel(member, bot, channel)
             response = await method.function(player, member, data)
         else:
             response = await method.function(bot, data)
@@ -841,11 +910,19 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
         if response:
             await ipc_client.send(response)
 
-    except VoicelinkException as error:
-        if is_artist_lookup:
-            return await ipc_client.send(empty_artist_reply(data))
-        await ipc_client.send(error_msg(str(error), user_id=user_id, level="error"))
     except Exception as error:
+        if discovering:
+            code = unavailable_code if isinstance(error, (Forbidden, NotFound)) else "IPC_INIT_FAILED"
+            return await _send_bot_unavailable(ipc_client, user_id, code, type(error).__name__)
+        if needs_guild_feedback and unavailable_code == "IPC_GUILD_UNAVAILABLE" and isinstance(error, (Forbidden, NotFound)):
+            return await _send_guild_unavailable(ipc_client, user_id, op, type(error).__name__)
+        if isinstance(error, VoiceAccessError):
+            reference = _log_unavailable(ipc_client, op, error.code, error.reason)
+            return await ipc_client.send(error_msg(VOICE_MESSAGES[error.reason], reference, user_id=user_id, level="error"))
+        if isinstance(error, VoicelinkException):
+            if is_artist_lookup:
+                return await ipc_client.send(empty_artist_reply(data))
+            return await ipc_client.send(error_msg(str(error), user_id=user_id, level="error"))
         if is_artist_lookup:
             ipc_client._logger.debug("IPC_ARTIST_LOOKUP_FAILED version=%s error=%s", Config().version, type(error).__name__)
             return await ipc_client.send(empty_artist_reply(data))

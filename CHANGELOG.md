@@ -1,5 +1,16 @@
 # Zmiany w tym forku
 
+## 1.0.4 · 13 grudnia 2026
+
+- Wyszukiwarka wraca do wyglądu z oryginalnego Vocarda. Wpisz tytuł lub wklej link. Panel automatycznie szuka w YouTube i w skonfigurowanym Spotify.
+- Panel wiąże sesję ze sprawdzonym botem po odpowiedzi z Discorda. Wcześniejszy wybór bota i wyłączona pamięć przeglądarki nie blokują startu.
+- Gdy bot uruchamia się później niż panel, po połączeniu ponawia identyfikację użytkownika. Panel wysyła ostatnie oczekujące wyszukiwanie po uzyskaniu połączenia.
+- Bot może potwierdzić dostęp do serwera i członkostwo bezpośrednio w Discordzie, gdy brakuje danych w pamięci. Do wyszukiwania nie trzeba wchodzić na kanał głosowy.
+- Przy braku odpowiedzi lub odmowie dostępu panel pokazuje kod i identyfikator pasujący do logów. Konfiguracja Compose pozostaje bez zmian.
+- Ponowne logowanie korzysta z istniejącej zgody Discorda. Po ręcznym wylogowaniu panel prosi o potwierdzenie.
+- Przy wyborze utworu bot sprawdza dostęp do kanału głosowego. Komunikaty rozróżniają brak kanału i brak uprawnień.
+- Jeśli na serwerze są tylko komendy aplikacji, przy błędzie dostępu do serwera osoba z prawem zarządzania zobaczy przycisk instalacji bota.
+
 ## 1.0.3 · 13 grudnia 2026
 
 - [YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml) jawnie ustawia UID i GID `568`, zgodnie z domyślnym użytkownikiem obrazu.

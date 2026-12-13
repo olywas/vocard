@@ -71,25 +71,10 @@
             color: var(--text);
         }
 
-        #search-source {
-            flex-shrink: 0;
-            max-width: 56%;
-            padding: 0.35rem 0.4rem;
-            background: var(--bg-light);
-            color: var(--text);
-            border: 1px solid var(--text-muted);
-            border-radius: 0.5rem;
-            font: inherit;
-            font-size: 0.875rem;
-            cursor: pointer;
-        }
-
         .search-icon-button {
             display: inline-grid;
             place-items: center;
             flex-shrink: 0;
-            width: 1.85rem;
-            height: 1.85rem;
             padding: 0;
             color: var(--text);
             background: transparent;
@@ -102,7 +87,7 @@
             }
         }
 
-        :is(button, select):focus-visible {
+        button:focus-visible {
             outline: 2px solid var(--active-text);
             outline-offset: 2px;
         }
@@ -154,6 +139,11 @@
             #result-count {
                 flex: 1 1 7rem;
                 margin: 0;
+            }
+
+            #search-close {
+                width: 1.85rem;
+                height: 1.85rem;
             }
 
             .btn {

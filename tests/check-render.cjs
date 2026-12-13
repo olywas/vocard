@@ -24,8 +24,9 @@ const context = {
 }
 const api = vm.runInNewContext(source + `
     ({ buildTrackRowHtml, buildTrackCardHtml, buildPlaylistCardHtml, buildLyricHtml,
-        searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait,
-        getTracks: methods.getTracks, initPlayerState: Player.prototype.init, decode })`, context)
+        DashboardSearch, searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait,
+        getTracks: methods.getTracks, initPlayerState: Player.prototype.init, decode,
+        initBot: methods.initBot, selectBot: Player.prototype.updateSelectedBot })`, context)
 
 for (const html of [api.buildTrackRowHtml(1, track), api.buildTrackCardHtml(track)]) {
     assert.match(html, /R&amp;B &lt;Live&gt; &quot;Remix&quot;/)
@@ -54,6 +55,78 @@ const refreshedPlayer = {
 }
 api.initPlayerState.call(refreshedPlayer)
 assert.deepEqual(refreshedPlayer.searchList, ["visible-search-result"])
+
+const searchInput = Object.assign(new EventTarget(), { value: "", focus() {} })
+const searchSubmit = new EventTarget()
+const searchElements = {
+    "search-query": searchInput, "search-submit": searchSubmit,
+    "search-close": new EventTarget(), "search-message": {}, "result-count": {}, "add-all-tracks-btn": {},
+    "search-result-tracks": { replaceChildren() {} },
+}
+const searchRequests = []
+const searchPlayer = { socket: { socket: { readyState: 1 } }, selectedBot: "bot", send: request => searchRequests.push(request) }
+let searchResultsVisible = false
+Object.assign(context, {
+    document: Object.assign(new EventTarget(), { getElementById: id => searchElements[id] }),
+    WebSocket: { OPEN: 1 }, setTimeout, clearTimeout,
+    $: selector => selector === ".search-result" ? {
+        css: (_, display) => { searchResultsVisible = display === "flex" },
+        hide: () => { searchResultsVisible = false },
+    } : { show() {}, hide() {}, fadeOut() {}, fadeIn() {} },
+})
+localeTexts.search = { results: "Results", loading: "Searching" }
+const search = new api.DashboardSearch(searchPlayer)
+
+const setSearchInput = value => {
+    searchInput.value = value
+    searchInput.dispatchEvent(new Event("input"))
+}
+const submitSearch = () => searchSubmit.dispatchEvent(new Event("click"))
+setSearchInput("Daft Punk")
+submitSearch()
+setSearchInput("Faithless")
+assert.equal(searchResultsVisible, true)
+submitSearch()
+setSearchInput("")
+assert.equal(searchResultsVisible, false)
+submitSearch()
+setSearchInput("https://open.spotify.com/track/1testTrack")
+submitSearch()
+assert.deepEqual(searchRequests.map(({ query, source }) => ({ query, source })), [
+    { query: "Daft Punk", source: "both" },
+    { query: "Faithless", source: "both" },
+    { query: "https://open.spotify.com/track/1testTrack", source: "both" },
+])
+setSearchInput("")
+
+// A query typed before the bot is ready should run exactly once after discovery.
+const joined = []
+const fakePlayer = Object.assign(searchPlayer, {
+    selectedBot: null, bots: new Map(), updateSelectedBot: api.selectBot, search,
+    updateSelectedBotView() {}, send: msg => joined.push(msg),
+})
+const previousJQuery = context.$
+context.$ = selector => selector === ".bot-selection .selected .left" ? { html() {} } : previousJQuery(selector)
+Object.defineProperty(context, "localStorage", { get() { throw new Error("storage disabled") } })
+setSearchInput("Lady")
+submitSearch()
+setSearchInput("Lady Gaga")
+submitSearch()
+assert.equal(joined.length, 0)
+const available = {botId: "123456789012345679", botName: "Test"}
+api.initBot(fakePlayer, available)
+api.initBot(fakePlayer, available)
+assert.equal(fakePlayer.selectedBot.id, available.botId)
+assert.deepEqual(joined.map(msg => msg.op), ["updateSelectedBot", "getTracks"])
+assert.equal(joined[1].query, "Lady Gaga")
+setSearchInput("")
+fakePlayer.selectedBot = null
+setSearchInput("Cancelled")
+submitSearch()
+search.close()
+api.initBot(fakePlayer, available)
+assert.equal(joined.filter(msg => msg.op === "getTracks").length, 1)
+setSearchInput("")
 
 const utf = text => Buffer.concat([Buffer.from([0, Buffer.byteLength(text)]), Buffer.from(text)])
 const optional = text => text ? Buffer.concat([Buffer.of(1), utf(text)]) : Buffer.of(0)

@@ -29,6 +29,7 @@ from io import StringIO
 from validators import url
 from discord import app_commands
 from discord.ext import commands
+from voicelink.player import ensure_command_voice_access
 from function import (
     cooldown_check,
     get_aliases,
@@ -128,6 +129,8 @@ class Basic(commands.Cog):
         player: voicelink.Player = ctx.guild.voice_client
         if not player:
             player = await voicelink.connect_channel(ctx)
+        else:
+            await ensure_command_voice_access(ctx, player.channel)
 
         if not player.is_user_join(ctx.author):
             return await send_localized_message(ctx, "voice.connection.notInChannel", ctx.author.mention, player.channel.mention, ephemeral=True)

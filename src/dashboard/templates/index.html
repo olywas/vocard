@@ -69,10 +69,17 @@
                 enabled: {{ _('enabled') | tojson }},
                 disabled: {{ _('disabled') | tojson }},
                 resultsFoundCount: {{ _('Results found') | tojson }},
+                connection: {
+                    failed: {{ _('Could not connect to the bot') | tojson }},
+                    IPC_GUILD_UNAVAILABLE: {{ _('Discord could not confirm the bot has access to this server. Check the server ID and bot installation.') | tojson }},
+                    IPC_MEMBER_UNAVAILABLE: {{ _('The bot could not confirm your server membership. Check the signed-in Discord account and try again.') | tojson }},
+                    IPC_INIT_FAILED: {{ _('The bot could not start the session. The panel will retry automatically.') | tojson }},
+                    IPC_INIT_TIMEOUT: {{ _('The bot has not replied yet. The panel will retry automatically.') | tojson }},
+                },
                 search: {
                     results: {{ _('Search results') | tojson }},
                     loading: {{ _('Searching for tracks…') | tojson }},
-                    connecting: {{ _('Connecting to the player. Try again in a moment.') | tojson }},
+                    connecting: {{ _('Connecting to the player…') | tojson }},
                     empty: {{ _('No tracks found. Try a different title or paste a link.') | tojson }},
                     link: {{ _('Link') | tojson }},
                     sourceError: {{ _('{0}: {1}') | tojson }},
@@ -280,15 +287,17 @@
                     <p>{{ _("Some errors occurred and the dashboard could not be connected") }}</p>
                 </div>
                 <div class="sections error-container" id="bot-not-found">
-                    <img src="{{ url_for('static', filename='img/not-found.svg') }}" alt />
-                    <div class="message">
-                        <h3>{{ _("Can't Find You on Discord") }}</h3>
-                        <p>
-                            {{ _("I'm unable to locate you in any Discord server. Please check that you've invited our bot and granted it the necessary
-                            permissions to access your server information.") }}
-                        </p>
+                    <div class="message" role="status">
+                        <h3>{{ _("Connecting to the player…") }}</h3>
+                        <p></p>
+                        <code></code>
                     </div>
-                    <a href=".">
+                    {% if install_url %}
+                    <a id="install-bot" href="{{ install_url }}" target="_blank" rel="noopener noreferrer" hidden>
+                        <div class="reload-btn">{{ _("Add the bot to this server") }}</div>
+                    </a>
+                    {% endif %}
+                    <a id="retry-bot" href="." hidden>
                         <div class="reload-btn">
                             <p>{{ _("Reload Page") }}</p>
                         </div>

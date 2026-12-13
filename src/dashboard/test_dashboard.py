@@ -3,6 +3,7 @@ import json
 import os
 import re
 import unittest
+from html import unescape
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -92,23 +93,68 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         for attribute in ("Secure", "HttpOnly", "SameSite=Lax", "Path=/"):
             self.assertIn(attribute, cookie)
 
+    async def test_existing_grant_can_skip_consent_and_interactive_retry_happens_once(self):
+        _, query = await self.begin_login()
+        self.assertEqual(query["prompt"], ["none"])
+        response = await self.client.get("/callback", scheme="https", query_string={
+            "state": query["state"][0], "error": "consent_required",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/login")
+        _, retry = await self.begin_login()
+        self.assertEqual(retry["prompt"], ["consent"])
+        self.assertNotEqual(query["state"], retry["state"])
+        denied = await self.client.get("/callback", scheme="https", query_string={
+            "state": retry["state"][0], "error": "consent_required",
+        })
+        self.assertEqual(denied.status_code, 400)
+        self.assertEqual(self.discord_calls, [])
+
+    async def test_explicit_denial_does_not_restart_the_oauth_flow(self):
+        _, query = await self.begin_login()
+        response = await self.client.get("/callback", scheme="https", query_string={
+            "state": query["state"][0], "error": "access_denied",
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.discord_calls, [])
+
     async def test_panel_defaults_to_polish_with_an_english_discord_profile(self):
         await self.login()
         home = await self.client.get("/", scheme="https")
         self.assertIn('<html lang="pl">', await home.get_data(as_text=True))
 
+    async def test_only_server_managers_get_an_install_link_for_the_configured_guild(self):
+        await self.login()
+        home = await self.client.get("/", scheme="https")
+        html = await home.get_data(as_text=True)
+        link = re.search(r'id="install-bot" href="([^"]+)"', html)
+        self.assertIsNotNone(link)
+        url = urlsplit(unescape(link[1]))
+        self.assertEqual((url.scheme, url.netloc, url.path), ("https", "discord.com", "/oauth2/authorize"))
+        query = parse_qs(url.query)
+        self.assertEqual(query["client_id"], [BOT_ID])
+        self.assertEqual(query["guild_id"], [GUILD_ID])
+        self.assertEqual(query["integration_type"], ["0"])
+        self.assertEqual(query["disable_guild_select"], ["true"])
+        self.assertEqual(query["scope"], ["bot applications.commands"])
+        self.assertEqual(int(query["permissions"][0]), (1<<10)|(1<<11)|(1<<14)|(1<<16)|(1<<20)|(1<<21))
+        UserPool.get(user_id=USER_ID).allowed_guild["permissions"] = "0"
+        home = await self.client.get("/", scheme="https")
+        self.assertNotIn('id="install-bot"', await home.get_data(as_text=True))
+
     async def test_shared_search_controls_render_in_polish_and_english(self):
         await self.login()
         home = await self.client.get("/", scheme="https")
         html = await home.get_data(as_text=True)
-        self.assertIn('id="search-source" aria-label="Źródło wyszukiwania"', html)
-        self.assertRegex(html, r'<select[^>]*id="search-source"[^>]*>\s*<option value="both">YouTube \+ Spotify</option>')
-        for source in ("youtube", "youtube-music", "spotify"):
-            self.assertIn(f'<option value="{source}">', html)
+        search_markup = html.split('<div class="search-bar">', 1)[1].split('<div class="header-btn">', 1)[0]
+        self.assertIn('id="search-query"', search_markup)
+        self.assertIn('id="search-submit" aria-label="Szukaj"', search_markup)
+        self.assertIn('id="search-result-tracks"', search_markup)
+        self.assertNotIn('<select', search_markup)
         self.assertIn('/static/js/search.min.js', html)
         await self.client.get("/language/en", scheme="https")
         home = await self.client.get("/", scheme="https")
-        self.assertIn('id="search-source" aria-label="Search source"', await home.get_data(as_text=True))
+        self.assertIn('id="search-submit" aria-label="Search Now"', await home.get_data(as_text=True))
 
     async def test_manual_language_survives_sign_out_and_another_login(self):
         await self.login()
@@ -184,6 +230,8 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 302)
         home = await self.client.get("/", scheme="https")
         self.assertTrue(home.location.endswith("/login"))
+        _, query = await self.begin_login()
+        self.assertEqual(query["prompt"], ["consent"])
 
     async def test_dashboard_sends_a_fresh_script_nonce_on_each_response(self):
         await self.login()
@@ -272,6 +320,39 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                                                                  "User-Id": BOT_ID}) as socket:
                 await asyncio.wait_for(socket.receive(), timeout=1)
         self.assertEqual(rejected.exception.response.status_code, 403)
+
+    async def test_no_ipc_reply_reports_a_correlated_timeout_without_discord_details(self):
+        await self.login()
+        with patch("objects.BOT_INIT_TIMEOUT", .04):
+            async with self.client.websocket("/ws_user", headers={"Origin": ORIGIN}) as browser:
+                failure = await asyncio.wait_for(browser.receive_json(), timeout=1)
+                self.assertEqual(failure["op"], "botUnavailable")
+                self.assertEqual(failure["code"], "IPC_INIT_TIMEOUT")
+                self.assertRegex(failure["reference"], r"^[a-f0-9]{32}$")
+                self.assertNotIn(USER_ID, json.dumps(failure))
+
+    async def test_missing_bot_retries_and_delivers_initialization_failure_to_waiting_user(self):
+        await self.login()
+        bot_headers = {"Authorization": BOT_PASSWORD, "User-Id": BOT_ID, "Client-Version": "v2.7.2"}
+        async with self.client.websocket("/ws_user", headers={"Origin": ORIGIN}) as browser:
+            async with asyncio.timeout(1):
+                while not browser.accepted:
+                    await asyncio.sleep(.001)
+            async with self.client.websocket("/ws_bot", headers=bot_headers) as bot:
+                self.assertEqual(await asyncio.wait_for(bot.receive_json(), timeout=1),
+                                 {"op": "initBot", "userId": USER_ID})
+                failure = {"op": "botUnavailable", "userId": USER_ID, "code": "IPC_MEMBER_UNAVAILABLE",
+                           "reference": "a" * 32}
+                await bot.send_json(failure)
+                self.assertEqual(await asyncio.wait_for(browser.receive_json(), timeout=1), failure)
+                self.assertIsNone(UserPool.get(user_id=USER_ID).bot)
+                await browser.send_json({"op": "updateSelectedBot", "botId": BOT_ID})
+                self.assertEqual(await asyncio.wait_for(browser.receive_json(), timeout=1), {"op": "botNotFound"})
+                self.assertIsNone(UserPool.get(user_id=USER_ID).bot)
+                await bot.send_json({"op": "initBot", "userId": USER_ID, "botId": BOT_ID})
+                self.assertEqual((await asyncio.wait_for(browser.receive_json(), timeout=1))["op"], "initBot")
+                self.assertEqual((await asyncio.wait_for(bot.receive_json(), timeout=1))["op"], "initUser")
+                self.assertEqual((await asyncio.wait_for(bot.receive_json(), timeout=1))["op"], "initPlayer")
 
     async def test_valid_bot_and_browser_exchange_normal_ipc_messages(self):
         await self.login()

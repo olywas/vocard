@@ -1,5 +1,15 @@
 const HTML_ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
+// Preferences must not prevent startup in privacy mode.
+const preferences = {
+    getItem(key) {
+        try { return localStorage.getItem(key); } catch { return null; }
+    },
+    setItem(key, value) {
+        try { localStorage.setItem(key, value); } catch { /* Optional preference. */ }
+    },
+};
+
 function escapeHtml(value) {
     return String(value ?? "").replace(/[&<>"']/g, character => HTML_ENTITIES[character]);
 }

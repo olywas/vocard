@@ -22,6 +22,8 @@ OAUTH_STATE_TTL = 600
 MAX_PENDING_LOGINS = 2048
 SESSION_TTL = 3600
 MEMBERSHIP_TTL = 300
+# View Channel, Send Messages, Embed Links, Read Message History, Connect, Speak.
+BOT_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 14) | (1 << 16) | (1 << 20) | (1 << 21)
 
 load_dotenv()
 SETTINGS = Settings()
@@ -140,7 +142,16 @@ async def home():
     if user is None or not await has_access(user):
         return redirect(url_for("login"))
     nonce = secrets.token_urlsafe(24)
-    body = await render_template("index.html", user=user, languages=LANGUAGES, language=get_locale(), csp_nonce=nonce)
+    install_url = None
+    if user.can_manage_guild:
+        params = urlencode({
+            "client_id": SETTINGS.client_id, "scope": "bot applications.commands",
+            "integration_type": 0, "permissions": BOT_PERMISSIONS,
+            "guild_id": SETTINGS.guild_id, "disable_guild_select": "true",
+        })
+        install_url = f"https://discord.com/oauth2/authorize?{params}"
+    body = await render_template("index.html", user=user, languages=LANGUAGES, language=get_locale(),
+                                 csp_nonce=nonce, install_url=install_url)
     response = Response(body, content_type="text/html; charset=utf-8")
     response.headers["Content-Security-Policy"] = (
         f"script-src 'nonce-{nonce}' 'strict-dynamic'; object-src 'none'; "
@@ -162,11 +173,14 @@ async def login():
     state = secrets.token_urlsafe(32)
     pending_logins[state] = now + OAUTH_STATE_TTL
     session["oauth_state"] = state
+    # Discord can reuse the existing grant. Explicit logout always requires consent.
+    interactive = session.get("interactive_login", False)
     params = {
         "client_id": SETTINGS.client_id,
         "response_type": "code",
         "redirect_uri": SETTINGS.redirect_url,
         "scope": "identify guilds",
+        "prompt": "consent" if interactive else "none",
         "state": state,
     }
     return redirect(f"https://discord.com/oauth2/authorize?{urlencode(params)}")
@@ -179,6 +193,12 @@ async def callback():
     if not matching_nonce(state, expected) or pending_logins.pop(expected, 0) <= monotonic():
         return error_response("OAUTH_CALLBACK_STATE_INVALID", _("Sign-in has expired. Start again at /login."), 400)
     session.pop("oauth_state", None)
+
+    if (request.args.get("error") in {"consent_required", "login_required", "interaction_required"}
+            and not session.get("interactive_login")
+            and request.args.get("iss", "https://discord.com") == "https://discord.com"):
+        session["interactive_login"] = True
+        return redirect(url_for("login"))
 
     code = request.args.get("code")
     if not code or request.args.get("error") or request.args.get("iss", "https://discord.com") != "https://discord.com":
@@ -242,6 +262,7 @@ async def logout():
         UserPool.remove(user)
         await user.disconnect()
     session.clear()
+    session["interactive_login"] = True
     return redirect(url_for("home"))
 
 

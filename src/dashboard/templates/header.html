@@ -13,12 +13,6 @@
                 <span class="material-symbols-outlined" aria-hidden="true">search</span>
             </button>
             <input type="search" id="search-query" placeholder="{{ _('Search Now') if language == 'pl' else _('Search your input and add it to the queue') }}" aria-label="{{ _('Search your input and add it to the queue') }}" title="{{ _('Search your input and add it to the queue') }}" />
-            <select id="search-source" aria-label="{{ _('Search source') }}">
-                <option value="both">YouTube + Spotify</option>
-                <option value="youtube">YouTube</option>
-                <option value="youtube-music">YouTube Music</option>
-                <option value="spotify">Spotify</option>
-            </select>
             <div class="loader" id="search-loader" style="display: none"></div>
             <div class="search-result">
                 <div class="header">

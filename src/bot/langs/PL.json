@@ -88,9 +88,10 @@
     },
     "voice": {
         "connection": {
-            "noChannel": "Brak kanału głosowego do dołącznia. Dołącz do jakiegoś, lub wskaż kanał komendą /connect",
+            "noChannel": "Dołącz do kanału głosowego w Discordzie, a potem użyj `/play` albo wybierz utwór w panelu WWW. Jeśli jesteś już na prywatnym kanale, poproś administratora o sprawdzenie uprawnień bota do tego kanału.",
             "alreadyConnected": "Już połączono z kanałem głosowym.",
-            "noPermission": "Niestety nie mam uprawnień, aby dołączyć do Twojego kanału głosowego lub na nim mówić.",
+            "noPermission": "Poproś administratora o przyznanie botowi uprawnień Wyświetlanie kanału, Łączenie i Mówienie na tym kanale głosowym.",
+            "memberPermission": "Poproś administratora o sprawdzenie Twoich uprawnień Wyświetlanie kanału i Łączenie na tym kanale głosowym.",
             "notInChannel": "{0}, musisz być na kanale {1} by używać komend głosowych. Jeżeli jesteś na kanale połącz się ponownie!",
             "connect": "Połączono do {0}"
         },
