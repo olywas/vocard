@@ -248,7 +248,11 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_dashboard_starts_offline_and_serves_health(self):
         async with main.app.test_app() as application:
-            response = await application.test_client().get("/health")
+            client = application.test_client()
+            response = await client.get("/health")
+            css = await client.get("/static/css/dashboard-style.css")
+            self.assertEqual(css.status_code, 200)
+            self.assertIn("#bot-not-found", await css.get_data(as_text=True))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(await response.get_json(), {"status": "ok"})
 

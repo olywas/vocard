@@ -655,7 +655,7 @@ body {
         a[hidden] { display: none; }
         a + a { margin-top: 0.75rem; }
         code { overflow-wrap: anywhere; max-width: 100%; }
-        .message { width: min(90%, 32rem); }
+        .message { width: 90%; max-width: 32rem; }
     }
 	justify-content: center;
 	align-items: center;

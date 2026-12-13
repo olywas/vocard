@@ -38,6 +38,8 @@ async def login(client, stack, code):
         html = await response.text()
         assert response.status == 200 and '<html lang="pl">' in html
         assert 'id="search-source"' not in html and 'id="search-query"' in html and "search.min.js" in html
+    async with client.get(BASE + "/static/css/dashboard-style.css", headers=headers, allow_redirects=False) as response:
+        assert response.status == 200 and "#bot-not-found" in await response.text()
     ws = await stack.enter_async_context(client.ws_connect(BASE + "/ws_user", headers=headers, origin="https://" + HOST))
     assert (await receive(ws, "initBot"))["botId"] == BOT
     await ws.send_json({"op": "updateSelectedBot", "botId": BOT})
