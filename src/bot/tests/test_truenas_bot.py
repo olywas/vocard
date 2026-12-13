@@ -22,7 +22,7 @@ from cogs.listeners import Listeners
 from cogs.settings import Settings
 from voicelink import Config, IPCClient, MongoDBHandler, Node, Player, Track, VoicelinkException
 from voicelink.enums import LoopType, RequestMethod, SearchType
-from voicelink.exceptions import DuplicateTrack
+from voicelink.exceptions import DuplicateTrack, NodeNotAvailable
 from voicelink.ipc.methods import METHODS, addTracks, process_methods, updateVolume
 from voicelink.objects import Playlist
 from voicelink.placeholders import PlayerPlaceholder
@@ -507,9 +507,16 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         )
         player = Player.__new__(Player)
         player._next_lock = asyncio.Lock()
+        player._play_lock = asyncio.Lock()
+        player._voice_lock = asyncio.Lock()
+        player._last_voice = None
+        player._playback_id = None
+        player._pending_next = False
+        player._volume = 100
+        player._peak_ping = None
         player.channel = channel
         player._guild = SimpleNamespace(id=GUILD_ID, name="Test", get_channel=Mock(return_value=channel))
-        player._node = SimpleNamespace()
+        player._node = SimpleNamespace(_available=True)
         player._voice_state = {}
         player._logger = Mock()
         player._ipc_client = SimpleNamespace(is_connected=True, _is_connected=True, send=AsyncMock())
@@ -769,6 +776,56 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(player._last_ping_update, 101_000)
         self.assertEqual(player._last_update, 103_000)
 
+    async def test_voice_diagnostics_keep_short_ping_peaks_and_detect_connection_transitions(self):
+        player = self.make_timed_player()
+        for connected, ping in [(True, 14), (True, 318), (True, 20), (False, -1), (True, 18)]:
+            await player._update_state({"state": {"connected": connected, "position": 13000, "ping": ping}})
+        self.assertEqual(player._peak_ping, 318)
+        messages = [call.args[0] for call in player._logger.method_calls if call.args]
+        self.assertEqual(sum(m.startswith("AUDIO_VOICE_STATE") for m in messages), 2)
+        self.assertEqual(sum(m.startswith("AUDIO_VOICE_PING") for m in messages), 1)
+
+    async def test_voice_disconnect_keeps_the_last_confirmed_position(self):
+        player = self.make_timed_player()
+        await player._update_state({"state": {"connected": False, "position": 0, "ping": -1}})
+        self.assertEqual(player._last_position, 12000)
+        await player._update_state({"state": {"connected": True, "position": 0, "ping": 14}})
+        self.assertEqual(player._last_position, 0)
+
+    async def test_changed_voice_during_outage_is_sent_once_after_resume(self):
+        player = self.make_player()
+        player._current = None
+        await player.on_voice_state_update({"channel_id": "555", "session_id": "test-session"})
+        player.send.side_effect = [NodeNotAvailable("offline"), None]
+        await player.on_voice_server_update({"endpoint": "voice.example", "token": "test-voice-credential"})
+        self.assertTrue(player._pending_voice)
+        node = SimpleNamespace(players={42: player}, _logger=Mock())
+        await Node._continue_pending_players(node, "test-incident")
+        await Node._continue_pending_players(node, "test-incident")
+        self.assertFalse(player._pending_voice)
+        self.assertEqual(player.send.await_count, 2)
+        self.assertEqual(player.send.await_args.kwargs["data"]["voice"]["endpoint"], "voice.example")
+
+    async def test_retry_after_a_failed_voice_patch_uses_the_same_session(self):
+        player = self.make_player()
+        await player.on_voice_state_update({"channel_id": "555", "session_id": "test-session"})
+        server = {"endpoint": "voice.example", "token": "test-voice-credential"}
+        player.send.side_effect = [RuntimeError(), None]
+        with self.assertRaises(RuntimeError):
+            await player.on_voice_server_update(server)
+        await player.on_voice_server_update(server)
+        self.assertEqual(player.send.await_count, 2)
+
+    async def test_control_log_does_not_expose_track_or_connection_values(self):
+        player = self.make_timed_player()
+        player._node._session_id = "private-session"
+        player._node.send = AsyncMock(return_value={})
+        await Player.send(player, RequestMethod.PATCH, data={"voice": {"token": "private-token"}})
+        await Player.send(player, RequestMethod.PATCH, data={"volume": 24})
+        self.assertIn("AUDIO_CONTROL", str(player._logger.mock_calls))
+        self.assertIn("24", str(player._logger.mock_calls))
+        self.assertNotIn("private", str(player._logger.mock_calls))
+
     def test_running_clock_does_not_wrap_before_the_end_event(self):
         player = self.make_timed_player()
         with patch("voicelink.player.time.time", return_value=200):
@@ -780,7 +837,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             "sessionId": "test-session",
             "event": {"endpoint": "voice.example", "token": "test-voice-credential"},
         }
-        player._current = SimpleNamespace(length=2000)
+        player._current = SimpleNamespace(length=2000, end_time=None, is_stream=False)
         player._last_position = 1500
         player._is_connected = True
         player._paused = True
@@ -796,9 +853,69 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             "token": "test-voice-credential", "endpoint": "voice.example",
             "sessionId": "test-session", "channelId": "555",
         }})
-        player.play.assert_awaited_once_with(track=player.current, start=1500)
-        player.set_pause.assert_awaited_once_with(True)
+        player.play.assert_awaited_once_with(track=player.current, start=1500, restore_state=True)
+        player.set_pause.assert_not_awaited()
         player.teardown.assert_not_awaited()
+
+    async def test_duplicate_voice_updates_only_dispatch_once_until_credentials_change(self):
+        player = self.make_player()
+        state = {"channel_id": "555", "session_id": "test-session"}
+        server = {"endpoint": "voice.example", "token": "test-voice-credential"}
+        await player.on_voice_state_update(state)
+        await asyncio.gather(player.on_voice_server_update(server), player.on_voice_server_update(server))
+        await player.on_voice_state_update({**state, "self_mute": True})
+        self.assertEqual(player.send.await_count, 1)
+        await player.on_voice_server_update({**server, "token": "second-voice-credential"})
+        self.assertEqual(player.send.await_count, 2)
+        await player._dispatch_voice_update(force=True)
+        self.assertEqual(player.send.await_count, 3)
+
+    async def test_unavailable_audio_node_keeps_the_queued_item(self):
+        player = self.make_radio_player()
+        player._node._available = False
+        first = player.queue._queue[0]
+        await player.do_next()
+        self.assertTrue(player._pending_next)
+        self.assertEqual(player.queue._position, 0)
+        player._node._available = True
+        with patch.object(Config(), "radio_urls", {first.uri}), patch("voicelink.player.playback_id", return_value="radio"):
+            await player.do_next()
+        self.assertIs(first, player.current)
+        self.assertFalse(player._pending_next)
+
+    async def test_play_honors_saved_volume_and_reconnect_is_atomic(self):
+        player = self.make_timed_player()
+        player._volume = 37
+        await player.play(player.current)
+        initial = player.send.await_args.kwargs["data"]
+        self.assertEqual(initial["volume"], 37)
+        player._filters = Mock()
+        player._filters.get_all_payloads.return_value = {"tremolo": {"depth": 0.5, "frequency": 2}}
+        player._paused = True
+        await player.play(player.current, start=1500, restore_state=True)
+        recovered = player.send.await_args.kwargs["data"]
+        self.assertEqual(recovered["position"], 1500)
+        self.assertTrue(recovered["paused"])
+        self.assertEqual(recovered["volume"], 37)
+        self.assertEqual(recovered["filters"], player.filters.get_all_payloads())
+        self.assertEqual(player.send.await_count, 2)
+
+    async def test_previous_end_event_cannot_stop_a_new_play_of_the_same_track(self):
+        player = self.make_timed_player()
+        player._bot = Mock()
+        player._ending_track = player.current
+        await player.play(player.current)
+        old = player.send.await_args.kwargs["data"]["track"]
+        await player.play(player.current)
+        current = player.send.await_args.kwargs["data"]["track"]
+        self.assertNotEqual(old["userData"], current["userData"])
+        event = {"type": "TrackEndEvent", "reason": "finished"}
+        await player._dispatch_event({**event, "track": old})
+        self.assertIsNotNone(player.current)
+        player._bot.dispatch.assert_not_called()
+        await player._dispatch_event({**event, "track": current})
+        self.assertIsNone(player.current)
+        player._bot.dispatch.assert_called_once()
 
     async def test_complete_voice_update_is_forwarded_regardless_of_gateway_event_order(self):
         state = {"channel_id": "555", "session_id": "test-session"}
@@ -910,10 +1027,11 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.node.send.return_value = {"loadType": "track", "data": {"encoded": "temporary", "info": stream_info}}
         self.node.get_tracks = lambda *a, **kw: Node.get_tracks(self.node, *a, **kw)
         self.node.yt_ratelimit = None
-        player = SimpleNamespace(_node=self.node, send=AsyncMock(), guild=SimpleNamespace(name="Test", id=GUILD_ID), _logger=Mock())
+        player = SimpleNamespace(_node=self.node, send=AsyncMock(), guild=SimpleNamespace(name="Test", id=GUILD_ID),
+                                 _logger=Mock(), volume=100, _play_lock=asyncio.Lock())
         with patch.object(Config(), "radio_urls", {station["url"]}):
             await Player.play(player, track)
-        self.assertEqual(player.send.await_args.kwargs["data"]["encodedTrack"], "temporary")
+        self.assertEqual(player.send.await_args.kwargs["data"]["track"]["encoded"], "temporary")
         self.assertEqual(track.track_id, encoded)
         self.assertEqual(track.uri, station["url"])
 
@@ -991,6 +1109,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         player = SimpleNamespace(
             _node=SimpleNamespace(yt_ratelimit=None), send=AsyncMock(), guild=SimpleNamespace(id=GUILD_ID, name="Test"),
             queue=SimpleNamespace(_allow_duplicate=True, put=Mock(return_value=1)), _validate_time=Mock(),
+            volume=100, _play_lock=asyncio.Lock(),
             _logger=Mock(), channel=SimpleNamespace(members=[]), is_ipc_connected=False,
         )
         with patch.object(voicelink.audio_sources, "monotonic", return_value=1000):

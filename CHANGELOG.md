@@ -1,5 +1,12 @@
 # Zmiany w tym forku
 
+## 1.1.1 · 13 grudnia 2026
+
+- Po chwilowej utracie połączenia z Lavalinkiem bot próbuje wznowić sesję bez ponownego rozpoczynania utworu. Gdy sesja wygasła, odtwarza stan z ostatniej znanej pozycji. Radio wraca do transmisji na żywo.
+- Bot stosuje zapisaną głośność także przy starcie z panelu. Pomija powtórzone dane połączenia głosowego i spóźnione zdarzenia z poprzedniego odtworzenia.
+- W lewym górnym rogu panelu widać numer uruchomionej wersji. [Raport audio](README.md#dźwięk-i-krótkie-przerwy) ułatwia porównanie przerw z poleceniami, zmianami połączenia i statystykami ramek.
+- Aktualizacja nie wymaga zmian w YAML-u ani nowych portów.
+
 ## 1.1.0 · 13 grudnia 2026
 
 - W menu między **Odkrywaj** a **Serwer** znajdziesz **Radio**. Kliknij okładkę jednej z 16 polskich stacji lub FIP, aby dodać ją do wspólnej kolejki. DJ może też od razu przełączyć odtwarzanie.

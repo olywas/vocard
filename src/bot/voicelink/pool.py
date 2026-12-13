@@ -31,7 +31,7 @@ import logging
 from discord import Client, Member
 from discord.ext.commands import Bot
 from time import monotonic, time
-from typing import Dict, Optional, Union, List, Any, TYPE_CHECKING
+from typing import Dict, Optional, Union, List, Any, Sequence, TYPE_CHECKING
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -60,6 +60,9 @@ if TYPE_CHECKING:
     from .player import Player
 
 NODE_VERSION = "v4"
+NODE_READY_TIMEOUT_SECONDS = 10
+NODE_RESUME_TIMEOUT_SECONDS = 60
+NODE_MAX_RETRY_DELAY_SECONDS = 10
 AUDIO_STATS_LOG_INTERVAL_SECONDS = 55
 AUDIO_PING_MAX_AGE_MS = 30_000
 AUDIO_FRAME_DEFICIT_THRESHOLD = 5  # 100 ms total in a minute, not necessarily consecutive.
@@ -119,13 +122,14 @@ class Node:
 
         self.resume_key: str = resume_key or str(os.urandom(8).hex())
         self._session_id: str = None
-        self._available: bool = None
+        self._available = False
+        self._closing = False
+        self._connection_lock = asyncio.Lock()
 
         self._headers: Dict[str, str] = {
             "Authorization": self._password,
             "User-Id": str(bot.user.id),
             "Client-Name": f"Voicelink/{__version__}",
-            'Resume-Key': self.resume_key
         }
 
         self._players: Dict[int, Player] = {}
@@ -148,7 +152,7 @@ class Node:
     @property
     def is_connected(self) -> bool:
         """"Property which returns whether this node is connected or not"""
-        return self._websocket is not None and not self._websocket.closed
+        return self._available and self._websocket is not None and not self._websocket.closed
 
 
     @property
@@ -206,42 +210,84 @@ class Node:
             except KeyError:
                 return
 
-    async def _listen(self) -> None:
-        backoff = ExponentialBackoff(base=7)
-
-        while True:
+    async def _listen(self, replay: Sequence[dict] = ()) -> None:
+        version = os.getenv("VOCARD_RELEASE", "dev")
+        incident = None
+        resumed = False
+        while not self._closing:
+            payloads = asyncio.Queue()
+            reader = asyncio.create_task(self._read_websocket(self._websocket, payloads))
             try:
-                msg = await self._websocket.receive()
+                if incident is not None and not resumed:
+                    await self.reconnect(incident)
+                for payload in replay:
+                    await self._receive_payload(payload)
+                if incident is not None:
+                    await self._continue_pending_players(incident)
+                while (payload := await payloads.get()) is not None:
+                    await self._receive_payload(payload)
+                reason = await reader
+            finally:
+                if not reader.done():
+                    reader.cancel()
+                    await asyncio.gather(reader, return_exceptions=True)
 
-                if msg.type == aiohttp.WSMsgType.CLOSED:
-                    self._available = False
-                    self._logger.warning(f"WebSocket closed for node [{self._identifier}]")
-                    break
+            if self._closing:
+                return
 
-                elif msg.type == aiohttp.WSMsgType.ERROR:
-                    self._logger.error(f"WebSocket error for node [{self._identifier}]")
-                    break
+            incident = uuid4().hex
+            self._logger.warning("AUDIO_NODE_DISCONNECTED id=%s version=%s component=lavalink reason=%s",
+                                 incident, version, reason)
+            await self._websocket.close()
+            backoff = ExponentialBackoff()
+            attempt = 0
+            while not self._closing:
+                await asyncio.sleep(min(NODE_MAX_RETRY_DELAY_SECONDS, backoff.delay()))
+                attempt += 1
+                try:
+                    resumed, replay = await self._open_websocket()
+                except Exception as error:
+                    self._logger.warning("AUDIO_NODE_RETRY_FAILED id=%s version=%s component=lavalink attempt=%s error=%s status=%s",
+                                         incident, version, attempt, type(error).__name__, getattr(error, "status", None))
+                    continue
 
-                self._bot.loop.create_task(self._handle_payload(msg.json()))
-
-            except aiohttp.ClientConnectionError as e:
-                self._logger.error(f"Connection error: {e}")
-                self._available = False
+                self._logger.info("AUDIO_NODE_RECOVERED id=%s version=%s component=lavalink attempt=%s resumed=%s",
+                                  incident, version, attempt, resumed)
                 break
 
-            except Exception as e:
-                self._logger.exception(f"Unexpected error: {e}")
-                self._available = False
-                break
+    async def _read_websocket(self, websocket, payloads: asyncio.Queue) -> str:
+        # A player event can wait for an in-flight REST PATCH that emits another event.
+        try:
+            while True:
+                message = await websocket.receive()
+                if message.type != aiohttp.WSMsgType.TEXT:
+                    return message.type.name
+                payload = message.json()
+                if isinstance(payload, dict):
+                    payloads.put_nowait(payload)
+        except Exception as error:
+            return type(error).__name__
+        finally:
+            self._available = False
+            payloads.put_nowait(None)
 
-        while not self._available:
-            retry = backoff.delay()
-            self._logger.info(f"Trying to reconnect node [{self._identifier}] in {round(retry)}s")
-            await asyncio.sleep(retry)
+    async def _receive_payload(self, payload: dict) -> None:
+        try:
+            await self._handle_payload(payload)
+        except Exception as error:
+            self._logger.warning("AUDIO_NODE_EVENT_FAILED id=%s version=%s component=lavalink error=%s",
+                                 uuid4().hex, os.getenv("VOCARD_RELEASE", "dev"), type(error).__name__)
+
+    async def _continue_pending_players(self, incident: str) -> None:
+        for player in self.players.copy().values():
             try:
-                await self.connect()
-            except Exception as e:
-                self._logger.error(f"Reconnection failed: {e}")
+                if getattr(player, "_pending_voice", False):
+                    await player._dispatch_voice_update()
+                if player.current is None and getattr(player, "_pending_next", False):
+                    await player.do_next()
+            except Exception as error:
+                self._logger.warning("AUDIO_PLAYER_PENDING_FAILED id=%s version=%s component=player error=%s",
+                                     incident, os.getenv("VOCARD_RELEASE", "dev"), type(error).__name__)
 
     async def _handle_payload(self, data: dict) -> None:
         if not isinstance(data, dict):
@@ -249,9 +295,6 @@ class Node:
         op = data.get("op", None)
         if not op:
             return
-
-        if op == "ready":
-            self._session_id = data.get("sessionId")
 
         if op == "stats":
             self._handle_stats(data)
@@ -301,21 +344,24 @@ class Node:
             if 0 <= now_ms - player._last_ping_update <= AUDIO_PING_MAX_AGE_MS
             if (ping := _read_stat_count(player._ping)) is not None
         ), default=None)
+        peak = max((value for player in active_players
+                    if (value := _read_stat_count(getattr(player, "_peak_ping", None))) is not None), default=None)
+        for player in self._players.values():
+            player._peak_ping = None
         values = (
             sent, nulled, deficit, _format_stat_load(self._stats.cpu_process_load),
-            _format_stat_load(self._stats.cpu_system_load), discord_ping_ms,
+            _format_stat_load(self._stats.cpu_system_load), discord_ping_ms, peak,
         )
-        message = "version=%s sent=%s nulled=%s deficit=%s jvm_load=%s system_load=%s discord_ping_ms=%s"
+        message = "version=%s sent=%s nulled=%s deficit=%s jvm_load=%s system_load=%s discord_ping_ms=%s ping_max_ms=%s"
         fields = (os.getenv("VOCARD_RELEASE", "dev"),) + tuple("unknown" if value is None else value for value in values)
         if (nulled is not None and nulled > 0) or (deficit is not None and deficit >= AUDIO_FRAME_DEFICIT_THRESHOLD):
             self._logger.warning("AUDIO_FRAME_GAP id=%s " + message, uuid4().hex, *fields)
         else:
             self._logger.info("AUDIO_PLAYBACK_STATS " + message, *fields)
 
-    async def send(self, method: RequestMethod, query: str, data: Union[dict, str] = {}) -> dict:
-        if not self._available:
+    async def send(self, method: RequestMethod, query: str, data: Union[dict, str] = {}, *, during_handshake=False) -> dict:
+        if not self._available and not during_handshake:
             raise NodeNotAvailable(f"The node '{self._identifier}' is unavailable.")
-
         uri: str = f"{self._rest_uri}/{NODE_VERSION}/{query}"
         async with self._session.request(
             method=method.value,
@@ -331,73 +377,101 @@ class Node:
 
             return await resp.json()
 
-    async def connect(self) -> Node:
-        """Initiates a connection with a Lavalink node and adds it to the node pool."""
+    async def _open_websocket(self) -> tuple[bool, list[dict]]:
+        headers = self._headers.copy()
+        if self._session_id:
+            headers["Session-Id"] = self._session_id
 
+        websocket = None
+        replay = []
         try:
-            if self._available:
-                self._logger.info(f"Node [{self._identifier}] already connected.")
-                return
+            async with asyncio.timeout(NODE_READY_TIMEOUT_SECONDS):
+                websocket = await self._session.ws_connect(
+                    self._websocket_uri, headers=headers, heartbeat=self._heartbeat
+                )
+                while True:
+                    message = await websocket.receive()
+                    if message.type != aiohttp.WSMsgType.TEXT:
+                        raise NodeConnectionFailure("Lavalink disconnected before ready.")
+                    payload = message.json()
+                    if isinstance(payload, dict) and payload.get("op") == "ready":
+                        break
+                    replay.append(payload)
 
-            self._websocket = await self._session.ws_connect(
-                self._websocket_uri, headers=self._headers, heartbeat=self._heartbeat
-            )
+                session_id = payload.get("sessionId")
+                if not isinstance(session_id, str) or not session_id:
+                    raise NodeConnectionFailure("Lavalink did not return a session ID.")
+                resumed = payload.get("resumed") is True and session_id == self._session_id
+                if not resumed:
+                    await self.send(RequestMethod.PATCH, f"sessions/{session_id}", {
+                        "resuming": True, "timeout": NODE_RESUME_TIMEOUT_SECONDS,
+                    }, during_handshake=True)
+                if self._info is None:
+                    self._info = NodeInfo(await self.send(RequestMethod.GET, "info", during_handshake=True))
+        except (Exception, asyncio.CancelledError):
+            if websocket is not None:
+                await websocket.close()
+            raise
 
-            self._task = self._bot.loop.create_task(self._listen())
-            self._available = True
-            self._info = NodeInfo(await self.send(RequestMethod.GET, query="info"))
+        self._websocket = websocket
+        self._session_id = session_id
+        self._available = True
+        return resumed, replay
 
-            self._logger.info(f"Node [{self._identifier}] is connected!")
-
-        except aiohttp.ClientConnectorError:
-            raise NodeConnectionFailure(
-                f"The connection to node '{self._identifier}' failed."
-            )
-        except aiohttp.WSServerHandshakeError:
-            raise NodeConnectionFailure(
-                f"The password for node '{self._identifier}' is invalid."
-            )
-        except aiohttp.InvalidURL:
-            raise NodeConnectionFailure(
-                f"The URI for node '{self._identifier}' is invalid."
-            )
-
-        if self.players:
-            await self.reconnect()
-
-        return self
+    async def connect(self) -> Node:
+        """Starts the Lavalink connection and waits for its session to be usable."""
+        async with self._connection_lock:
+            if self._task is not None and not self._task.done():
+                return self
+            self._closing = False
+            try:
+                _, replay = await self._open_websocket()
+            except (aiohttp.ClientError, TimeoutError) as error:
+                raise NodeConnectionFailure(f"Could not open Lavalink session: {type(error).__name__}.") from error
+            self._task = self._bot.loop.create_task(self._listen(replay))
+            self._logger.info("Node [%s] is connected!", self._identifier)
+            return self
 
     async def disconnect(self, remove_from_pool: bool = False) -> None:
         """Disconnects a connected Lavalink node and removes it from the node pool.
            This also destroys any players connected to the node.
         """
-        for player in self.players.copy().values():
-            await player.teardown()
-
-        await self._websocket.close()
-        if remove_from_pool:
-            del self._pool._nodes[self._identifier]
-        self._available = False
-        self._task.cancel()
+        async with self._connection_lock:
+            self._closing = True
+            try:
+                for player in self.players.copy().values():
+                    await player.teardown()
+            finally:
+                if self._task is not None:
+                    self._task.cancel()
+                    await asyncio.gather(self._task, return_exceptions=True)
+                if self._websocket is not None:
+                    await self._websocket.close()
+                if remove_from_pool:
+                    self._pool._nodes.pop(self._identifier, None)
+                self._available = False
+                self._session_id = None
 
         self._logger.info(f"Node [{self._identifier}] is disconnected!")
 
-    async def reconnect(self) -> None:
-        await asyncio.sleep(10)
+    async def reconnect(self, incident: str | None = None) -> None:
+        """Rebuilds players when Lavalink had to create a new control session."""
         for player in self.players.copy().values():
-            await asyncio.sleep(3)
             try:
-                if player._voice_state:
-                    await player._dispatch_voice_update()
-
-                if player.current:
-                    await player.play(track=player.current, start=min(player._last_position, player.current.length))
-
-                    if player.is_paused:
-                        await player.set_pause(True)
-            except:
+                async with asyncio.timeout(NODE_READY_TIMEOUT_SECONDS + 5):
+                    if player._voice_state:
+                        await player._dispatch_voice_update(force=True)
+                    if player.current is not None:
+                        async with player._next_lock:
+                            track = player.current
+                            if track is not None:
+                                end = track.end_time or track.length
+                                start = 0 if track.is_stream else min(player._last_position, max(0, end - 1))
+                                await player.play(track=track, start=start, restore_state=True)
+            except Exception as error:
+                self._logger.warning("AUDIO_PLAYER_RECOVERY_FAILED id=%s version=%s component=player error=%s",
+                                     incident or uuid4().hex, os.getenv("VOCARD_RELEASE", "dev"), type(error).__name__)
                 await player.teardown()
-            await asyncio.sleep(2)
 
     async def build_track(
         self,

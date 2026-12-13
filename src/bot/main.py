@@ -225,6 +225,15 @@ for log_name, log_level in LOG_SETTINGS.get("level", {}).items():
     _logger = logging.getLogger(log_name)
     _logger.setLevel(log_level)
 
+if sys.platform == "linux" and os.getenv("VOCARD_RELEASE"):
+    from audio_report import AudioReportHandler
+
+    audio_logger = logging.getLogger("vocard")
+    try:
+        audio_logger.addHandler(AudioReportHandler())
+    except RuntimeError:
+        audio_logger.warning("AUDIO_REPORT_UNAVAILABLE")
+
 # Setup the bot object
 intents = discord.Intents.default()
 intents.message_content = False if bot_config.bot_prefix is None else True

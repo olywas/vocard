@@ -57,6 +57,13 @@ class AudioStatsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("deficit=4", logs.records[0].getMessage())
         self.assertIn("deficit=5", logs.records[1].getMessage())
 
+    async def test_sample_reports_peak_ping_and_resets_it_for_the_next_window(self):
+        self.player._peak_ping = 260
+        with self.assertLogs(LOGGER, "INFO") as logs:
+            await self.node._handle_payload(native_stats())
+        self.assertIn("ping_max_ms=260", logs.records[0].getMessage())
+        self.assertIsNone(self.player._peak_ping)
+
     async def test_recent_seek_does_not_make_an_old_ping_fresh(self):
         self.player._last_ping_update = time.time() * 1_000 - 40_000
         self.player._last_update = time.time() * 1_000

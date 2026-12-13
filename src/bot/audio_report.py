@@ -1,0 +1,230 @@
+"""Bounded, private audio diagnostics for the Linux container."""
+
+import fcntl
+import json
+import logging
+import os
+import re
+import stat
+import sys
+from contextlib import contextmanager, suppress
+from datetime import datetime, timezone
+from pathlib import Path
+from queue import Empty, Full, Queue
+from threading import Event, Thread
+
+REPORT_DIR = Path('/tmp/vocard-audio')
+LOG_FILE = 'events.jsonl'
+PREVIOUS_LOG = 'events.jsonl.1'
+CONTAINER_UID = 568
+FILE_LIMIT = 1024 * 1024
+QUEUE_LIMIT = 256
+LINE_LIMIT = 1024
+
+EVENTS = frozenset('''
+    AUDIO_PLAYBACK_STATS AUDIO_FRAME_GAP AUDIO_NODE_DISCONNECTED AUDIO_NODE_RECOVERED
+    AUDIO_NODE_RETRY_FAILED AUDIO_NODE_EVENT_FAILED AUDIO_PLAYER_PENDING_FAILED
+    AUDIO_PLAYER_RECOVERY_FAILED AUDIO_VOICE_STATE AUDIO_VOICE_PING AUDIO_CONTROL
+    AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT
+'''.split())
+ERRORS = frozenset('''
+    AttributeError ClientConnectionError ClientConnectorError ClientConnectorDNSError
+    ClientConnectorSSLError ClientOSError ClientPayloadError ClientResponseError
+    ConnectionError ConnectionResetError ConnectionTimeoutError ContentTypeError
+    IncompleteReadError InvalidState InvalidURL JSONDecodeError KeyError NodeException
+    NodeNotAvailable OSError RuntimeError ServerConnectionError ServerDisconnectedError
+    ServerTimeoutError SocketTimeoutError TimeoutError TypeError UnicodeDecodeError
+    ValueError WSServerHandshakeError
+'''.split())
+ENUMS = {
+    'action': frozenset('play volume pause seek filter stop'.split()),
+    'component': frozenset('lavalink player voice discord ipc audio'.split()),
+    'source': frozenset('http youtube youtubemusic spotify soundcloud other'.split()),
+    'reason': ERRORS | frozenset('''
+        finished stopped replaced loadFailed cleanup stuck exception closed disconnected
+        high_ping recovered BINARY PING PONG CLOSE CLOSING CLOSED ERROR CONTINUATION
+    '''.split()),
+    'stage': frozenset('player voice audio'.split()),
+    'error': ERRORS,
+}
+INT_FIELDS = {
+    'volume': (0, 1000), 'filters': (0, 100), 'code': (0, 9999), 'status': (100, 599),
+    'attempt': (1, 100_000), 'sent': (0, 1_000_000_000), 'nulled': (0, 1_000_000_000),
+    'deficit': (-1_000_000_000, 1_000_000_000), 'discord_ping_ms': (0, 86_400_000),
+    'ping_max_ms': (0, 86_400_000), 'lag_ms': (0, 86_400_000),
+}
+FLOAT_FIELDS = frozenset({'jvm_load', 'system_load'})
+BOOL_FIELDS = frozenset({'paused', 'connected', 'live', 'restored', 'resumed'})
+UNKNOWN_FIELDS = FLOAT_FIELDS | {'sent', 'nulled', 'deficit', 'discord_ping_ms', 'ping_max_ms', 'lag_ms'}
+VERSION = re.compile(r'dev|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}')
+INCIDENT = re.compile(r'[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}')
+TIMESTAMP = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+00:00', re.ASCII)
+
+
+def _safe_value(key, value):
+    if key in INT_FIELDS:
+        lower, upper = INT_FIELDS[key]
+        if type(value) is int and lower <= value <= upper:
+            return value
+    elif key in FLOAT_FIELDS:
+        if type(value) is str and re.fullmatch(r'[01]\.[0-9]{3}', value):
+            value = float(value)
+        if type(value) in (float, int) and 0 <= value <= 1:
+            return value
+    elif key in BOOL_FIELDS and type(value) is bool:
+        return value
+    elif type(value) is str:
+        if ((key == 'id' and INCIDENT.fullmatch(value)) or
+                (key == 'version' and VERSION.fullmatch(value)) or value in ENUMS.get(key, ())):
+            return value
+    if key in UNKNOWN_FIELDS and type(value) is str and value == 'unknown':
+        return value
+    return None
+
+
+def _event_line(record):
+    # Inspect the format and arguments separately. Never interpolate free text or traceback objects.
+    if record.name != 'vocard' and not record.name.startswith('vocard.'):
+        return
+    if type(record.msg) is not str or len(record.msg) > LINE_LIMIT or type(record.args) is not tuple:
+        return
+    parts = record.msg.split()
+    if not parts:
+        return
+    event, *fields = parts
+    if event not in EVENTS or sum(field.endswith('=%s') for field in fields) != len(record.args):
+        return
+    row = {'event': event, 'time': datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec='milliseconds')}
+    args = iter(record.args)
+    for field in fields:
+        key, _, value = field.partition('=')
+        value = next(args) if value == '%s' else value
+        if (safe := _safe_value(key, value)) is not None:
+            row[key] = safe
+    return (json.dumps(row, separators=(',', ':')) + '\n').encode('ascii')
+
+
+@contextmanager
+def _report_directory(path, *, write=False):
+    if write:
+        path.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        directory = os.fstat(fd)
+        owners = {os.geteuid()} if write else {os.geteuid(), CONTAINER_UID}
+        if directory.st_uid not in owners or stat.S_IMODE(directory.st_mode) != 0o700:
+            raise PermissionError('Unsafe audio report directory')
+        fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        yield fd, directory.st_uid
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _log_file(directory_fd, owner, name, flags=os.O_RDONLY):
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory_fd)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != owner
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > FILE_LIMIT):
+            raise PermissionError('Unsafe audio report file')
+        yield fd, info.st_size
+    finally:
+        os.close(fd)
+
+
+def _write_event(path, line):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    with _report_directory(path, write=True) as (directory, owner):
+        with _log_file(directory, owner, LOG_FILE, flags) as (fd, size):
+            if size + len(line) <= FILE_LIMIT:
+                _append_line(fd, size, line)
+                return
+        with suppress(FileNotFoundError), _log_file(directory, owner, PREVIOUS_LOG):
+            pass
+        os.replace(LOG_FILE, PREVIOUS_LOG, src_dir_fd=directory, dst_dir_fd=directory)
+        with _log_file(directory, owner, LOG_FILE, flags) as (fd, size):
+            _append_line(fd, size, line)
+
+
+def _append_line(fd, size, line):
+    if os.write(fd, line) != len(line):
+        os.ftruncate(fd, size)
+        raise OSError('Incomplete audio report write')
+
+
+def read_report(path=REPORT_DIR):
+    """Return a snapshot in chronological order, including the previous rotation."""
+    lines = []
+    with suppress(FileNotFoundError), _report_directory(path) as (directory, owner):
+        for name in (PREVIOUS_LOG, LOG_FILE):
+            with suppress(FileNotFoundError), _log_file(directory, owner, name) as (fd, size):
+                with os.fdopen(os.dup(fd), 'rb') as file:
+                    lines.extend(file.read(size).splitlines(keepends=True))
+    for line in lines:
+        if len(line) > LINE_LIMIT or not line.endswith(b'\n'):
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or type(row.get('event')) is not str or row['event'] not in EVENTS:
+            continue
+        if type(row.get('time')) is not str or not TIMESTAMP.fullmatch(row['time']):
+            continue
+        safe = {'event': row['event'], 'time': row['time']}
+        safe.update((key, result) for key, value in row.items() if (result := _safe_value(key, value)) is not None)
+        yield json.dumps(safe, separators=(',', ':')) + '\n'
+
+
+class AudioReportHandler(logging.Handler):
+    def __init__(self, path=REPORT_DIR):
+        super().__init__(logging.INFO)
+        self._path = path
+        self._queue = Queue(maxsize=QUEUE_LIMIT)
+        self._closing = Event()
+        self._thread = Thread(target=self._write, name='vocard-audio-report', daemon=True)
+        self._thread.start()
+
+    def emit(self, record):
+        if not self._closing.is_set() and (line := _event_line(record)) is not None:
+            with suppress(Full):
+                self._queue.put_nowait(line)
+
+    def _write(self):
+        failure_reported = False
+        while not self._closing.is_set() or not self._queue.empty():
+            try:
+                line = self._queue.get(timeout=0.1)
+            except Empty:
+                continue
+            try:
+                _write_event(self._path, line)
+            except OSError:
+                if not failure_reported:
+                    with suppress(OSError, ValueError):
+                        print('AUDIO_REPORT_WRITE_FAILED', file=sys.stderr)
+                    failure_reported = True
+
+    def close(self):
+        self._closing.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=1)
+        super().close()
+
+
+def main():
+    try:
+        sys.stdout.writelines(read_report())
+        sys.stdout.flush()
+    except BrokenPipeError:
+        return 0
+    except OSError:
+        print('AUDIO_REPORT_UNAVAILABLE: Run the report inside the Vocard container with app or admin permissions.',
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

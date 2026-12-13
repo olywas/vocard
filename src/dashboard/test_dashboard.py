@@ -25,8 +25,8 @@ with patch.dict(os.environ, {
     "CLIENT_SECRET_ID": "fixture-discord-client-secret",
     "SECRET_KEY": "fixture-quart-secret-for-integration-tests",
     "REDIRECT_URL": f"{ORIGIN}/callback",
-    "VOCARD_RELEASE": "dev",
 }):
+    os.environ.pop("VOCARD_RELEASE", None)
     import main
     from objects import BotPool, UserPool
 
@@ -268,8 +268,17 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         for script in ("utils", "search", "library", "websocket", "objects", "action", "transformer"):
             self.assertIn(f'src="/static/js/{script}.min.js?v=dev"', html)
         self.assertIn('href="/static/css/dashboard-style.css?v=dev"', html)
+        self.assertIn('<small class="dashboard-version">dev</small>', html)
         self.assertIn("DASHBOARD_START_FAILED", html)
         self.assertIn(reference, html)
+
+    async def test_dashboard_displays_the_same_release_as_the_assets(self):
+        await self.login()
+        with patch.dict(main.app.jinja_env.globals, {"asset_version": "12.34.56"}):
+            response = await self.client.get("/", scheme="https")
+        html = await response.get_data(as_text=True)
+        self.assertIn('<small class="dashboard-version">12.34.56</small>', html)
+        self.assertIn('href="/static/css/dashboard-style.css?v=12.34.56"', html)
 
     async def test_startup_error_is_private_and_reported_once_per_page(self):
         await self.login()

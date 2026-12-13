@@ -90,9 +90,16 @@ Panel przez HTTPS i WebSocket wysyła polecenia. Lavalink pobiera nagranie na se
 
 Przy głośności **100% w panelu** i wyłączonych efektach Lavaplayer może [przekazać zgodny Opus bez ponownego kodowania](https://github.com/lavalink-devs/lavaplayer/tree/2.2.7). Jeśli chcesz ściszyć muzykę tylko dla siebie, zmień głośność bota u siebie w Discordzie. Suwak panelu działa dla całego kanału.
 
-Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. W logach aplikacji w TrueNAS wyszukaj `AUDIO_`. Warto porównać chwilę przerwy u dwóch słuchaczy. Wpisy dotyczą poprzedniej pełnej minuty i pojawiają się podczas odtwarzania.
+Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. Porównaj chwilę przerwy u dwóch słuchaczy. W logach aplikacji w TrueNAS wyszukaj `AUDIO_` lub w powłoce kontenera uruchom poniższe polecenie przed odtworzeniem kontenera.
 
-- `AUDIO_PLAYBACK_STATS` podaje liczbę ramek, obciążenie i ostatni ping połączenia głosowego w ms. `unknown` oznacza brak pomiaru, np. na początku odtwarzania.
+```sh
+python /opt/bot/audio_report.py | tail -n 40
+```
+
+Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techniczne bez tytułów, adresów strumieni, tokenów i identyfikatorów użytkowników. Jest lokalny i zajmuje do 2 MiB w katalogu tymczasowym kontenera. Zapisz godzinę problemu i numer wersji z lewego górnego rogu panelu.
+
+- `AUDIO_CONTROL` i `AUDIO_PLAYBACK_START` wskazują zmianę ustawień lub początek odtwarzania. `AUDIO_NODE_DISCONNECTED` i `AUDIO_NODE_RECOVERED` dotyczą połączenia bota z Lavalinkiem. [Wznowienie sesji](https://lavalink.dev/api/index.html#resuming) pozwala zachować odtwarzacz przez maksymalnie 60 sekund po zerwaniu tego połączenia.
+- `AUDIO_PLAYBACK_STATS` podaje co około minutę liczbę ramek, obciążenie i ping połączenia głosowego w ms, w tym najwyższy zaobserwowany wynik. `unknown` oznacza brak pomiaru. `AUDIO_VOICE_PING` sygnalizuje ping co najmniej 250 ms. Sam ping nie mierzy strat dźwięku.
 - `AUDIO_FRAME_GAP` z identyfikatorem `id` oznacza przynajmniej jedną pustą ramkę (`nulled`) lub niedobór co najmniej pięciu ramek w minucie (`deficit`). To sygnał do sprawdzenia źródła, obciążenia i pauz JVM. [Liczniki Lavalinka](https://lavalink.dev/api/websocket#frame-stats) nie potwierdzają dostarczenia pakietów do słuchaczy. Przy prawidłowych licznikach porównaj ten sam kanał z innym źródłem.
 
 ## Aktualizacja i kopia danych

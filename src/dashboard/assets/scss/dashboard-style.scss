@@ -38,6 +38,17 @@ body {
 	background-color: var(--bg-dark);
 }
 
+.dashboard-version {
+	position: fixed;
+	inset-block-start: 0.125rem;
+	inset-inline-start: 0.5rem;
+	z-index: 1004;
+	color: var(--text-muted);
+	font-size: 0.6875rem;
+	line-height: 1;
+	pointer-events: none;
+}
+
 .rotate {
 	transform: rotate(180deg);
 }

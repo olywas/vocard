@@ -24,6 +24,7 @@ SOFTWARE.
 from __future__ import annotations
 
 import time, logging, asyncio
+import os
 
 from math import ceil
 from random import shuffle, choice
@@ -53,7 +54,7 @@ from .objects import Track, Playlist
 from .filters import Filter, Filters
 from .enums import SearchType, LoopType, RequestMethod
 from .events import VoicelinkEvent, TrackEndEvent, TrackStartEvent, TrackExceptionEvent
-from .exceptions import VoiceAccessError, VoicelinkException, FilterInvalidArgument, TrackInvalidPosition, FilterTagAlreadyInUse, DuplicateTrack
+from .exceptions import VoiceAccessError, VoicelinkException, FilterInvalidArgument, TrackInvalidPosition, FilterTagAlreadyInUse, DuplicateTrack, NodeNotAvailable
 from .placeholders import PlayerPlaceholder
 from .queue import Queue, QUEUE_TYPES
 from .mongodb import MongoDBHandler
@@ -62,6 +63,9 @@ from .views import InteractiveController
 from .utils import format_ms, dispatch_message
 from .audio_sources import validate_track_source
 from .radio import playback_id, STATIONS
+
+RELEASE = os.getenv("VOCARD_RELEASE", "dev")
+VOICE_PING_WARNING_MS = 250
 
 if TYPE_CHECKING:
     from .ipc import IPCClient
@@ -121,9 +125,6 @@ async def connect_channel(ctx: Union[commands.Context, Interaction], channel: Vo
     except errors.Forbidden:
         raise await _localized_voice_failure(ctx, VoiceAccessError("noPermission")) from None
 
-    if player.volume != 100:
-        await player.set_volume(player.volume)
-
     return player
 
 class Player(VoiceProtocol):
@@ -168,10 +169,17 @@ class Player(VoiceProtocol):
         self._node = NodePool.get_node()
         self._current: Optional[Track] = None
         self._next_lock = asyncio.Lock()
+        self._play_lock = asyncio.Lock()
+        self._playback_id: Optional[str] = None
+        self._pending_next = False
+        self._voice_lock = asyncio.Lock()
+        self._last_voice = None
+        self._pending_voice = False
         self._filters: Filters = Filters()
         self._paused: bool = False
         self._is_connected: bool = False
         self._ping: float = 0.0
+        self._peak_ping: Optional[int] = None
         self._last_ping_update: float = 0
         self._track_is_stuck = False
 
@@ -354,16 +362,39 @@ class Player(VoiceProtocol):
     async def send(self, method: RequestMethod, query: str = None, data: Union[Dict, str] = {}) -> Dict:
         """Sends an HTTP request to the node with the given method, query, and data."""
         uri: str = f"sessions/{self._node._session_id}/players/{self._guild.id}" + (f"?{query}" if query else "")
-        return await self._node.send(method, query=uri, data=data)
+        response = await self._node.send(method, query=uri, data=data)
+        if method == RequestMethod.PATCH and "track" not in data:
+            if "volume" in data:
+                self._logger.info("AUDIO_CONTROL version=%s component=player action=volume volume=%s", RELEASE, data["volume"])
+            elif "paused" in data:
+                self._logger.info("AUDIO_CONTROL version=%s component=player action=pause paused=%s", RELEASE, data["paused"])
+            elif "filters" in data:
+                self._logger.info("AUDIO_CONTROL version=%s component=player action=filter filters=%s", RELEASE, len(data["filters"]))
+            elif "position" in data:
+                self._logger.info("AUDIO_CONTROL version=%s component=player action=seek", RELEASE)
+            elif "encodedTrack" in data and data["encodedTrack"] is None:
+                self._logger.info("AUDIO_CONTROL version=%s component=player action=stop", RELEASE)
+        return response
 
     async def _update_state(self, data: dict) -> None:
         """Updates the player's state based on the provided data."""
         state: dict = data.get("state")
         self._last_update = time.time() * 1000
         self._last_ping_update = self._last_update
+        previous = self._is_connected
         self._is_connected = state.get("connected")
-        self._last_position = state.get("position")
+        # A disconnected player can report zero while we still need its resume point.
+        if self._is_connected or state.get("position"):
+            self._last_position = state.get("position", self._last_position)
         self._ping = state.get("ping")
+        if self._current and previous != self._is_connected:
+            self._logger.info("AUDIO_VOICE_STATE id=%s version=%s component=voice connected=%s",
+                              uuid4().hex, RELEASE, self._is_connected)
+        if self.is_playing and not self._paused and type(self._ping) is int and self._ping >= 0:
+            if self._ping >= VOICE_PING_WARNING_MS > (self._peak_ping or 0):
+                self._logger.warning("AUDIO_VOICE_PING id=%s version=%s component=voice discord_ping_ms=%s",
+                                     uuid4().hex, RELEASE, self._ping)
+            self._peak_ping = max(self._peak_ping or 0, self._ping)
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) update state with data {data}")
 
         if self.is_ipc_connected:
@@ -374,20 +405,28 @@ class Player(VoiceProtocol):
                 "lastPosition": self._last_position
             })
 
-    async def _dispatch_voice_update(self):
+    async def _dispatch_voice_update(self, *, force=False):
         """Dispatches a voice update to the node."""
-        server = self._voice_state.get("event", {})
-        session_id = self._voice_state.get("sessionId")
-        if not (self.channel and session_id and server.get("token") and server.get("endpoint")):
-            return
-
-        await self.send(method=RequestMethod.PATCH, data={"voice": {
-            "token": server["token"],
-            "endpoint": server["endpoint"],
-            "sessionId": session_id,
-            "channelId": str(self.channel.id),
-        }})
-        self._logger.debug("Dispatched voice state for guild %s", self.guild.id)
+        async with self._voice_lock:
+            server = self._voice_state.get("event", {})
+            session_id = self._voice_state.get("sessionId")
+            if not (self.channel and session_id and server.get("token") and server.get("endpoint")):
+                return
+            voice = {"token": server["token"], "endpoint": server["endpoint"],
+                     "sessionId": session_id, "channelId": str(self.channel.id)}
+            # Discord also sends state updates for mute/deafen changes. Only
+            # changed connection details need to be sent back to Lavalink.
+            if not force and voice == self._last_voice:
+                self._pending_voice = False
+                return
+            try:
+                await self.send(method=RequestMethod.PATCH, data={"voice": voice})
+            except NodeNotAvailable:
+                # Discord can move us to a new endpoint during a control outage.
+                self._pending_voice = True
+                return
+            self._last_voice = voice
+            self._pending_voice = False
 
     async def on_voice_server_update(self, data: dict):
         """Handles a voice server update event."""
@@ -398,6 +437,7 @@ class Player(VoiceProtocol):
         """Handles a voice state update event."""
         if not (channel_id := data.get("channel_id")):
             self._voice_state.clear()
+            self._last_voice = None
             await self.teardown()
             return
 
@@ -421,10 +461,29 @@ class Player(VoiceProtocol):
     async def _dispatch_event(self, data: dict):
         """Dispatches an event based on the type of event data received."""
         event_type = data.get("type")
+        if event_type.startswith("Track"):
+            # A late end/error may belong to a previous play of the same URL.
+            async with self._play_lock:
+                playback = ((data.get("track") or {}).get("userData") or {}).get("playbackId")
+                if playback and playback != self._playback_id:
+                    return
+                await self._handle_event(event_type, data)
+        else:
+            await self._handle_event(event_type, data)
+
+    async def _handle_event(self, event_type, data):
+        if event_type == "WebSocketClosedEvent":
+            self._logger.warning("AUDIO_VOICE_STATE id=%s version=%s component=voice reason=closed code=%s",
+                                 uuid4().hex, RELEASE, data.get("code"))
+        elif event_type in ("TrackStuckEvent", "TrackExceptionEvent"):
+            self._logger.warning("AUDIO_TRACK_EVENT id=%s version=%s component=player reason=%s",
+                                 uuid4().hex, RELEASE, "stuck" if event_type == "TrackStuckEvent" else "exception")
         event: VoicelinkEvent = getattr(events, event_type)(data, self)
 
         if isinstance(event, TrackEndEvent) and event.reason != "replaced":
+            self._logger.info("AUDIO_TRACK_EVENT version=%s component=player reason=%s", RELEASE, event.reason)
             self._current = None
+            self._playback_id = None
 
         if isinstance(event, TrackExceptionEvent) and self._current and self._current.source == "http":
             await self._radio_failure(self._current, "stream")
@@ -465,6 +524,9 @@ class Player(VoiceProtocol):
     async def _start_next(self):
         if self._current or self.is_playing or not self.channel:
             return
+        self._pending_next = not self._node._available
+        if self._pending_next:
+            return
 
         if self._paused:
             self._paused = False
@@ -484,6 +546,7 @@ class Player(VoiceProtocol):
         self.stop_votes.clear()
 
         while True:
+            before = self.queue._position
             track = self.queue.get()
             if not track:
                 if self.autoplay and await self.get_recommendations():
@@ -495,6 +558,11 @@ class Player(VoiceProtocol):
             try:
                 await self.play(track, start=track.position)
             except Exception as e:
+                if isinstance(e, NodeNotAvailable) or not self._node._available:
+                    # Preserve the selected item until the session is restored.
+                    self.queue._position = before
+                    self._pending_next = True
+                    return
                 if track.source == "http":
                     await self._radio_failure(track, type(e).__name__)
                 else:
@@ -624,6 +692,7 @@ class Player(VoiceProtocol):
     async def connect(self, *, timeout: float, reconnect: bool, self_deaf: bool = True, self_mute: bool = False):
         """Connects the player to a voice channel."""
         self._voice_state.pop("sessionId", None)
+        self._last_voice = None
         self._voice_state.pop("event", None)
         players = self._node._players
         players[self.guild.id] = self
@@ -673,7 +742,8 @@ class Player(VoiceProtocol):
         *,
         start: int = 0,
         end: int = 0,
-        ignore_if_playing: bool = False
+        ignore_if_playing: bool = False,
+        restore_state: bool = False,
     ) -> Track:
         """Plays a track."""
         if not self._node:
@@ -681,17 +751,27 @@ class Player(VoiceProtocol):
 
         validate_track_source(track.info, track.track_id, track._radio_approval)
         start_position = int(start or 0)
+        encoded = await playback_id(self._node, track)
+        playback = uuid4().hex
         data = {
-            "encodedTrack": await playback_id(self._node, track),
-            "position": str(start_position)
+            "track": {"encoded": encoded, "userData": {"playbackId": playback}},
+            "position": start_position,
+            "volume": self.volume,
         }
+        if restore_state:
+            data.update(paused=self._paused, filters=self.filters.get_all_payloads())
 
         if end or track.end_time:
             data["endTime"] = str(end or track.end_time)
 
-        await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
-        self._current = track
-        self._last_position, self._last_update = start_position, time.time() * 1000
+        async with self._play_lock:
+            await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
+            self._current = track
+            self._playback_id = playback
+            self._last_position, self._last_update = start_position, time.time() * 1000
+        source = track.source if track.source in {"http", "youtube", "youtubemusic", "spotify", "soundcloud"} else "other"
+        self._logger.info("AUDIO_PLAYBACK_START version=%s component=player source=%s live=%s volume=%s restored=%s",
+                          RELEASE, source, track.is_stream, self.volume, restore_state)
         if self._node.yt_ratelimit:
             await self._node.yt_ratelimit.handle_request()
 
@@ -964,13 +1044,10 @@ class Player(VoiceProtocol):
         self._node = node
         self._node._players[self.guild.id] = self
 
-        await self._dispatch_voice_update()
+        await self._dispatch_voice_update(force=True)
 
         if self.current:
-            await self.play(self.current, start=self.position)
-
-            if self.is_paused:
-                await self.set_pause(True)
+            await self.play(self.current, start=0 if self.current.is_stream else self.position, restore_state=True)
 
     async def get_recommendations(self, *, track: Optional[Track] = None) -> bool:
         """Fetches and adds recommended tracks based on the provided track or recent history."""

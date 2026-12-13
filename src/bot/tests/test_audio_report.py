@@ -1,0 +1,136 @@
+import json
+import logging
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+from unittest.mock import patch
+
+import audio_report
+
+
+class AudioReportTests(unittest.TestCase):
+    def setUp(self):
+        scratch = self.enterContext(TemporaryDirectory())
+        self.directory = Path(scratch) / 'diagnostics'
+
+    def record(self, message, *args, name='vocard.audio'):
+        return logging.LogRecord(name, logging.INFO, '', 0, message, args, None)
+
+    def handler(self):
+        handler = audio_report.AudioReportHandler(self.directory)
+        self.addCleanup(handler.close)
+        return handler
+
+    def read(self):
+        return [json.loads(line) for line in audio_report.read_report(self.directory)]
+
+    def test_only_safe_fields_from_known_audio_events_are_preserved(self):
+        handler = self.handler()
+        incident = '34754afe53bb4227b667e79f07c27fd3'
+        handler.handle(self.record(
+            'AUDIO_FRAME_GAP id=%s version=%s component=lavalink sent=%s nulled=%s deficit=%s '
+            'jvm_load=%s system_load=%s discord_ping_ms=%s ping_max_ms=%s',
+            incident, '1.1.1', 3000, 3, -2, '0.125', 'unknown', 42, 63,
+        ))
+        handler.handle(self.record(
+            'AUDIO_NODE_RETRY_FAILED id=%s version=%s component=lavalink attempt=%s error=%s status=%s',
+            incident, '1.1.1', 2, 'ClientConnectorError', 503,
+        ))
+        handler.handle(self.record(
+            'AUDIO_CONTROL action=%s volume=%s paused=%s filters=%s source=%s stage=%s',
+            'volume', 100, False, 2, 'youtubemusic', 'player',
+        ))
+        handler.handle(self.record(
+            'AUDIO_TRACK_EVENT reason=%s code=%s source=%s version=%s id=%s title=%s',
+            'https://secret.test', 123456789012345678, 'private_token', '192.168.10.3',
+            '423456789012345678', 'Client name',
+        ))
+        handler.handle(self.record('AUDIO_CONTROL action=%s', 'stop', name='foreign.vocard'))
+        handler.handle(self.record('AUDIO_SECRET source=%s', 'other'))
+        handler.handle(self.record('Other message AUDIO_CONTROL action=stop'))
+        handler.close()
+
+        frames, retry, control, track = self.read()
+        self.assertRegex(frames.pop('time'), r'^\d{4}-\d\d-\d\dT')
+        self.assertEqual(frames, {
+            'event': 'AUDIO_FRAME_GAP', 'id': incident, 'version': '1.1.1', 'component': 'lavalink',
+            'sent': 3000, 'nulled': 3, 'deficit': -2, 'jvm_load': 0.125, 'system_load': 'unknown',
+            'discord_ping_ms': 42, 'ping_max_ms': 63,
+        })
+        self.assertEqual(retry['error'], 'ClientConnectorError')
+        self.assertEqual(retry['status'], 503)
+        self.assertEqual(retry['attempt'], 2)
+        self.assertIs(control['paused'], False)
+        self.assertEqual(control['filters'], 2)
+        self.assertEqual(control['source'], 'youtubemusic')
+        self.assertEqual(set(track), {'event', 'time'})
+
+    def test_rotation_keeps_newest_events_with_bounded_space(self):
+        self.enterContext(patch.object(audio_report, 'FILE_LIMIT', 350))
+        handler = self.handler()
+        for index in range(24):
+            handler.handle(self.record('AUDIO_CONTROL action=volume volume=%s', index))
+        handler.close()
+        rows = self.read()
+        volumes = [row['volume'] for row in rows]
+        self.assertEqual(volumes, list(range(volumes[0], 24)))
+        self.assertGreater(volumes[0], 0)
+        paths = list(self.directory.iterdir())
+        self.assertEqual(len(paths), 2)
+        self.assertTrue(all(path.stat().st_size <= 350 for path in paths))
+
+    def test_directory_and_log_link_are_not_followed(self):
+        target = self.directory.with_name('outside')
+        target.mkdir(mode=0o700)
+        self.directory.symlink_to(target, target_is_directory=True)
+        with self.assertRaises(OSError):
+            self.read()
+        self.directory.unlink()
+        self.directory.mkdir(mode=0o700)
+        outside = target / 'private'
+        outside.write_text('private data', encoding='utf-8')
+        (self.directory / audio_report.LOG_FILE).symlink_to(outside)
+        with patch('audio_report.sys.stderr', new_callable=StringIO) as errors:
+            handler = self.handler()
+            handler.handle(self.record('AUDIO_CONTROL action=stop'))
+            handler.handle(self.record('AUDIO_CONTROL action=pause'))
+            handler.close()
+        self.assertEqual(errors.getvalue(), 'AUDIO_REPORT_WRITE_FAILED\n')
+        self.assertEqual(outside.read_text(encoding='utf-8'), 'private data')
+        with self.assertRaises(OSError):
+            self.read()
+
+    def test_export_checks_existing_rows_and_skips_partial_lines(self):
+        self.directory.mkdir(mode=0o700)
+        log = self.directory / audio_report.LOG_FILE
+        log.touch(mode=0o600)
+        valid = {'event': 'AUDIO_VOICE_PING', 'time': '2026-12-13T21:15:00.000+00:00', 'discord_ping_ms': 47}
+        with log.open('w', encoding='utf-8') as file:
+            file.write(json.dumps({**valid, 'source': 'https://secret.test', 'token': 'secret'}) + '\n')
+            file.write(json.dumps({**valid, 'event': 'AUDIO_PRIVATE'}) + '\n')
+            file.write(json.dumps(valid))
+        self.assertEqual(self.read(), [valid])
+
+    def test_disk_writer_does_not_hold_up_logging_and_backlog_is_bounded(self):
+        entered, release = Event(), Event()
+
+        def stalled_write(*_):
+            entered.set()
+            release.wait(timeout=3)
+
+        self.enterContext(patch.object(audio_report, '_write_event', stalled_write))
+        self.enterContext(patch.object(audio_report, 'QUEUE_LIMIT', 2))
+        handler = self.handler()
+        record = self.record('AUDIO_CONTROL action=stop')
+        handler.handle(record)
+        try:
+            self.assertTrue(entered.wait(timeout=1))
+            for _ in range(10):
+                handler.handle(record)
+            self.assertFalse(release.is_set())
+            self.assertEqual(handler._queue.qsize(), 2)
+        finally:
+            release.set()
+        handler.close()
