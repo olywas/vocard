@@ -75,16 +75,22 @@ class EffectFade:
     timescale_after: dict
     fixed_before: list[tuple[dict, float]]
     fixed_after: dict
+    timescale_durations: dict | None = None
 
     def at(self, now):
         elapsed_ms = max(0, (now - self.started) * 1_000)
-        remaining_ms = self.duration_ms - elapsed_ms
-        if remaining_ms <= 0:
-            return 0, self.timescale_after, [(self.fixed_after, 1)]
-        t = elapsed_ms / self.duration_ms
-        mix = t * t * (3 - 2 * t)
-        timescale = {name: start + (self.timescale_after[name] - start) * mix
+        def remaining(duration):
+            return max(1, round(duration - elapsed_ms)) if duration > elapsed_ms else 0
+
+        def blend(duration):
+            t = min(1, elapsed_ms / duration) if duration else 1
+            return t * t * (3 - 2 * t)
+
+        durations = self.timescale_durations or dict.fromkeys(TIMESCALE_DEFAULTS, self.duration_ms)
+        timescale = {name: start + (self.timescale_after[name] - start) * blend(durations[name])
                      for name, start in self.timescale_before.items()}
+        remaining_durations = {name: remaining(duration) for name, duration in durations.items()}
+        mix = blend(self.duration_ms)
         branches = [(effects, weight * (1 - mix) + (mix if effects == self.fixed_after else 0))
                     for effects, weight in self.fixed_before]
         if mix > 0 and not any(effects == self.fixed_after for effects, _ in branches):
@@ -95,7 +101,7 @@ class EffectFade:
             branches = sorted(branches, key=lambda branch: branch[1], reverse=True)[:MAX_EFFECT_FADE_BRANCHES]
             weight_sum = sum(weight for _, weight in branches)
             branches = [(effects, weight / weight_sum) for effects, weight in branches]
-        return max(1, round(remaining_ms)), timescale, branches
+        return remaining(self.duration_ms), timescale, branches, remaining_durations
 
 
 class Filter:

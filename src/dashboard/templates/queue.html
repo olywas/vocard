@@ -31,17 +31,26 @@
                             <div id="now-playing-artist-portrait" hidden></div>
                             <p class="description" id="now-playing-description"></p>
                         </div>
+                        <p class="description" id="now-playing-station" hidden></p>
+                        <div id="now-playing-track-actions"></div>
                     </div>
                 </div>
                 <span class="material-symbols-outlined clickable">more_horiz</span>
             </div>
+            <p class="description" id="now-playing-radio-status" role="status" hidden></p>
         </div>
+        <section class="section" id="radio-recent-section" aria-labelledby="radio-recent-title" hidden>
+            <div class="header">
+                <h4 id="radio-recent-title">{{ _('Recently on the radio') }}</h4>
+            </div>
+            <div id="radio-recent-list"></div>
+        </section>
         <div class="section" id="play-next-section" style="display: none">
             <div class="header">
-                <h4>{{ _("Next in queue") }}</h4>
+                <h4 id="upcoming-queue-title">{{ _("Next in queue") }}</h4>
                 <p id="clear-queue-btn">{{ _("Clear queue") }}</p>
             </div>
-            <div class="queue" id="queue"></div>
+            <div class="queue" id="queue" role="group" aria-labelledby="upcoming-queue-title" tabindex="-1"></div>
         </div>
         <div class="section" id="history-section" style="display: none">
             <div class="header">

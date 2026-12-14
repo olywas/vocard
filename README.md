@@ -11,6 +11,16 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 | SoundCloud | Wpisz tytuł lub wklej publiczny link do utworu lub playlisty. Bot pobiera dźwięk z SoundCloud. Nie musisz dodawać klucza. |
 | Radio internetowe | W zakładce **Radio** wybierz jedną z 16 polskich stacji lub FIP. Możesz też wkleić dopuszczony adres strumienia. |
 
+## Co teraz gra
+
+W dolnym pasku kliknij nazwę lub ikonę źródła, żeby otworzyć bieżący utwór w nowej karcie. Pasek pokazuje jeden link do YouTube, YouTube Music, Spotify, SoundCloud, Bandcamp, Vimeo lub Niconico. Jeśli źródło dostarczy bezpośredni adres HTTPS pliku MP3, pasek może też otworzyć ten plik. Wyszukiwarka nadal przyjmuje wyłącznie dozwolone źródła. Przy radiu i utworach bez takiego adresu link znika. Na telefonie widoczna jest sama ikona.
+
+W sekcji **Kolejka → Teraz gra** możesz skopiować tekst „Wykonawca – Tytuł”. Kliknięcie tytułu otwiera utwór na YouTube lub w Spotify. W wynikach wyszukiwania i ostatnio granych utworach służy do tego ikona odnośnika.
+
+W sekcji **Dalej w kolejce** otwórz menu **⋯**, żeby skopiować dane piosenki lub skorzystać z linku do źródła, jeśli jest dostępny. Osoby z uprawnieniami DJ-a mogą kliknąć kosz obok menu, by usunąć jedną pozycję. Jeśli w międzyczasie pod tym numerem jest już inny utwór, panel odświeży kolejkę. Sprawdź ją przed ponownym kliknięciem.
+
+Jeśli stacja podaje dane utworu, na dolnym pasku i w sekcji **Teraz gra** zobaczysz tytuł i wykonawcę. Kliknij tytuł, żeby wyszukać piosenkę na YouTube. Podczas słuchania radia sekcja **Ostatnio w radiu** pod bieżącym utworem pokazuje wcześniejsze piosenki ze wspólnej historii sesji. Historia mieści do 12 wpisów. Podczas audycji lub przy braku danych nadawcy zobaczysz nazwę stacji. Dotyczy to też TOK FM i Radia Plus Warszawa.
+
 ## Instalacja na TrueNAS
 
 Potrzebujesz TrueNAS z Dockerem i Apps, procesora x86-64 z AVX, domeny HTTPS i reverse proxy z obsługą WebSocket. Aplikacja używa **jednego kontenera** `ghcr.io/olywas/vocard:latest` uruchamianego jako UID i GID `568`. Na NAS wystarczy krótki YAML oraz prywatny katalog danych. Klucze możesz przechowywać w osobnym pliku.
@@ -82,8 +92,12 @@ Po potwierdzeniu dodania panel usuwa użyte zapytanie. Zachowuje nowszy tekst i 
 Wklej w **Szukaj** pełny adres `https://open.spotify.com/playlist/…` lub URI `spotify:playlist:…`. Samo wklejenie otwiera podgląd. Wybierz jedną z trzech akcji.
 
 1. **Dodaj całość do kolejki** dodaje dostępne utwory na Twoim kanale głosowym.
-2. **Dodaj zaznaczone** dodaje tylko wybrane pozycje w kolejności z listy. Zaznaczanie działa też po otwarciu playlisty z lewego menu.
+2. **Dodaj zaznaczone do kolejki** dodaje tylko wybrane pozycje w kolejności z listy. Zaznaczanie działa też po otwarciu playlisty z lewego menu.
 3. **Dodaj do playlist** zapisuje playlistę online na Twoim koncie w panelu. Możesz też wybrać **Utwórz playlistę → Online** i podać własną nazwę.
+
+Pod nazwą zaimportowanej playlisty w lewym menu widać nick osoby, która zapisała ją z Discorda. Po otwarciu playlisty zobaczysz też właściciela w Spotify. Kliknij jego nazwę, żeby przejść do profilu, jeśli Spotify udostępnia identyfikator. Przy starszych zapisach może brakować nicku. Synchronizacja uzupełni dostępne dane właściciela.
+
+Zaznaczony wiersz zmienia kolor. Przycisk **Dodaj zaznaczone do kolejki** pokazuje liczbę wybranych utworów, a po wysłaniu panel potwierdza wynik. Przy synchronizacji w otwartym widoku zaznaczenia pozostają przy swoich utworach, o ile wciąż są dostępne.
 
 Bot sprawdza aktualizacje co około 24 godziny. W otwartej playliście wybierz **⋯ → Synchronizuj teraz**, żeby odświeżyć ją od razu. Synchronizacja kopiuje bieżącą zawartość ze Spotify wraz z kolejnością i usunięciami. Zachowuje lokalną nazwę i nie zmienia odtwarzanej kolejki. Przy błędzie albo pustym wyniku pozostaje ostatnia udana kopia.
 
@@ -95,9 +109,11 @@ Potrzebne są oba klucze Spotify opisane poniżej. Najlepiej użyć publicznej p
 
 Dołącz do kanału głosowego z botem i otwórz **Konsola DJ**. Sterowanie wymaga uprawnień DJ-a. Zmiany dźwięku słyszy cały kanał.
 
-- Przeciągnij tempo lub tonację w poziomie. Przytrzymaj brzeg płyty i obracaj ją, żeby wykonać scratch. Etykieta na środku służy do przewijania. Punkty A, B i C przechowują pozycje w bieżącym utworze.
+- Przeciągnij tempo lub tonację w poziomie. Pod każdą wartością ustaw osobny czas płynnej zmiany od 0 do 5 s. Domyślnie trwa ona sekundę. Ustaw 0 s, jeśli chcesz zmienić wartość od razu. Przytrzymaj brzeg płyty i obracaj ją, żeby wykonać scratch. Etykieta na środku służy do przewijania. Punkty A, B i C przechowują pozycje w bieżącym utworze.
 - W **Korektorze** wybierz profil i reguluj 15 pasm albo trzy pokrętła. Wykres pokazuje wpływ filtra w dB. Ręczne podbicie może powodować przester.
-- W **Efektach** ustaw czas wejścia i wyjścia. **Łagodne przejście** wycisza bieżący utwór, po czym wprowadza następny z kolejki. Radio na żywo nie obsługuje scratchu ani przejść między utworami.
+- W **Efektach** wszystkie dziewięć efektów jest dostępnych bez przewijania listy. **OFF** w lewym górnym rogu wyłącza efekty z zachowaniem korektora, tempa i tonacji. **Wejście** i **Wyjście** regulujesz niezależnie od 0 do 5 s. Ustaw 0 s, aby zmienić efekt od razu.
+- Włącz **Przejście automatyczne**, żeby połączyć końcówkę utworu z początkiem następnego, lub wybierz **Przejdź teraz**, żeby zacząć miks od razu. Ustaw od 1 do 12 s nakładania. Suwak zmienia szerokość nakładania na wykresie. Podgląd pokazuje „Utwór 1 · Aktualny” i „Utwór 2 · Następny” nawet przy pustej kolejce. Przy wyłączonej automatyce widać dwie osobne linie. Po rozpoczęciu miksu wskaźnik podąża za pozycją silnika, także przy przejściu ręcznym. Drugi utwór gra dalej od miejsca, do którego doszedł podczas miksu.
+- Do miksu potrzebne są dwa utwory z możliwością przewijania. Dodaj do kolejki pełny utwór dłuższy niż czas nakładania przy wybranym tempie. Wyłącz powtarzanie pojedynczego utworu. Radio na żywo nie obsługuje scratchu ani przejść.
 - **Edytuj układ** pozwala przestawiać bloki i zmieniać ich rozmiar. Przeglądarka zapamiętuje układ dla Twojego konta.
 
 ## Co można ustawić w przeglądarce?
@@ -105,6 +121,7 @@ Dołącz do kanału głosowego z botem i otwórz **Konsola DJ**. Sterowanie wyma
 - **Profil → Ustawienia** — język panelu, tryb ciemny i kolor interfejsu. Panel domyślnie otwiera się po polsku.
 - **Awatar → Ustawienia → Diagnostyka audio** — dla osób zarządzających serwerem. Wybierz ostatnią minutę, 5, 15 lub 60 minut. Otwórz **Więcej pomiarów**, rozwiń zdarzenie albo użyj **Pobierz raport**. Bot zbiera próbki co około sekundę także przy zamkniętym panelu. Widoczny panel pobiera kolejne pomiary na żywo. Czasy na ekranie są lokalne, a plik JSONL używa UTC.
 - **Serwer → wybierz kartę serwera** — język wiadomości bota, prefiks komend, tryb kolejki, rola DJ-a, tryb 24/7, głosowania i obsługa duplikatów. Kartę znajdziesz w sekcji **Moje serwery** lub, gdy już słuchasz, w **Słuchasz na kanale**. Zatwierdź przez **Zapisz zmiany**. Język bota możesz też zmienić na Discordzie przez `/settings language`, wybierając `PL`.
+  Po minucie bez ludzi bot opuszcza kanał, nawet gdy gra muzyka lub radio. Powrót słuchacza w ciągu minuty anuluje odliczanie. Inne boty nie liczą się jako słuchacze. Tryb 24/7 pozwala zostać na kanale podczas ciszy, dopóki jest tam ktoś z ludzi.
 - **Dostęp do ustawień serwera** wynika z uprawnień konta na Discordzie. Ma go właściciel, administrator oraz osoba z uprawnieniem **Zarządzanie serwerem**. Nie zakładasz osobnego konta administratora Vocarda. Sama rola DJ-a nie daje tych uprawnień.
 
 Panel nie ma formularza do wprowadzania danych Discorda, kluczy Spotify ani listy dozwolonych stacji. Te wartości aplikacja odczytuje przy starcie z Apps lub `vocard.env`.
@@ -125,11 +142,15 @@ Panel przez HTTPS i WebSocket wysyła polecenia. Lavalink pobiera nagranie na se
 
 Przy głośności **100% w panelu** i wyłączonych efektach Lavaplayer może [przekazać zgodny Opus bez ponownego kodowania](https://github.com/lavalink-devs/lavaplayer/tree/2.2.7). Jeśli chcesz ściszyć muzykę tylko dla siebie, zmień głośność bota u siebie w Discordzie. Suwak panelu działa dla całego kanału.
 
+Od wersji 1.3.0 na Linuksie osobny proces `vocard-udp` wysyła przygotowane przez Lavalink pakiety głosowe. Startuje z 30 ms zapasu. Krótkie zatrzymanie samej Javy można dzięki temu przetrwać, jeśli w kolejce jest dość gotowych pakietów. Przy awarii nadajnika bot wraca do wbudowanej kolejki Koe. W raporcie audio szukaj `pacer_sent`, `pacer_send_errors` i `pacer_fallbacks`. To pomiary lokalne, bez potwierdzenia odbioru przez Discord.
+
 Od wersji 1.1.4 testujemy [kolejkę wysyłki UDP](https://github.com/lavalink-devs/Lavalink/blob/4.3.0/LavalinkServer/src/main/java/lavalink/server/config/KoeConfiguration.kt) o długości 600 ms zamiast 400 ms. Pozwala ona dłużej wysyłać dźwięk podczas krótkiego zastoju producenta ramek. Po pauzie lub zatrzymaniu możesz jeszcze usłyszeć około 0,6 s dźwięku. Dane źródłowe są nadal buforowane do 8 s. Opóźnienia już wysłanych pakietów koryguje odbiornik.
 
 Od wersji 1.1.5 po zmianie efektu bot odświeża dźwięk od bieżącej pozycji utworu. Przy przełączaniu może być słychać krótkie powtórzenie fragmentu. Radio, transmisje na żywo i końcówki nagrań korzystają z normalnego buforowania. Jeśli Lavalink przyjął filtr, ale nie udało się odświeżyć pozycji, efekt pojawi się po odtworzeniu przygotowanych ramek. Raport zapisze wtedy kod `AUDIO_FILTER_REFRESH_FAILED`.
 
-Od wersji 1.1.7 w ostatnich 12 sekundach nagrania bot może przygotować w RAM do około 8 sekund następnego utworu. Gdy kolejka jest pusta i działa autoodtwarzanie, bot zaczyna od sprawdzenia rekomendacji w ostatnich 20 sekundach. Zmiana utworu lub ustawień może unieważnić przygotowany dźwięk. Wtedy nagranie startuje zwykłą drogą. Radio, transmisje na żywo, aktywne efekty i powtarzanie wyłączają przygotowanie. Bot nie zapisuje plików z piosenkami na dysku.
+Od wersji 1.1.7 w ostatnich 12 sekundach nagrania bot może przygotować w RAM do około 8 sekund następnego utworu. Gdy kolejka jest pusta i działa autoodtwarzanie, bot zaczyna od sprawdzenia rekomendacji w ostatnich 20 sekundach. Zmiana utworu lub ustawień może unieważnić przygotowany dźwięk. Wtedy nagranie startuje zwykłą drogą. Przy aktywnych efektach i powtarzaniu przygotowanie jest wyłączone. Podczas słuchania radia HTTP bot próbuje przygotować pierwszy utwór dodany do pustej kolejki. Przy ręcznym pominięciu stacji może wykorzystać gotowe ramki przez maksymalnie 2,5 s od zatrzymania radia i do 20 s od rozpoczęcia przygotowania. Przycisk Stop anuluje przygotowanie. Pozostałe transmisje na żywo nie korzystają z tej funkcji. Bot nie zapisuje plików z piosenkami na dysku.
+
+Komenda `/ping` pokazuje opóźnienie bramy obsługującej polecenia i ostatni dostępny wynik dla bramy głosowej. Oba dotyczą połączeń sterujących. Pomiar głosu pochodzi z ostatniej aktualizacji odtwarzacza, która może powtarzać ten sam wynik. Żaden z tych pingów nie mierzy czasu dostarczenia dźwięku UDP do słuchacza. Przy automatycznym wyborze regionu Discord sam dobiera serwer głosowy. Ustawienie regionu dotyczy całego kanału.
 
 Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewijania. Zanotuj godzinę z sekundami i porównaj ją u dwóch słuchaczy, najlepiej w różnych sieciach. Powtórz próbę z radiem. Po zakłóceniu odczekaj minutę, potem wybierz **Awatar → Ustawienia → Diagnostyka audio → Pobierz raport**. Wykresy pokazują ping połączenia głosowego i odstępy w lokalnej wysyłce UDP. Brak przerwy w wysyłce nie przesądza o tym, co było słychać. Raport można też odczytać w powłoce działającego kontenera.
 
@@ -141,6 +162,8 @@ Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techni
 
 **Jak odczytać spadek na wykresie**
 
+- Pomiary Lavalinka trafiają na wykres w chwili zakończenia okna pomiarowego. W raporcie JSONL odejmij `engine_age_ms` od czasu wpisu, aby uzyskać ten sam moment dla danych silnika. Czas botowych pomiarów UDP i CPU pozostaje bez zmian.
+- W Linuksie raport może zawierać [statystyki planisty](https://docs.kernel.org/scheduler/sched-stats.html) dla wątków wysyłających UDP. W okresie `sender_interval_ms` liczymy łączny czas oczekiwania na CPU (`sender_wait_ms`), pracy (`sender_run_ms`) i liczbę przydziałów CPU (`sender_slices`). Wiele krótkich oczekiwań może dać duży wynik. Porównaj go z `quiet_max_ms`, długością najdłuższego zastoju licznika UDP, i z `sample_max_ms`, odstępem między odczytami. Brak danych lub zerowy licznik nie wykluczają opóźnień na hoście.
 - Wykres pamięci obejmuje cały kontener. Żeby sprawdzić, co rośnie, pobierz raport i porównaj wpisy `AUDIO_MEMORY` podczas odtwarzania i po zatrzymaniu muzyki. Wpisy powstają mniej więcej co 30 s, także przy zamkniętym panelu, dopóki działa połączenie z Lavalinkiem. Brak pola oznacza niedostępny pomiar.
 - `anon_bytes` obejmuje pamięć anonimową, a `file_bytes` dane plików, w tym `shmem_bytes` (m.in. tmpfs). Nie dodawaj ponownie tej części do sumy. Pola `bot_anon_bytes`, `dashboard_anon_bytes`, `lavalink_anon_bytes`, `mongo_anon_bytes` i `cipher_anon_bytes` podają przybliżony rozmiar pamięci anonimowej w RAM poszczególnych procesów. Na tej podstawie można wytypować proces do sprawdzenia. Rozmiar sterty Javy wymaga oddzielnego pomiaru.
 - Porównuj przyrost liczników `high_count`, `max_count`, `oom_count` i `oom_kill_count` w obrębie jednego uruchomienia kontenera. Pokazują kolejno przekroczenie progu wysokiego zużycia, próby przekroczenia limitu, sytuacje braku pamięci i procesy zakończone przez mechanizm OOM. [Opis liczników w dokumentacji Linuksa](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory).
@@ -150,6 +173,7 @@ Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techni
 
 - `AUDIO_UDP_WINDOW` co około 30 sekund odtwarzania i po pauzie podaje liczbę datagramów, błędy bufora wysyłki, najdłuższy zaobserwowany brak ruchu (`quiet_max_ms`) i odstęp między pomiarami (`sample_max_ms`). Duży odstęp ogranicza dokładność. `throttled_ms` dotyczy ograniczeń CPU, a `cpu_pressure_ms` i `memory_pressure_ms` czasu oczekiwania na zasoby w cgroup v2. `memory_bytes` obejmuje także pamięć podręczną.
 - `AUDIO_UDP_GAP` to co najmniej 60 ms bez przyrostu licznika między wysyłkami. Wpis pojawia się po powrocie ruchu, najwyżej raz na 10 sekund. Licznik obejmuje cały ruch UDP kontenera, więc inny ruch może zamaskować przerwę. Nie mierzy dostarczenia pakietów ani strat po drodze. `AUDIO_UDP_UNAVAILABLE` oznacza brak pomiaru. Sprawdź dostęp do liczników w `/proc/net` bez rozszerzania uprawnień kontenera.
+- Jeśli można wskazać jeden aktywny wątek wysyłający UDP, w `AUDIO_UDP_GAP` mogą pojawić się czas próbki od początku przerwy (`sender_gap_at_ms`), stan wątku (`sender_gap_state`), rodzaj oczekiwania (`sender_gap_wchan`), ostatni procesor logiczny (`sender_gap_cpu`) i przyrost czasu oczekiwania na CPU od próbki do wykrycia powrotu ruchu (`sender_gap_wait_ms`). To pojedyncza obserwacja po 50–99 ms ciszy. Brak pola, `unknown` lub zerowy przyrost nie wykluczają opóźnienia. Porównaj z odstępem między odczytami i zajętością kolejki. Nie włączaj dodatkowych uprawnień.
 - `AUDIO_JVM_PAUSE` wskazuje pauzę Javy od 10 ms. Ten sam postój może wystąpić jako `gc` i `safepoint`. Nie sumuj tych czasów. Porównaj godzinę z luką UDP i dźwiękiem. Przy `RUNTIME_LAVALINK_PAUSE_LOG_UNAVAILABLE` lub `AUDIO_JVM_REPORT_UNAVAILABLE` sprawdź dostępność katalogu tymczasowego. Pozostałe pomiary działają niezależnie.
 
 - W `AUDIO_UDP_WINDOW` pole `bursts` podaje liczbę pomiarów obejmujących co najmniej trzy wysłane datagramy w czasie do 20 ms, a `burst_max` największą taką grupę. Również inny ruch UDP może utworzyć grupę. `sample_delays` zlicza odstępy między odczytami wynoszące co najmniej 40 ms. Takich odstępów nie zaliczamy do grup.

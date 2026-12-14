@@ -2,6 +2,14 @@
 
 Kod bota znajduje się w `src/bot`, a panelu w `src/dashboard`. Zmiany wprowadzaj w źródłach JS, SCSS i katalogach tłumaczeń. Nginx i konfiguracja usług są w `docker/`. Katalog `deploy/docker/` zawiera [jeden plik Compose](../deploy/docker/compose.truenas.latest.yaml) i [wzór prywatnych ustawień](../deploy/docker/vocard.env.example). Aplikacja działa na Linux/amd64. MongoDB wymaga procesora z AVX.
 
+## Tytuły w radiu
+
+`RadioDisplay` w bocie obsługuje jeden odczyt na aktywny odtwarzacz, niezależnie od liczby otwartych paneli. Co 15 s sprawdza dane nadawcy lub ograniczony fragment ICY. Po błędzie transportu odstęp rośnie do 60 s. Adresy pochodzą z zamkniętego katalogu po sprawdzeniu uprawnień stacji. Tymczasowy adres strumienia nie trafia do opisu piosenki. Pauza zawiesza odczyty, a zatrzymanie usuwa bieżący tytuł. Bot przechowuje w pamięci maksymalnie 12 różnych wpisów na czas działania odtwarzacza na kanale.
+
+`initPlayer` i `trackUpdate` dostarczają stan początkowy. Aktualizacje `radioMetadata` obowiązują dla bieżących `guildId`, `playbackId` i stacji. Pole `radioStationId` pozwala rozpoznać stację po zatwierdzonym przekierowaniu. `AUDIO_RADIO_METADATA_FAILED` w raporcie audio pozwala znaleźć błąd po identyfikatorze z panelu. Brak piosenki w danych nadawcy jest prawidłowym stanem.
+
+W dolnym pasku `controllerTrackLinkHtml` wybiera pojedynczy adres na podstawie źródła nagrania. Dla MP3 panel sprawdza składnię adresu HTTPS, odrzuca m.in. strumienie, adresy IP, nazwy lokalne i parametry, bez pobierania pliku lub rozpoznawania DNS. Sam link w panelu nie zmienia listy źródeł dopuszczonych w bocie. Wyszukiwanie piosenek radiowych i kopiowanie ich danych pozostają w kolejce.
+
 ## Testy lokalne
 
 Docker pobiera pliki interfejsu przy budowie. `docker/dashboard_assets.py` sprawdza sumy SHA-512 archiwów z rejestru npm i kopiuje wskazane pliki bez uruchamiania skryptów pakietów. Przy uruchomieniu panelu poza Dockerem wykonaj `python ../../docker/dashboard_assets.py` z katalogu `src/dashboard`. Ustaw `VOCARD_RELEASE` na numer wydania, gdy udostępniasz panel poza środowiskiem testowym. Zmiana numeru odświeża odnośniki do skryptów i stylów w przeglądarce.
@@ -25,7 +33,7 @@ Po wdrożeniu sprawdź zewnętrzne HTTPS, OAuth, odmowę dla osoby spoza serwera
 
 Test w `tests/check-room.py` zastępuje odpowiedzi HTTP Spotify. Wysyła podgląd przekraczający 128 KiB, a potem przez dwa gniazda sprawdza izolację, zapis w MongoDB, zmianę listy, odświeżenie na żądanie, automat i dodawanie zaznaczonych utworów. W środowisku testowym bez sekretów nie sprawdzisz uprawnień rzeczywistej aplikacji Spotify.
 
-Opcjonalną parę kluczy Spotify dostają Lavalink i proces bota. Panel wysyła adres do bota i otrzymuje podgląd z krótkotrwałym identyfikatorem. Przy zatwierdzeniu przesyła identyfikator oraz opcjonalne indeksy. Zapis korzysta z dotychczasowych playlist online. Co 15 minut bot sprawdza, czy od ostatniej synchronizacji minęły 24 godziny. Nie pobiera ponownie każdej listy przy każdym otwarciu.
+Opcjonalną parę kluczy Spotify dostają Lavalink i proces bota. Panel wysyła adres do bota i otrzymuje podgląd z krótkotrwałym identyfikatorem. Przy zatwierdzeniu przesyła identyfikator oraz opcjonalne indeksy. Zapis korzysta z dotychczasowych playlist online. Co 15 minut bot sprawdza, czy od ostatniej synchronizacji minęły 24 godziny. Nie pobiera ponownie każdej listy przy każdym otwarciu. Bot odczytuje `owner(id,display_name)` z metadanych Spotify i buduje adres profilu z identyfikatora. `importedByName` pochodzi ze zweryfikowanego członkostwa na Discordzie. Przy synchronizacji zmienia się właściciel w Spotify, jeśli zwrócono nowe dane. Nick osoby importującej pozostaje taki jak przy zapisie.
 
 Każdy użytkownik ma dwie niezależne pule IPC po 500 punktów. Jedna obsługuje `getRecommendation` na stronie głównej i w widoku utworu. Druga obejmuje pozostałe operacje, w tym wyszukiwanie i sterowanie. Obie odnawiają się o 5 punktów na sekundę. Wyszukiwanie i rekomendacje kosztują po 5. Limity równoległych operacji pozostają niezależne.
 
@@ -39,6 +47,14 @@ Bot przekazuje stan początkowy i docelowy do `filters.pluginFilters.vocardFx`. 
 
 Podczas budowy obrazu `VocardFxCheck` sprawdza wyniki przetwarzania próbek, czas, pozycję i zachowanie po przewinięciu. Do odsłuchu na Discordzie sprawdź oba kierunki przejścia, szybką zmianę presetu oraz zakończenie utworu. Potwierdzenie polecenia w panelu oznacza przyjęcie ustawień. Czas dotarcia dźwięku do słuchacza zależy też od buforów i sieci.
 
+### Nakładanie utworów
+
+Lokalny węzeł ogłasza `crossfade` przez `/v4/vocard/capabilities`. Przy braku obsługi panel opisuje sekwencyjne wyciszenie i wejście. W automacie bot zaczyna przygotowanie następnego utworu na sekundę przed planowanym miksem. Przy ręcznym starcie czeka na gotowość źródła. Gdy w kolejce brakuje następnego utworu, nadal można zapisać ustawienia automatu.
+
+Wtyczka wykorzystuje bufor przygotowanego utworu B. Rozgrzewa dekoder A i enkoder wyjścia poprzednimi pakietami. Dla każdej próbki pozycji t od 0 do 1 stosuje wzmocnienia `cos(πt/2)` oraz `sin(πt/2)`, sumuje kanały i ogranicza wynik do zakresu PCM. Długość wynika z ustawienia i pozostałego czasu A przy bieżącym tempie. Zegar liczy przetworzone ramki 20 ms. Po miksie przejęcie B zachowuje jego odtwarzacz i pozycję. Kodowanie wspólnego wyjścia trwa do końca przejętego utworu lub następnej zmiany. W trybie natywnym utwory z markerem końca oraz B z przesuniętym startem są wykluczone.
+
+Podczas miksu bot odczytuje postęp co około 100 ms. Panel dostaje krótką korektę zegara co około 300 ms oraz po zatrzymaniu i wznowieniu. Wskaźnik może wyprzedzić ostatnie potwierdzenie o najwyżej 450 ms. Wykres przedstawia względną moc obu torów wynikającą ze wzmocnienia w mikserze. Obwiednie cos² i sin² odpowiadają kwadratom współczynników amplitudy w `VocardCrossfadePcm`. Po rozpoczęciu miksu obowiązuje czas podany przez silnik, także przy wyłączonej automatyce. Starsze węzły realizują osobne wygaszenie i wejście. Bufor wysyłki, sieć i klient Discorda mogą opóźniać odsłuch. Test `VocardCrossfadeCheck` obejmuje sygnał, czas, zmianę tempa, przerwy strumieni i przekazanie odtwarzania.
+
 ## Publikacja
 
 Pisz tytuł każdego wydania w GitHub Releases po angielsku. W opisie wydania i w [historii zmian](../CHANGELOG.md) umieść najpierw sekcję **English**, a pod nią równoważną sekcję **Polski**. W obu językach podaj pełną listę zmian, ograniczenia i instrukcje aktualizacji. W obu sekcjach dołącz odnośniki do źródeł i właściwej dokumentacji dla danego wydania. Funkcje dostępne tylko lokalnie opisuj w podglądzie lokalnym.
@@ -48,6 +64,21 @@ Pisz tytuł każdego wydania w GitHub Releases po angielsku. W opisie wydania i 
 ### Kodowanie z libopus 1.6.1
 
 Etap `opus-build` weryfikuje sumę źródeł Xiph i łączy bibliotekę statycznie z modułem JNI. Etap `patched` podmienia w JAR powiązania Opus, zachowując oryginalny connector dla pozostałych formatów. [Test](../tests/OpusCheck.java) sprawdza stereo 48 kHz, granice buforów i wersję biblioteki w dwóch kolejnościach ładowania modułów. Przy aktualizacji Lavaplayer sprawdź zgodność klas w `docker/opus` i telemetrii z nowym interfejsem.
+
+### Wysyłka głosu na Linuksie
+
+Koe 3.2.0 przygotowuje zaszyfrowane pakiety. Zmiany w `PatchAudioTelemetry` wiążą pracę pomocnika z cyklem połączenia głosowego. `VocardSender` przekazuje binarne pakiety i adres docelowy przez anonimowy potok. Limit 30 ramek po 20 ms obejmuje cały tor do potwierdzenia wyniku `sendto`. Pomocnik działa z uprawnieniami Lavalinka, z pustym środowiskiem i bez portu sterowania. Zegar monotoniczny wyznacza odstępy. Po spóźnieniu pojedynczy odstęp można skrócić o najwyżej 2 ms według zegara nadajnika. Odbiorca może zmierzyć inne odstępy.
+
+Brak procesu, zamknięty potok, trzy kolejne błędy wysyłki lub zanik potwierdzeń (600 ms po gotowości, 2 s na rozruch) przełączają połączenie na Koe. Niepewne pakiety mogą wtedy przepaść, aby uniknąć powtórzeń. Kolejne połączenie ponawia próbę. Do porównań przy bezpośrednim uruchomieniu Javy służy `-Dvocard.udp.legacy=true`. Nie zmieniaj ustawień serwera do testów lokalnych.
+
+W JSONL `pacer_active` wskazuje okno z aktywnością potwierdzeń, `pacer_sent` i `pacer_send_errors` podają lokalne wyniki wysyłki odczytane w tym oknie, a `pacer_fallbacks` zlicza przełączenia. Po postoju JVM potwierdzenia mogą pojawić się w kolejnym oknie. Nie interpretuj ich czasu jako czasu wysyłki ani potwierdzenia odsłuchu.
+
+Testy procesu w Linuksie wykonaj z katalogu repozytorium. Testy integracji Java i przełączenia na Koe wykonuje także budowa obrazu.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -o /tmp/vocard-udp docker/udp/pacer.c
+python3 docker/udp/test_pacer.py /tmp/vocard-udp
+```
 
 Podczas porównania zachowaj źródło, głośność, filtry i ten sam kanał. AAC lub MP3 wymaga kodowania. Zgodny Opus przy głośności odtwarzacza 100% bez efektów może przejść bez niego. W diagnostyce porównaj czas kodowania, zapas ramek i najdłuższe przerwy UDP. Osobno zanotuj czas do pierwszego dźwięku oraz momenty zaniku podczas odtwarzania.
 

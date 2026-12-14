@@ -91,18 +91,34 @@ class SpotifyPlaylistTests(unittest.IsolatedAsyncioTestCase):
     def items(payload, *, offset=0, status=200, endpoint='items'):
         return ('GET', f'{API_URL}/{endpoint}', offset, status, payload)
 
+    async def test_owner_is_optional_and_profile_url_is_canonical(self):
+        for owner, name, url in [
+            (None, "", ""),
+            ({"id": "piano", "display_name": "Jan & Ela", "external_urls": {"spotify": "https://example.org"}},
+             "Jan & Ela", "https://open.spotify.com/user/piano"),
+            ({"id": "dj", "display_name": None}, "dj", "https://open.spotify.com/user/dj"),
+            ({"id": "../other", "display_name": "Studio"}, "Studio", ""),
+            ({"id": "..", "display_name": None}, "", ""),
+        ]:
+            info = self.details(1)
+            info[-1]['owner'] = owner
+            result = await self.load([self.token(), info, self.items(page([{'item': track(TRACK_ONE)}], total=1)), info])
+            self.assertEqual((result.owner_name, result.owner_url), (name, url))
+
     async def test_pages_in_order_preserving_repeated_track_ids(self):
         first_page = [{'item': track(TRACK_ONE)}, *[{'item': None} for _ in range(99)]]
         second_page = [{'item': track(TRACK_TWO)}, {'item': track(TRACK_ONE)}]
         responses = [self.token(), self.details(102), self.items(page(first_page, total=102, next_url=f'{API_URL}/items?offset=100')),
                      self.items(page(second_page, total=102, offset=100), offset=100), self.details(102)]
-        name, encoded, skipped = await self.load(responses)
+        result = await self.load(responses)
+        name, encoded, skipped = result.name, result.tracks, result.skipped
         self.assertEqual((name, skipped), ('Lista z koncertu', 99))
         self.assertEqual([decode(value)['identifier'] for value in encoded], [TRACK_ONE, TRACK_TWO, TRACK_ONE])
 
     async def test_lavalink_track_v3_preserves_emoji_and_spotify_metadata(self):
         responses = [self.token(), self.details(1), self.items(page([{'item': track(TRACK_ONE)}], total=1)), self.details(1)]
-        _, [encoded], skipped = await self.load(responses, f'https://open.spotify.com/intl-pl/playlist/{PLAYLIST_ID}?si=xyz')
+        result = await self.load(responses, f'https://open.spotify.com/intl-pl/playlist/{PLAYLIST_ID}?si=xyz')
+        _, [encoded], skipped = result.name, result.tracks, result.skipped
         self.assertEqual(skipped, 0)
         self.assertEqual(decode(encoded), {
             'title': 'Utwór 🎼', 'author': 'Zespół', 'length': 123_456, 'identifier': TRACK_ONE, 'isStream': False,
@@ -113,7 +129,8 @@ class SpotifyPlaylistTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_endpoint_when_metadata_has_tracks_and_items_returns_not_found(self):
         responses = [self.token(), self.details(1, legacy=True), self.items({}, status=404),
                      self.items(page([{'track': track(TRACK_ONE)}], total=1), endpoint='tracks'), self.details(1, legacy=True)]
-        _, [encoded], skipped = await self.load(responses, f'spotify:playlist:{PLAYLIST_ID}')
+        result = await self.load(responses, f'spotify:playlist:{PLAYLIST_ID}')
+        _, [encoded], skipped = result.name, result.tracks, result.skipped
         self.assertEqual((decode(encoded)['identifier'], skipped), (TRACK_ONE, 0))
 
     async def test_unavailable_entries_are_counted(self):
@@ -124,7 +141,8 @@ class SpotifyPlaylistTests(unittest.IsolatedAsyncioTestCase):
             {'item': {**track(TRACK_ONE), 'restrictions': {'reason': 'market'}}},
         ]
         entries = [*unavailable, {'item': track(TRACK_TWO)}]
-        _, encoded, skipped = await self.load([self.token(), self.details(7), self.items(page(entries, total=7)), self.details(7)])
+        result = await self.load([self.token(), self.details(7), self.items(page(entries, total=7)), self.details(7)])
+        _, encoded, skipped = result.name, result.tracks, result.skipped
         self.assertEqual(([decode(item)['identifier'] for item in encoded], skipped), ([TRACK_TWO], 6))
 
     async def test_untrusted_or_non_playlist_links_are_rejected_without_network_calls(self):
@@ -188,7 +206,8 @@ class SpotifyPlaylistTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_encoded_import_can_be_queued_without_a_second_spotify_lookup(self):
         responses = [self.token(), self.details(1), self.items(page([{'item': track(TRACK_ONE)}], total=1)), self.details(1)]
-        _, [encoded], _ = await self.load(responses)
+        result = await self.load(responses)
+        _, [encoded], _ = result.name, result.tracks, result.skipped
         self.assertIsNone(validate_track_source(decode(encoded), encoded))
 
     def test_online_playlist_link_forms_match_the_dashboard(self):

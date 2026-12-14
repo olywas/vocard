@@ -67,6 +67,9 @@ public final class AudioTelemetry {
         final AtomicLong koeWriteNs = new AtomicLong();
         final AtomicLong koeReadyToQueueNs = new AtomicLong();
         final AtomicLong koeReadyToNextPollNs = new AtomicLong();
+        final AtomicLong pacerSent = new AtomicLong();
+        final AtomicLong pacerSendErrors = new AtomicLong();
+        final AtomicLong pacerFallbacks = new AtomicLong();
 
         void written() {
             writers.decrementAndGet();
@@ -81,6 +84,27 @@ public final class AudioTelemetry {
             if (window == current) {
                 return window;
             }
+            window.written();
+        }
+    }
+
+    /** Count a pacer status update without doing I/O on the calling thread. */
+    public static void pacerStatus(int sent, int errors, boolean fellBack) {
+        if (sent <= 0 && errors <= 0 && !fellBack) {
+            return;
+        }
+        Window window = writing();
+        try {
+            if (sent > 0) {
+                window.pacerSent.addAndGet(sent);
+            }
+            if (errors > 0) {
+                window.pacerSendErrors.addAndGet(errors);
+            }
+            if (fellBack) {
+                window.pacerFallbacks.incrementAndGet();
+            }
+        } finally {
             window.written();
         }
     }
@@ -496,6 +520,8 @@ public final class AudioTelemetry {
             previous = now;
             long sourceBytes = window.sourceBytes.get();
             boolean sourceSeen = sourceBytes > 0 || OPEN_MEDIA_BODIES.get() > 0;
+            long pacerSent = window.pacerSent.get();
+            long pacerSendErrors = window.pacerSendErrors.get();
             return String.format(Locale.ROOT, """
                 {"schema":1,"sampled_at_ms":%d,"interval_ms":%d,"active_players":%d,"voice_players":%d,
                 "opus_frames":%d,"opus_bytes":%d,"frame_misses":%d,"max_gap_ms":%s,"buffer_ms":%s,
@@ -505,7 +531,8 @@ public final class AudioTelemetry {
                 "koe_udp_packets_queued":%d,"koe_udp_queue_rejected":%d,
                 "koe_queue_remaining_min":%s,"koe_queue_remaining_max":%s,
                 "koe_poll_gap_ms":%s,"koe_poll_to_provide_ms":%s,"koe_provide_ms":%s,"koe_write_ms":%s,
-                "koe_ready_to_queue_ms":%s,"koe_ready_to_next_poll_ms":%s}
+                "koe_ready_to_queue_ms":%s,"koe_ready_to_next_poll_ms":%s,
+                "pacer_sent":%d,"pacer_send_errors":%d,"pacer_fallbacks":%d,"pacer_active":%d}
                 """, System.currentTimeMillis(), durationMs, active, requested,
                 window.frames.get(), window.opusBytes.get(), window.misses.get(), decimalMillis(window.gapNs.get()),
                 minBufferMs == Integer.MAX_VALUE ? "null" : Integer.toString(minBufferMs),
@@ -517,7 +544,8 @@ public final class AudioTelemetry {
                 window.koeQueueRemainingMax.get() < 0 ? "null" : window.koeQueueRemainingMax.toString(),
                 decimalMillis(window.koePollGapNs.get()), decimalMillis(window.koePollToProvideNs.get()),
                 decimalMillis(window.koeProvideNs.get()), decimalMillis(window.koeWriteNs.get()),
-                decimalMillis(window.koeReadyToQueueNs.get()), decimalMillis(window.koeReadyToNextPollNs.get()));
+                decimalMillis(window.koeReadyToQueueNs.get()), decimalMillis(window.koeReadyToNextPollNs.get()),
+                pacerSent, pacerSendErrors, window.pacerFallbacks.get(), pacerSent > 0 || pacerSendErrors > 0 ? 1 : 0);
         }
 
         private static String decimalMillis(long nanos) {

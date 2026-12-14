@@ -95,7 +95,7 @@ class RuntimeTest(unittest.TestCase):
             env = self.runtime.child_environments(values, INTERNAL)
         self.assertEqual(env["bot"]["TOKEN"], "discord-test-token")
         latest = (RUNTIME_PATH.parents[1] / "CHANGELOG.md").read_text(encoding="utf-8").split("## ", 1)[1].split()[0]
-        for component in ("dashboard", "bot"):
+        for component in ("dashboard", "bot", "lavalink"):
             self.assertEqual(env[component]["VOCARD_RELEASE"], latest)
         self.assertEqual(env["bot"]["HAS_SPOTIFY_SECRET"], "1")
         self.assertEqual(env["bot"]["PYTHONPATH"], "/opt/bot-deps")

@@ -176,13 +176,13 @@ def load_secrets(config, *, create=False):
 def child_environments(values, passwords):
     common = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
     common.update(HOME="/tmp", TMPDIR="/tmp")
-    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": "1.2.0"}
+    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": "1.3.0"}
     spotify = {key: values[key] for key in SPOTIFY}
     discord_ids = {"CLIENT_ID": values["VOCARD_CLIENT_ID"], "VOCARD_GUILD_ID": values["VOCARD_GUILD_ID"]}
     return {
         "mongo": common,
         "cipher": common | {"HOST": LOOPBACK, "PORT": "8001", "XDG_CACHE_HOME": "/tmp/.cache"},
-        "lavalink": common | {"LAVALINK_SERVER_PASSWORD": passwords["audio"]} | spotify,
+        "lavalink": common | {"LAVALINK_SERVER_PASSWORD": passwords["audio"], "VOCARD_RELEASE": python["VOCARD_RELEASE"]} | spotify,
         "dashboard": python | discord_ids | {
             "HOST": LOOPBACK,
             "PORT": "8000",

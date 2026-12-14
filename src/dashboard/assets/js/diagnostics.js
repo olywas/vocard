@@ -2,6 +2,15 @@ const AUDIO_REPORT_URL = "/api/audio-report"
 const AUDIO_HISTORY_MS = 60 * 60 * 1000
 const AUDIO_LIVE_GAP_MS = 1500
 const AUDIO_LIVE_STALE_MS = 2500
+// RATES, ENGINE and SENDER in audio_live.py are collected by the audio engine.
+const AUDIO_ENGINE_FIELDS = new Set([
+    "opus_fps", "opus_bps", "source_bps", "encode_fps", "encode_ms", "passthrough_fps",
+    "buffer_ms", "frame_misses", "max_gap_ms", "peak_opus_encode_ms", "active_players", "voice_players", "interval_ms",
+    "koe_poll_ticks", "koe_queue_full_ticks", "koe_transport_blocked_ticks", "koe_dave_blocked_ticks",
+    "koe_udp_packets_queued", "koe_udp_queue_rejected", "koe_poll_gap_ms", "koe_poll_to_provide_ms",
+    "koe_provide_ms", "koe_write_ms", "koe_ready_to_queue_ms", "koe_ready_to_next_poll_ms",
+    "koe_queue_remaining_min", "koe_queue_remaining_max"
+])
 const AUDIO_EVENT_MS_FIELDS = {
     AUDIO_UDP_GAP: "gap_ms",
     AUDIO_JVM_PAUSE: "pause_ms",
@@ -29,6 +38,25 @@ function audioSeries(events) {
         }
     }
     return {ping, udp}
+}
+
+function audioEngineTimeline(samples, min) {
+    const windows = new Map()
+    for (const [capturedAt, row] of samples) {
+        const age = row.engine_age_ms
+        let x = capturedAt
+        if (age === undefined) {
+            // Older reports may contain engine metrics without their original timestamp.
+            if (!Object.keys(row).some(field => AUDIO_ENGINE_FIELDS.has(field))) continue
+        } else {
+            if (!Number.isInteger(age) || age < 0 || age > AUDIO_LIVE_STALE_MS) continue
+            x -= age
+        }
+        if (x < min) continue
+        const previous = windows.get(x)
+        if (!previous || (previous.engine_age_ms === undefined && age !== undefined)) windows.set(x, row)
+    }
+    return [...windows].sort(([a], [b]) => a - b)
 }
 
 function audioLivePoints(samples, field, scale, legacy = []) {
@@ -121,7 +149,9 @@ function bindAudioDiagnostics(panel) {
     const samples = new Map(), events = new Map(), inFlight = new Map()
     const locale = document.documentElement.lang || undefined
     const shortClock = new Intl.DateTimeFormat(locale, {hour: "2-digit", minute: "2-digit"})
-    const clock = new Intl.DateTimeFormat(locale, {hour: "2-digit", minute: "2-digit", second: "2-digit"})
+    const clockFields = {hour: "2-digit", minute: "2-digit", second: "2-digit"}
+    const clock = new Intl.DateTimeFormat(locale, clockFields)
+    const tooltipClock = new Intl.DateTimeFormat(locale, {...clockFields, fractionalSecondDigits: 3})
     const number = new Intl.NumberFormat(locale, {maximumFractionDigits: 3})
     const dashes = [[], [6, 3], [2, 3], [7, 3, 2, 3]]
     let retryTimer, heartbeat, stream, colors, max, errorOwner
@@ -257,7 +287,7 @@ function bindAudioDiagnostics(panel) {
                 parsing: false, spanGaps: false, animation: false, maintainAspectRatio: false, scales,
                 interaction: {mode: "nearest", axis: "x", intersect: false},
                 plugins: {legend: {display: false}, tooltip: {callbacks: {
-                    title: items => clock.format(items[0].parsed.x),
+                    title: items => tooltipClock.format(items[0].parsed.x),
                     label: item => item.dataset.label + " · " + numberWithUnit(item.parsed.y, unit)
                 }}}
             }
@@ -308,7 +338,8 @@ function bindAudioDiagnostics(panel) {
                 const label = document.createElement("span")
                 const action = row.action === "pause" && !row.paused ? "resume" : row.action
                 const title = row.early_end ? msg.early : msg[action] || msg[row.reason] || msg[row.event] || row.event
-                label.textContent = [title, row.source, msg[row.origin], row.outcome === "failed" && msg.failed,
+                const empty = action === "disconnect" && row.reason === "empty_channel"
+                label.textContent = [title, empty && msg.empty_channel, row.source, msg[row.origin], row.outcome === "failed" && msg.failed,
                     ...eventMeasurements(row)].filter(Boolean).join(" · ")
                 if (isAudioAlert(row)) {
                     const flag = document.createElement("span")
@@ -332,6 +363,7 @@ function bindAudioDiagnostics(panel) {
         const duration = Number(range.value)
         const min = max - duration * 60000
         const live = [...samples].filter(([x]) => x >= min).sort(([a], [b]) => a - b)
+        const engine = audioEngineTimeline(live, min)
         const rows = [...events].filter(([, {x}]) => x >= min).sort(([, a], [, b]) => a.x - b.x)
         const ready = live.length > 0 || rows.length > 0
         const last = live.at(-1)
@@ -353,7 +385,7 @@ function bindAudioDiagnostics(panel) {
             }
             const points = figure.series.map(({field, scale}) => {
                 const earlier = field === "discord_ping_ms" ? legacy.ping : field === "quiet_max_ms" ? legacy.udp : []
-                return audioLivePoints(live, field, scale, earlier)
+                return audioLivePoints(AUDIO_ENGINE_FIELDS.has(field) ? engine : live, field, scale, earlier)
             })
             draw(figure, points, min, duration, !!live.length)
         }

@@ -22,6 +22,10 @@
 !docker/opus/
 !docker/opus/*.java
 !docker/opus/opus_jni.c
+!docker/udp/
+!docker/udp/*.java
+!docker/udp/*.c
+!docker/udp/test_pacer.py
 !tests/
 tests/*
 !tests/SoundCloudCheck.java

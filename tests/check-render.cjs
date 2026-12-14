@@ -6,7 +6,7 @@ const vm = require("node:vm")
 const dashboardTemplate = fs.readFileSync("src/dashboard/templates/index.html", "utf8")
 const importActions = dashboardTemplate.match(/<div class="footer spotify-import-actions">([\s\S]*?)<\/div>/)
 assert.deepEqual(Array.from(importActions[1].matchAll(/id="spotify-import-([^"]+)"/g), match => match[1]),
-    ["queue-all", "queue-selected", "save", "cancel"])
+    ["queue-selected", "queue-all", "save", "cancel"])
 const startupScript = dashboardTemplate.match(/<script[^>]+id="dashboard-startup"[^>]*>([\s\S]*?)<\/script>/)
 assert.ok(startupScript, "startup recovery must run independently of the application bundle")
 for (const ready of [true, false]) {
@@ -43,6 +43,15 @@ for (const ready of [true, false]) {
     }
 }
 
+test("the playback bar keeps one radio title, artist and station with the heart and no disclosure", () => {
+    const controller = fs.readFileSync("src/dashboard/templates/controller.html", "utf8")
+    const left = controller.match(/id="control-info">([\s\S]*?)<div class="center important">/)[1]
+    assert.doesNotMatch(left, /<details\b|<summary\b|expand_less/)
+    for (const id of ["controller-title", "controller-description", "controller-station", "like-btn"]) {
+        assert.equal(Array.from(left.matchAll(new RegExp(`id="${id}"`, "g"))).length, 1, id)
+    }
+})
+
 const source = ["utils", "spotify-import", "search", "library", "action", "objects", "transformer", "websocket"].map(name =>
     fs.readFileSync(`src/dashboard/assets/js/${name}.js`, "utf8")
 ).join("\n")
@@ -50,6 +59,17 @@ const appended = []
 const localeTexts = {
     effects: { tags: {} }, resultsFoundCount: "Results",
     ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
+    repeatModes: { off: "Off" },
+    removeTrack: "Removed {0} from the queue.",
+    queueRemoveChanged: "The queue changed before the track could be removed.",
+    context: { queueTrackActions: "Track actions", removeFromQueue: "Remove from queue" },
+    trackActions: {
+        youtube: "Open on YouTube", spotify: "Open on Spotify", radioSearch: "Search on YouTube",
+        youtubeMusic: "Open on YouTube Music", soundcloud: "Open on SoundCloud", mp3: "Open MP3 file",
+        provider: "Open track on {0}",
+        copySong: "Copy artist and title", songCopied: "Artist and title copied", copyFailed: "Copy failed. Try again.",
+    },
+    radio: { metadataFailed: "Radio song information unavailable. Playback continues. Retrying automatically." },
 }
 const view = {
     append: html => appended.push(html),
@@ -71,10 +91,666 @@ const api = vm.runInNewContext(source + `
     ({ buildTrackRowHtml, buildTrackCardHtml, buildPlaylistCardHtml, buildPlaylistHtml, buildQueueTrackHtml, buildLyricHtml,
         DashboardSearch, searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait, ToastManager,
         getTracks: methods.getTracks, updatePlaylist: methods.updatePlaylist, rateLimited: methods.rateLimited,
-        initPlayerState: Player.prototype.init, decode,
+        initPlayerState: Player.prototype.init, decode, decodeQueueTrack,
         updateTime: Player.prototype.updateTime, trackUpdate: methods.trackUpdate, updatePause: methods.updatePause,
+        initPlayerSnapshot: methods.initPlayer,
         initBot: methods.initBot, closeBot: methods.closeConnection, Player, Socket,
-        selectBot: Player.prototype.updateSelectedBot, DashboardLibrary })`, context)
+        selectBot: Player.prototype.updateSelectedBot, DashboardLibrary,
+        copyTrackText: typeof copyTrackText === "function" ? copyTrackText : null,
+        copyableTrackUrl: typeof copyableTrackUrl === "function" ? copyableTrackUrl : null,
+        receiveRadioMetadata: methods.radioMetadata,
+        updateTrackDetails: Player.prototype.updateTrackDetails, removeTrackUpdate: methods.removeTrack, errorMessage: methods.errorMsg,
+        queueTrackMenuActions: typeof queueTrackMenuActions === "function" ? queueTrackMenuActions : null,
+        removeQueuedTrack: typeof removeQueuedTrack === "function" ? removeQueuedTrack : null })`, context)
+
+const youtubeSong = {
+    ...track, trackId: "youtube-track", source: "youtube", identifier: "dQw4w9WgXcQ",
+    uri: "https://example.test/redirect",
+}
+const spotifySong = {
+    ...track, trackId: "spotify-track", source: "spotify", identifier: "3n3Ppam7vgaVa1iaRUc9Lp",
+    uri: "https://open.spotify.com/track/3n3Ppam7vgaVa1iaRUc9Lp?si=example",
+}
+
+test("selectable playlist rows expose a stable Spotify ID alongside the encoded track ID", () => {
+    const row = api.buildTrackRowHtml(1, spotifySong, true)
+    assert.match(row, /data-id="spotify-track" data-spotify-track-id="3n3Ppam7vgaVa1iaRUc9Lp"/)
+    assert.doesNotMatch(api.buildTrackRowHtml(1, youtubeSong, true), /data-spotify-track-id/)
+    assert.doesNotMatch(api.buildTrackRowHtml(1, spotifySong), /data-spotify-track-id/)
+})
+
+test("search, history and queue open the canonical provider address independently of playback", () => {
+    for (const [song, href] of [
+        [youtubeSong, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
+        [{ ...youtubeSong, source: "youtube_music" }, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
+        [spotifySong, "https://open.spotify.com/track/3n3Ppam7vgaVa1iaRUc9Lp"],
+    ]) {
+        for (const html of [api.searchTrackRow(song), api.buildTrackCardHtml(song), api.buildQueueTrackHtml(song)]) {
+            assert.ok(html.includes(`href="${href}"`), html)
+            assert.match(html, /target="_blank" rel="noopener noreferrer"/)
+            assert.doesNotMatch(html, /example\.test\/redirect|\?si=/)
+            assert.match(html, /data-copy-song="O&#39;Connor &amp; Sons – R&amp;B &lt;Live&gt; &quot;Remix&quot;"/)
+        }
+        const searchMarkup = api.searchTrackRow(song)
+        assert.match(searchMarkup, /<button[^>]+search-track-select[\s\S]*<\/button>[\s\S]*<a\b/,
+            "the original link and search selection must have separate keyboard controls")
+    }
+})
+
+test("upcoming tracks put link and copy in the menu beside an accessible trash button", () => {
+    const html = api.buildQueueTrackHtml(youtubeSong, { upcoming: true, canRemove: true })
+    assert.doesNotMatch(html, /href=|track-actions|data-copy-song/)
+    assert.match(html, /<button[^>]+queue-track-more[^>]+aria-label="Track actions · R&amp;B/)
+    assert.match(html, /<button[^>]+queue-track-remove[^>]+aria-label="Remove from queue · R&amp;B/)
+    assert.ok(html.includes(">delete_outline</span>"))
+    assert.match(api.buildQueueTrackHtml(youtubeSong, { upcoming: true }), /queue-track-remove[^>]+ disabled/)
+    assert.doesNotMatch(api.buildQueueTrackHtml(youtubeSong), /queue-track-remove/)
+    assert.match(api.buildQueueTrackHtml(youtubeSong), /track-source-link/)
+})
+
+test("upcoming menu exposes the canonical link and exact copy action only when available", () => {
+    assert.ok(api.queueTrackMenuActions)
+    let actions = api.queueTrackMenuActions(youtubeSong)
+    assert.ok(actions.openTrack.includes('href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer"'))
+    assert.match(actions.openTrack, /Open on YouTube/)
+    assert.match(actions.copySong, /data-copy-song="O&#39;Connor &amp; Sons – R&amp;B &lt;Live&gt; &quot;Remix&quot;"/)
+    actions = api.queueTrackMenuActions({ source: "http", isStream: true, title: "Radio", uri: "https://example.test/stream?secret=1" })
+    assert.equal(actions.openTrack, "")
+    assert.equal(actions.copySong, "")
+    actions = api.queueTrackMenuActions({ ...track, source: "unknown" })
+    assert.equal(actions.openTrack, "")
+    assert.ok(actions.copySong)
+})
+
+test("removing an upcoming duplicate uses its current position and blocks a second request before confirmation", () => {
+    assert.ok(api.removeQueuedTrack)
+    const sent = []
+    const player = { isDJ: true, send: op => sent.push({ ...op }) }
+    const queue = { id: "queue", dataset: {}, setAttribute() {}, querySelectorAll: () => [] }
+    const first = { parentElement: queue, dataset: { id: "identical-id" } }
+    const second = { parentElement: queue, dataset: { id: "identical-id" } }
+    const third = { parentElement: queue, dataset: { id: "third-id" } }
+    const previousTimer = context.setTimeout
+    context.setTimeout = () => {}
+    try {
+        queue.children = [first, third, second]
+        player.isDJ = false
+        assert.equal(api.removeQueuedTrack(player, second), false)
+        player.isDJ = true
+        assert.equal(api.removeQueuedTrack(player, second), true)
+        assert.equal(api.removeQueuedTrack(player, first), false)
+        assert.deepEqual(sent, [{ op: "removeTrack", index: 3, trackId: "identical-id" }])
+        queue.children = [third, first]
+        second.parentElement = null
+        assert.equal(api.removeQueuedTrack(player, second), false)
+        assert.equal(api.removeQueuedTrack(player, first), true)
+        assert.deepEqual(sent.at(-1), { op: "removeTrack", index: 2, trackId: "identical-id" })
+    } finally {
+        context.setTimeout = previousTimer
+    }
+})
+
+test("an invalid removal confirmation refreshes the queue without splicing a different track", () => {
+    const original = [youtubeSong, spotifySong]
+    for (const indexes of [[0], [1, 5], [-1], [1, 1], []]) {
+        const queue = [...original]
+        const sent = []
+        const player = { queue, send: op => sent.push({ ...op }) }
+        api.removeTrackUpdate(player, { indexes, firstTrackId: spotifySong.trackId })
+        assert.deepEqual(queue, original)
+        assert.deepEqual(sent, [{ op: "initPlayer" }])
+    }
+})
+
+test("an accepted removal confirmation deletes the indexed occurrence", () => {
+    const earlier = { ...youtubeSong, title: "Earlier repeat" }
+    const queue = [earlier, spotifySong, youtubeSong]
+    const sent = []
+    const toasts = []
+    const player = { queue, send: op => sent.push(op), updateCurrentQueuePos() {}, tm: { showToast: (...toast) => toasts.push(toast) } }
+    api.removeTrackUpdate(player, { indexes: [2], firstTrackId: youtubeSong.trackId, requesterId: "1" })
+    assert.deepEqual(queue, [earlier, spotifySong])
+    assert.deepEqual(sent, [])
+    assert.deepEqual(toasts, [["1", 'Removed R&B <Live> "Remix" from the queue.']])
+})
+
+test("a stale queue error requests a fresh snapshot and keeps the localizable incident", () => {
+    const sent = []
+    const toasts = []
+    const player = { send: op => sent.push({ ...op }), tm: { showToast: (...toast) => toasts.push(toast) } }
+    api.errorMessage(player, { level: "error", msg: "fallback", code: "IPC_QUEUE_REMOVE_CHANGED", reference: "a".repeat(32) })
+    assert.deepEqual(sent, [{ op: "initPlayer" }])
+    assert.match(toasts[0][1], /IPC_QUEUE_REMOVE_CHANGED · a{32}/)
+})
+
+test("a malformed provider ID or radio stream cannot produce an external track link", () => {
+    for (const song of [
+        { ...youtubeSong, identifier: "dQw4w9WgXcQ\n" },
+        { ...youtubeSong, identifier: "dQw4w9WgXcQ&next=example" },
+        { ...spotifySong, identifier: "spotify:track:3n3Ppam7vgaVa1iaRUc9Lp" },
+        { ...track, source: "http", isStream: true, uri: "https://example.test/private-stream" },
+    ]) assert.doesNotMatch(api.buildQueueTrackHtml(song), /href=/)
+    assert.doesNotMatch(api.buildTrackCardHtml({ ...track, playOnClick: true, isStream: true, source: "http" }), /data-copy-song=/)
+})
+
+test("the link-copy menu keeps direct SoundCloud tracks and drops non-canonical addresses", () => {
+    assert.ok(api.copyableTrackUrl)
+    const soundCloud = uri => api.copyableTrackUrl({ source: "soundcloud", uri })
+    assert.equal(soundCloud("https://m.soundcloud.com/artist/song?utm_source=share#t=12"), "https://soundcloud.com/artist/song")
+    assert.equal(api.copyableTrackUrl(youtubeSong), "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    for (const uri of ["https://on.soundcloud.com/short", "http://soundcloud.com/artist/song",
+        "https://soundcloud.com@one.example/artist/song", "https://soundcloud.com:8443/artist/song",
+        "https://soundcloud.com/artist/sets/a-playlist", "https://soundcloud.com/artist/song/s-secret",
+        "https://soundcloud.com/redirect/elsewhere"]) assert.equal(soundCloud(uri), "", uri)
+})
+
+test("the link-copy menu retains the public pages for Bandcamp, Twitch, Vimeo and Nico", () => {
+    for (const [source, uri, canonical] of [
+        ["bandcamp", "https://the-artist.bandcamp.com/track/a-song/?from=search#details", "https://the-artist.bandcamp.com/track/a-song"],
+        ["twitch", "https://m.twitch.tv/music_channel?referrer=share", "https://www.twitch.tv/music_channel"],
+        ["vimeo", "https://vimeo.com/76979871?share=copy#t=10", "https://vimeo.com/76979871"],
+        ["vimeo", "https://player.vimeo.com/video/76979871?autoplay=1", "https://vimeo.com/76979871"],
+        ["nico", "https://nicovideo.jp/watch/nm12345/?from=share", "https://www.nicovideo.jp/watch/nm12345"],
+        ["niconico", "https://nico.ms/sm9?ref=share", "https://www.nicovideo.jp/watch/sm9"],
+    ]) assert.equal(api.copyableTrackUrl({ source, uri }), canonical, uri)
+})
+
+test("link copying excludes other sources, playback endpoints and secret-bearing path variants", () => {
+    for (const [source, uri] of [
+        ["http", "https://the-artist.bandcamp.com/track/a-song"],
+        ["vimeo", "https://the-artist.bandcamp.com/track/a-song"],
+        ["bandcamp", "https://the-artist.bandcamp.com.example.test/track/a-song"],
+        ["bandcamp", "https://www.bandcamp.com/track/a-song"],
+        ["bandcamp", "https://sub.the-artist.bandcamp.com/track/a-song"],
+        ["bandcamp", "https://the-artist.bandcamp.com/album/something"],
+        ["bandcamp", "https://t4.bcbits.com/stream/song/mp3"],
+        ["twitch", "https://www.twitch.tv/directory"],
+        ["twitch", "https://user@www.twitch.tv/music_channel"],
+        ["twitch", "https://usher.ttvnw.net/api/channel/hls/music_channel.m3u8"],
+        ["twitch", "https://www.twitch.tv/music_channel/stream.mp4"],
+        ["vimeo", "https://vimeo.com/76979871/a1b2c3d4e5"],
+        ["vimeo", "https://player.vimeo.com/video/76979871?h=a1b2c3d4e5"],
+        ["vimeo", "https://player.vimeo.com:8443/video/76979871"],
+        ["vimeo", "https://not-public.vimeo.com/76979871"],
+        ["nico", "https://www.nicovideo.jp/watch/sm9/video.mp4"],
+        ["niconico", "https://nico.ms/redirect?url=https://example.test/"],
+    ]) assert.equal(api.copyableTrackUrl({ source, uri }), "", uri)
+})
+
+test("clipboard confirms completed writes and reports rejected or unavailable access", async () => {
+    const notices = []
+    const writes = []
+    const player = { tm: { showToast: (...notice) => notices.push(notice) } }
+    let finishWrite
+    context.console = { warn() {} }
+    context.navigator = { clipboard: { writeText: value => {
+        writes.push(value)
+        return new Promise(resolve => { finishWrite = resolve })
+    } } }
+    assert.ok(api.copyTrackText, "clipboard handling is shared by track actions and the context menu")
+    const pending = api.copyTrackText(player, "Artist – Song", localeTexts.trackActions.songCopied)
+    assert.deepEqual(notices, [])
+    assert.deepEqual(writes, ["Artist – Song"])
+    finishWrite()
+    await pending
+    assert.deepEqual(notices.shift(), ["success", "Artist and title copied"])
+    context.navigator.clipboard.writeText = () => Promise.reject(new Error("denied"))
+    await api.copyTrackText(player, "Artist – Song", localeTexts.trackActions.songCopied)
+    context.navigator = {}
+    await api.copyTrackText(player, "Artist – Song", localeTexts.trackActions.songCopied)
+    assert.equal(notices.length, 2)
+    for (const [type, message] of notices) {
+        assert.equal(type, "error")
+        assert.match(message, /Copy failed.*DASHBOARD_CLIPBOARD_[A-Z_]+ · [\w-]+/)
+    }
+})
+
+function trackDetailsSelectors() {
+    const elements = new Map()
+    return id => {
+        if (!elements.has(id)) elements.set(id, {
+            content: "", markup: "", text(value) {
+                if (value === undefined) return this.content
+                this.content = value
+                this.markup = ""
+                return this
+            },
+            html(value) {
+                this.markup = value
+                this.content = value.replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|#39);/g,
+                    (_, entity) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[entity])
+                return this
+            },
+            prop(name, value) { this[name] = value },
+            attr(name, value) { this[name] = value; return this },
+            toggleClass(name, active) { this[name] = active },
+            siblings() { return this }, css() {}, removeClass() {}, addClass() {},
+        })
+        return elements.get(id)
+    }
+}
+
+test("the playback bar exposes one recognizable link to the current track's original provider", () => {
+    const soundCloud = { ...track, source: "soundcloud", uri: "https://m.soundcloud.com/artist/song?utm_source=share#t=12" }
+    const cases = [
+        [youtubeSong, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube", "youtube"],
+        [{ ...youtubeSong, source: "youtube_music" }, "https://music.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube Music", "youtube"],
+        [{ ...youtubeSong, uri: "https://music.youtube.com/watch?v=dQw4w9WgXcQ" }, "https://music.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube Music", "youtube"],
+        [spotifySong, "https://open.spotify.com/track/3n3Ppam7vgaVa1iaRUc9Lp", "Spotify", "spotify"],
+        [soundCloud, "https://soundcloud.com/artist/song", "SoundCloud", "soundcloud"],
+    ]
+    const oldQuery = context.$
+    const selector = trackDetailsSelectors()
+    context.$ = selector
+    try {
+        const player = Object.create(api.Player.prototype)
+        for (const [currentTrack, href, provider, icon] of cases) {
+            player.currentTrack = currentTrack
+            api.updateTrackDetails.call(player)
+            assert.equal(selector("#controller-title").content, 'R&B <Live> "Remix"')
+            assert.equal(selector("#controller-title").title, 'R&B <Live> "Remix"')
+            assert.doesNotMatch(selector("#controller-title").markup, /<a\b/)
+            const action = selector("#controller-track-actions").markup
+            assert.deepEqual(Array.from(action.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g), match => match[1]), [href])
+            assert.ok(action.includes(`aria-label="Open on ${provider}"`), action)
+            assert.ok(action.includes(`fa-${icon}" aria-hidden="true"`), action)
+            assert.ok(action.includes(`>${provider}</span>`), action)
+            assert.match(action, /target="_blank" rel="noopener noreferrer"/)
+            assert.doesNotMatch(action, /data-copy-song|<button/)
+        }
+    } finally {
+        context.$ = oldQuery
+    }
+})
+
+function withPlaybackArtwork(check) {
+    const previous = { $: context.$, Image: context.Image, ColorThief: context.ColorThief }
+    const covers = []
+    let shadow = ""
+    const element = {
+        fadeIn() {}, fadeOut() {}, is() { return false },
+        css(property, value) { shadow = typeof property === "string" ? value : property["box-shadow"] },
+        clone() {
+            const image = new context.Image()
+            return { 0: image, on(event, handler) { image["on" + event] = handler } }
+        },
+    }
+    context.$ = () => element
+    context.Image = class {
+        constructor() { covers.push(this) }
+        naturalWidth = 32
+        naturalHeight = 32
+    }
+    context.ColorThief = class {
+        getColor(image) {
+            if (image.palette instanceof Error) throw image.palette
+            return image.palette
+        }
+    }
+    const player = Object.assign(Object.create(api.Player.prototype), {
+        currentQueuePosition: 0, likeBtn: { toggleClass() {} }, positionBar: { attr() {} },
+        updateImage() {}, updateQueueList() {},
+    })
+    try {
+        check({
+            covers, shadow: () => shadow,
+            select(track) { player.queue = [track]; player.updateCurrentQueuePos() },
+        })
+    } finally {
+        Object.assign(context, previous)
+    }
+}
+
+test("the Spotify cover leaves the player neutral when image decoding or color extraction fails", () => {
+    withPlaybackArtwork(({ covers, select, shadow }) => {
+        select({ ...spotifySong, artworkUrl: "/static/img/notFound.png" })
+        assert.equal(covers.length, 0)
+        assert.equal(shadow(), "")
+
+        select(spotifySong)
+        covers.at(-1).onerror?.()
+        assert.equal(shadow(), "")
+
+        for (const palette of [new TypeError("Palette is empty"), null, [], [12, NaN, 30]]) {
+            select(spotifySong)
+            const cover = covers.at(-1)
+            cover.palette = palette
+            assert.doesNotThrow(() => cover.onload())
+            assert.equal(shadow(), "")
+        }
+    })
+})
+
+test("the player colors only the current Spotify cover and ignores a late request from a previous track", () => {
+    withPlaybackArtwork(({ covers, select, shadow }) => {
+        select(spotifySong)
+        const firstCover = covers.at(-1)
+        assert.equal(firstCover.src, spotifySong.artworkUrl)
+        assert.equal(firstCover.crossOrigin, "anonymous")
+
+        select({ ...spotifySong, trackId: "next", artworkUrl: "https://media.example.test/next.png" })
+        const secondCover = covers.at(-1)
+        secondCover.palette = [200, 150, 100]
+        secondCover.onload()
+        assert.equal(shadow(), "inset 0 -90px 30px rgba(140,105,70, 0.6)")
+
+        firstCover.palette = [10, 20, 30]
+        firstCover.onload()
+        assert.equal(shadow(), "inset 0 -90px 30px rgba(140,105,70, 0.6)")
+
+        select(youtubeSong)
+        secondCover.onload()
+        assert.equal(shadow(), "")
+    })
+})
+
+test("the playback bar links a finite MP3 file on a public HTTPS host", () => {
+    const selector = trackDetailsSelectors()
+    const oldQuery = context.$
+    context.$ = selector
+    try {
+        const player = Object.create(api.Player.prototype)
+        const uri = "https://media.example.com/audio/Single%20Track.MP3"
+        for (const source of [{ source: "mp3" }, { source: "http", isStream: false }]) {
+            player.currentTrack = { ...track, ...source, uri }
+            api.updateTrackDetails.call(player)
+            const action = selector("#controller-track-actions").markup
+            assert.deepEqual(Array.from(action.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g), match => match[1]), [uri])
+            assert.match(action, /aria-label="Open MP3 file"/)
+            assert.match(action, />MP3<\/span>/)
+        }
+    } finally {
+        context.$ = oldQuery
+    }
+})
+
+test("the playback bar links individual public Bandcamp, Vimeo and Niconico tracks", () => {
+    const selector = trackDetailsSelectors()
+    const oldQuery = context.$
+    context.$ = selector
+    try {
+        const player = Object.create(api.Player.prototype)
+        const cases = [
+            ["bandcamp", "https://the-artist.bandcamp.com/track/a-song/?from=search", "https://the-artist.bandcamp.com/track/a-song", "Bandcamp"],
+            ["vimeo", "https://player.vimeo.com/video/76979871?autoplay=1", "https://vimeo.com/76979871", "Vimeo"],
+            ["nico", "https://nicovideo.jp/watch/nm12345/?from=share", "https://www.nicovideo.jp/watch/nm12345", "Niconico"],
+            ["niconico", "https://nico.ms/sm9?ref=share", "https://www.nicovideo.jp/watch/sm9", "Niconico"],
+        ]
+        for (const [source, uri, canonical, provider] of cases) {
+            player.currentTrack = { ...track, source, uri }
+            api.updateTrackDetails.call(player)
+            const action = selector("#controller-track-actions").markup
+            assert.deepEqual(Array.from(action.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g), match => match[1]), [canonical])
+            assert.ok(action.includes(`aria-label="Open track on ${provider}"`), action)
+            assert.ok(action.includes(`>${provider}</span>`), action)
+            assert.doesNotMatch(selector("#controller-title").markup, /<a\b/)
+        }
+    } finally {
+        context.$ = oldQuery
+    }
+})
+
+test("the playback bar clears the link when the new track lacks a safe direct address", () => {
+    const selector = trackDetailsSelectors()
+    const oldQuery = context.$
+    context.$ = selector
+    try {
+        const player = Object.create(api.Player.prototype)
+        for (const currentTrack of [
+            { ...track, source: "soundcloud", uri: "https://soundcloud.com/artist/song?secret_token=s-private" },
+            { ...track, source: "soundcloud", uri: "https://soundcloud.com/artist/sets/a-playlist" },
+            { ...track, source: "soundcloud", uri: "https://soundcloud.com.evil.example/artist/song" },
+            { ...track, source: "twitch", isStream: true, uri: "https://www.twitch.tv/music_channel" },
+            { ...track, source: "twitch", isStream: false, uri: "https://www.twitch.tv/music_channel" },
+            { ...track, source: "bandcamp", uri: "https://artist.bandcamp.com/album/something" },
+            { ...track, source: "bandcamp", uri: "https://artist.bandcamp.com/track/a-song?token=private" },
+            { ...track, source: "vimeo", uri: "https://player.vimeo.com/video/76979871?h=a1b2c3d4e5" },
+            { ...track, source: "niconico", uri: "https://nico.ms/redirect?url=https://example.test/" },
+            { ...track, source: "http", uri: "https://player.local/song.mp3?signature=secret" },
+            { ...track, source: "http", uri: "https://media.example.com/live.mp3" },
+            { ...track, source: "http", isStream: true, uri: "https://radio.example.com/live.mp3" },
+            { ...track, source: "mp3", isStream: true, uri: "https://radio.example.com/live.mp3" },
+            ...[
+                "https://media.example.com/audio.mp3?signature=private",
+                "https://media.example.com/audio.mp3#private",
+                "https://user:pass@media.example.com/audio.mp3",
+                "https://media.example.com:8443/audio.mp3",
+                "https://127.0.0.1/audio.mp3",
+                "https://0x7f000001/audio.mp3",
+                "https://[::1]/audio.mp3",
+                "https://localhost/audio.mp3",
+                "https://nas.local/audio.mp3",
+                "https://media.home.arpa/audio.mp3",
+                "https://audio.internal/song.mp3",
+                "https://media.example.com/audio.mp3/redirect",
+                "http://media.example.com/audio.mp3",
+                "file:///C:/music/audio.mp3",
+            ].map(uri => ({ ...track, source: "http", isStream: false, uri })),
+            { ...youtubeSong, identifier: "invalid" },
+            undefined,
+        ]) {
+            player.currentTrack = spotifySong
+            api.updateTrackDetails.call(player)
+            assert.match(selector("#controller-track-actions").markup, /<a\b[^>]*open\.spotify\.com/)
+            player.currentTrack = currentTrack
+            api.updateTrackDetails.call(player)
+            assert.equal(selector("#controller-track-actions").markup, "")
+            assert.doesNotMatch(selector("#controller-title").markup, /<a\b/)
+        }
+    } finally {
+        context.$ = oldQuery
+    }
+})
+
+test("live radio metadata updates both player views without reloading and exposes the full text", () => {
+    const guildId = "123456789012345679"
+    const radio = { ...track, title: "Jazz station", author: "Radio", source: "http", isStream: true, uri: "https://example.test/stream" }
+    const radioNow = { stationId: "jazz", station: "Jazz station", artist: "The A & B", title: "Song <live>" }
+    const radioRecent = [radioNow, { ...radioNow, title: "Previous" }, { ...radioNow, artist: "", title: "Invalid" }]
+    const selector = trackDetailsSelectors()
+    const oldQuery = context.$
+    context.$ = selector
+    try {
+        const player = Object.assign(Object.create(api.Player.prototype), {
+            guildId, currentTrack: radio, isConnected: true,
+            selectedBot: { radioStations: [{ id: "jazz", name: "Jazz station", trackId: radio.trackId }] },
+            currentQueuePosition: 0, updateCurrentQueuePos() { return this.currentTrack }, updateTime() {},
+            send() {},
+        })
+        assert.ok(api.updateTrackDetails && api.receiveRadioMetadata, "the playing track has a radio metadata renderer")
+        const trackUpdate = fields => api.trackUpdate(player, {
+            op: "trackUpdate", guildId, playbackId: "radio-1", trackId: radio.trackId, currentQueuePosition: 1,
+            radioNow, radioRecent, ...fields,
+        })
+        const receive = fields => api.receiveRadioMetadata(player, {
+            op: "radioMetadata", guildId, playbackId: "radio-1", radioNow, radioRecent, ...fields,
+        })
+        trackUpdate({ radioNow: null, radioRecent: [] })
+        api.updateTrackDetails.call(player)
+        assert.equal(selector("#controller-title").content, "Jazz station")
+        receive({})
+        assert.equal(selector("#controller-title").content, "Song <live>")
+        assert.match(selector("#controller-title").markup, /youtube\.com\/results\?search_query=The\+A\+%26\+B\+Song\+%3Clive%3E/)
+        assert.equal(selector("#controller-description").content, "The A & B")
+        assert.equal(selector("#now-playing-description").content, "The A & B")
+        assert.equal(selector("#now-playing-station").content, "Jazz station")
+        assert.match(selector("#now-playing-title").markup, /youtube\.com\/results\?search_query=The\+A\+%26\+B\+Song\+%3Clive%3E/)
+        assert.equal(selector("#controller-track-actions").markup, "")
+        assert.match(selector("#now-playing-track-actions").markup, /data-copy-song="The A &amp; B – Song &lt;live&gt;"/)
+        assert.doesNotMatch(selector("#radio-recent-list").markup, /Song &lt;live&gt;/)
+        assert.match(selector("#radio-recent-list").markup, /data-copy-song="The A &amp; B – Previous"/)
+        assert.doesNotMatch(selector("#radio-recent-list").markup, /Invalid|data-id=|data-play-on-click|example\.test/)
+        receive({ playbackId: "older", radioNow: null, radioRecent: [] })
+        receive({ guildId: "123456789012345680", radioNow: null, radioRecent: [] })
+        api.updateTrackDetails.call(player)
+        assert.equal(selector("#controller-title").content, "Song <live>")
+        assert.equal(selector("#radio-recent-section").hidden, false)
+        const longTitle = "A long radio title ".repeat(9).trim()
+        receive({ radioNow: { ...radioNow, title: longTitle } })
+        assert.equal(selector("#controller-title").content, longTitle)
+        assert.equal(Array.from(selector("#controller-title").markup.matchAll(/<a\b/g)).length, 1)
+        assert.equal(selector("#controller-title").title, longTitle)
+        assert.equal(selector("#controller-description").content, "The A & B")
+        assert.equal(selector("#controller-station").content, "Jazz station")
+        assert.equal(selector("#controller-station").hidden, false)
+        assert.match(selector("#radio-recent-list").markup, /Song &lt;live&gt;/)
+
+        receive({ radioNow: null, radioError: "e".repeat(32) })
+        api.updateTrackDetails.call(player)
+        assert.equal(selector("#controller-title").content, "Jazz station")
+        assert.doesNotMatch(selector("#controller-title").markup, /<a\b/)
+        assert.equal(selector("#controller-description").content, "")
+        assert.equal(selector("#controller-station").hidden, true)
+        assert.match(selector("#now-playing-radio-status").content, /Playback continues.*AUDIO_RADIO_METADATA_FAILED · e{32}/)
+        receive({ radioNow: null, radioError: "not-a-reference" })
+        api.updateTrackDetails.call(player)
+        assert.equal(selector("#now-playing-radio-status").hidden, true)
+
+        trackUpdate({ playbackId: "radio-2", radioNow: null })
+        receive({})
+        api.updateTrackDetails.call(player)
+        assert.equal(selector("#controller-title").content, "Jazz station")
+        assert.equal(selector("#controller-track-actions").markup, "")
+        assert.equal(selector("#now-playing-station").hidden, true)
+        player.currentTrack = undefined
+        trackUpdate({ playbackId: null, trackId: null, radioNow: null })
+        receive({ playbackId: "radio-2" })
+        api.updateTrackDetails.call(player)
+        assert.equal(selector("#now-playing-title").markup, "")
+        assert.equal(selector("#radio-recent-section").hidden, true)
+        assert.equal(player.radioRecent[0].title, "Song <live>", "stopping preserves the player's recent history")
+        player.currentTrack = spotifySong
+        trackUpdate({ playbackId: "spotify-1", trackId: spotifySong.trackId, radioNow: null })
+        api.updateTrackDetails.call(player)
+        assert.equal(selector("#radio-recent-section").hidden, true)
+        assert.match(selector("#controller-track-actions").markup, /open\.spotify\.com\/track\/3n3Ppam7vgaVa1iaRUc9Lp/)
+
+        player.currentTrack = radio
+        const longHistory = Array.from({ length: 14 }, (_, index) => ({ ...radioNow, title: `Title ${index + 1}` }))
+        trackUpdate({ playbackId: "radio-3", radioRecent: longHistory })
+        api.updateTrackDetails.call(player)
+        assert.equal(Array.from(selector("#radio-recent-list").markup.matchAll(/class="radio-recent-song"/g)).length, 12)
+        assert.match(selector("#radio-recent-list").markup, />Title 12<\/a>/)
+    } finally {
+        context.$ = oldQuery
+    }
+})
+
+test("radio history follows pause, resume, station changes and the playback-ended event", () => {
+    const guildId = "123456789012345679"
+    const jazz = { id: "jazz", name: "Jazz", trackId: "jazz-track" }
+    const local = { id: "local", name: "Local", trackId: "local-track" }
+    const first = { stationId: jazz.id, station: jazz.name, artist: "Jazz band", title: "First song" }
+    const previous = { ...first, title: "Previous song" }
+    const recent = [first, previous]
+    const selector = trackDetailsSelectors()
+    const previousQuery = context.$
+    context.$ = selector
+    try {
+        const player = Object.assign(Object.create(api.Player.prototype), {
+            guildId, selectedBot: { radioStations: [jazz, local] }, isConnected: true, repeat: "off",
+            timer: { start() {}, stop() {} }, tm: { showToast() {} }, artistPortrait: { update() {} },
+            updateCurrentQueuePos() { return this.currentTrack }, updateTime() {},
+        })
+        const message = (op, fields = {}) => player.handleMessage(JSON.stringify({ op, guildId, ...fields }))
+        player.currentTrack = { ...track, title: jazz.name, source: "http", isStream: true, trackId: jazz.trackId }
+        message("trackUpdate", { trackId: jazz.trackId, playbackId: "radio-1", radioStationId: jazz.id, radioNow: first, radioRecent: recent })
+        assert.equal(selector("#radio-recent-section").hidden, false)
+        const stored = player.radioRecent
+        message("updatePause", { pause: true })
+        assert.equal(selector("#radio-recent-section").hidden, true)
+        assert.equal(selector("#controller-title").content, first.title)
+        assert.equal(player.radioRecent, stored)
+        message("updatePause", { pause: false })
+        assert.equal(selector("#radio-recent-section").hidden, false)
+        assert.match(selector("#radio-recent-list").markup, /Previous song/)
+        message("radioMetadata", { playbackId: "radio-1", radioStationId: null, radioNow: null, radioRecent: recent })
+        assert.equal(selector("#radio-recent-section").hidden, true, "hide history as soon as the engine confirms the end")
+        assert.equal(player.radioRecent.length, 2)
+
+        player.currentTrack = { ...player.currentTrack, title: local.name, trackId: local.trackId }
+        message("trackUpdate", { trackId: local.trackId, playbackId: "radio-2", radioStationId: local.id })
+        message("radioMetadata", { playbackId: "radio-1", radioStationId: jazz.id, radioNow: first, radioRecent: [] })
+        assert.equal(selector("#controller-title").content, local.name)
+        assert.equal(selector("#radio-recent-section").hidden, false)
+        assert.match(selector("#radio-recent-list").markup, /First song/)
+    } finally {
+        context.$ = previousQuery
+    }
+})
+
+test("switching bots clears radio state for an old station even when both catalogues contain it", () => {
+    const station = { id: "local", name: "Local Radio", trackId: "local-track" }
+    const firstBot = { id: "1", name: "First", radioStations: [station] }
+    const secondBot = { id: "2", name: "Second", radioStations: [station] }
+    const selector = trackDetailsSelectors()
+    const previousQuery = context.$
+    context.$ = selector
+    try {
+        const player = Object.assign(Object.create(api.Player.prototype), {
+            currentTrack: { ...track, title: station.name, source: "http", isStream: true, trackId: station.trackId },
+            selectedBot: firstBot, bots: new Map([[firstBot.id, firstBot], [secondBot.id, secondBot]]),
+            isConnected: true, send() {}, updateSelectedBotView() {},
+        })
+        player.updateTrackDetails()
+        assert.equal(selector("#playback-controller")["is-radio"], true, "the older snapshot identifies a station using the catalogue")
+        player.updateSelectedBot(secondBot.id)
+        assert.equal(selector("#playback-controller")["is-radio"], false)
+        assert.equal(selector("#radio-recent-section").hidden, true)
+    } finally {
+        context.$ = previousQuery
+    }
+})
+
+test("an explicit station ID identifies redirected radio tracks until that playback changes", () => {
+    const guildId = "123456789012345679"
+    const station = { id: "jazz", name: "Jazz station", trackId: "catalogue-encoding" }
+    const radio = { ...track, trackId: "redirected-encoding", title: "Live HTTP stream", source: "http", isStream: true }
+    const song = { stationId: station.id, station: station.name, artist: "The Band", title: "The Song" }
+    const updated = { ...song, title: "Another song" }
+    const player = Object.assign(Object.create(api.Player.prototype), {
+        guildId, selectedBot: { radioStations: [station] }, currentTrack: radio,
+        init() { this.queue = [] }, updateCurrentQueuePos() { return this.currentTrack }, updateTime() {},
+        updateVolume() {}, updateTrackDetails() {}, updateChannelMemberView() {}, updateFilterView() {},
+        volumeBar: { attr() {}, removeAttr() {} }, send() {},
+    })
+    const previousQuery = context.$
+    context.$ = () => ({ sortable() {} })
+    try {
+        api.initPlayerSnapshot(player, {
+            guildId, users: [], tracks: [], isPlaying: true, trackId: radio.trackId, playbackId: "redirected-1",
+            radioStationId: station.id, radioNow: song, radioRecent: [song],
+        })
+    } finally {
+        context.$ = previousQuery
+    }
+    const receive = (next, fields = {}) => api.receiveRadioMetadata(player, {
+        guildId, playbackId: "redirected-1", radioNow: next, radioRecent: [next], ...fields,
+    })
+    assert.equal(player.currentRadioStation(), station)
+    receive(updated)
+    assert.equal(player.radioNow.title, "Another song")
+    receive({ ...updated, stationId: "different" })
+    assert.equal(player.radioNow.stationId, station.id, "a station mismatch must leave the recognized song in place")
+
+    const update = (token, fields = {}) => api.trackUpdate(player, {
+        guildId, trackId: player.currentTrack.trackId, playbackId: token, radioNow: null, ...fields,
+    })
+    update("redirected-2", { radioStationId: station.id })
+    assert.equal(player.currentRadioStation(), station)
+    receive(updated)
+    assert.equal(player.radioNow, null, "metadata from a previous playback cannot reappear")
+    player.currentTrack = { ...radio, trackId: "another-stream" }
+    assert.equal(player.currentRadioStation(), null, "a different queue entry cannot inherit the station ID")
+    update("redirected-3")
+    assert.equal(player.currentRadioStation(), null, "an older track update cannot inherit the explicit ID")
+
+    player.currentTrack = { ...radio, trackId: station.trackId }
+    update("legacy")
+    assert.equal(player.currentRadioStation(), station, "older snapshots resolve via catalogue encoding")
+    update("no-station", { radioStationId: null })
+    assert.equal(player.currentRadioStation(), null, "an explicit null is authoritative")
+})
 
 test("toast bursts keep the visible notice and the ten most recent pending notices", () => {
     const manager = new api.ToastManager({ users: {} })
@@ -139,6 +815,41 @@ const loadingPage = api.buildPlaylistHtml("203", {
 }, "user-playlist")
 assert.match(loadingPage, /class="[^"]*playlist-more"/)
 assert.match(loadingPage, /class="center playlist-loading"/)
+
+test("a saved Spotify playlist identifies its owner and Discord importer separately", () => {
+    Object.assign(localeTexts.spotifyImport, { owner: "Spotify owner", importedBy: "Imported by",
+        unknown: "Unavailable" })
+    const playlist = { type: "link", name: "Library", uri: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+        spotifyOwnerName: "<Spotify owner>", spotifyOwnerUrl: "https://open.spotify.com/user/playlist-owner?si=tracking",
+        importedByName: "<Discord DJ>" }
+    const previousAppendCount = appended.length
+    const query = context.$
+    context.$ = () => view
+    try {
+        api.Player.prototype.updatePlaylistSelector.call({ playlists: { "203": playlist } })
+    } finally {
+        context.$ = query
+    }
+    assert.match(appended.slice(previousAppendCount)[0], /Library<\/p>\s*<p[^>]+>Import · &lt;Discord DJ&gt;<\/p>/)
+    const render = (id, value) => {
+        context.$ = () => view
+        try {
+            return api.buildPlaylistHtml(id, value, "user-playlist")
+        } finally {
+            context.$ = query
+        }
+    }
+    const page = render("203", playlist)
+    assert.match(page, /Spotify owner[\s\S]*href="https:\/\/open\.spotify\.com\/user\/playlist-owner"[^>]*>&lt;Spotify owner&gt;<\/a>/)
+    assert.match(page, /Imported by[\s\S]*&lt;Discord DJ&gt;/)
+    const legacy = render("204", { ...playlist, spotifyOwnerName: null,
+        spotifyOwnerUrl: null, importedByName: null })
+    assert.equal(legacy.match(/Unavailable/g)?.length, 2)
+    const badLink = render("205", { ...playlist,
+        spotifyOwnerUrl: "https://open.spotify.com.example/user/playlist-owner" })
+    assert.doesNotMatch(badLink, /example\/user|href="https:\/\/open\.spotify\.com\/user/)
+    assert.match(badLink, /&lt;Spotify owner&gt;/)
+})
 const loadStatus = { hidden: true }
 let loadingRemoved = false
 const previousDocument = context.document
@@ -254,6 +965,7 @@ setSearchInput("")
 const joined = []
 const fakePlayer = Object.assign(searchPlayer, {
     selectedBot: null, bots: new Map(), updateSelectedBot: api.selectBot, search,
+    currentRadioStation: api.Player.prototype.currentRadioStation,
     updateSelectedBotView() {}, send: msg => joined.push(msg),
 })
 const previousJQuery = context.$
@@ -354,8 +1066,8 @@ Object.assign(context.document, {
     getElementById: id => ({ "radio-stations": radioList, "radio-status": radioStatus })[id],
     createElement: () => ({}),
 })
-localeTexts.radio = { connecting: "Connecting", empty: "No stations" }
-localeTexts.context = { addToQueue: "Add to queue" }
+Object.assign(localeTexts.radio, { connecting: "Connecting", empty: "No stations" })
+Object.assign(localeTexts.context, { addToQueue: "Add to queue" })
 localeTexts.live = "Live"
 const radioPlayer = Object.assign(Object.create(api.Player.prototype), {
     bots: new Map(), selectedBot: null, send() {},
@@ -404,6 +1116,12 @@ const encodedSpotify = (identifier, picture) => Buffer.concat([
 ]).toString("base64")
 const sent = []
 const portraitContainer = { hidden: true, children: [], replaceChildren(...children) { this.children = children } }
+const bounds = { startMs: 900, endMs: 3500, isSeekable: false }
+const clip = api.decodeQueueTrack(encodedSpotify(artistIdentifier), null, bounds)
+assert.equal(clip.startMs, 900)
+assert.equal(clip.endMs, 3500)
+assert.equal(clip.isSeekable, false)
+assert.equal(api.decodeQueueTrack(encodedSpotify(artistIdentifier)).startMs, undefined)
 const participant = { currentTrack: api.decode(encodedSpotify(artistIdentifier)), selectedBot: {}, send: msg => sent.push(msg) }
 const artistPortrait = new api.CurrentArtistPortrait(participant, portraitContainer)
 participant.artistPortrait = artistPortrait

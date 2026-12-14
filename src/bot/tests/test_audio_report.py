@@ -26,6 +26,18 @@ class AudioReportTests(unittest.TestCase):
     def read(self):
         return [json.loads(line) for line in audio_report.read_report(self.directory)]
 
+    def test_empty_channel_is_reported_without_member_details(self):
+        handler = self.handler()
+        for why in ("empty_channel", "other_private_value"):
+            handler.handle(self.record(
+                "AUDIO_CONTROL component=player action=disconnect origin=automatic outcome=requested reason=%s channel=%s",
+                why, "private"))
+        handler.close()
+        first, second = self.read()
+        self.assertEqual(first.get("reason"), "empty_channel")
+        self.assertNotIn("channel", first)
+        self.assertNotIn("reason", second)
+
     def test_failed_filter_refresh_is_reported_without_track_data(self):
         handler = self.handler()
         handler.handle(self.record(
@@ -118,6 +130,24 @@ class AudioReportTests(unittest.TestCase):
         self.assertNotIn('sample_max_ms', gap)
         self.assertEqual(unavailable['error'], 'PermissionError')
 
+    def test_udp_gap_accepts_bounded_sender_categories_and_never_raw_values(self):
+        handler = self.handler()
+        fields = ('AUDIO_UDP_GAP sender_gap_at_ms=%s sender_gap_state=%s sender_gap_wchan=%s '
+                  'sender_gap_cpu=%s sender_gap_wait_ms=%s worker_tid=%s path=%s')
+        handler.handle(self.record(fields, 54, 'S', 'timer', 4, 16, 5123, '/private'))
+        handler.handle(self.record(fields, 999, 'QueueManagerPoo', 'hrtimer_nanosleep',
+                                   '5123', -1, 5123, '/private'))
+        handler.handle(self.record('AUDIO_UDP_WINDOW sender_gap_state=%s sender_gap_cpu=%s', 'R', 3))
+        handler.close()
+        good, bad, other = self.read()
+        self.assertEqual({key: value for key, value in good.items() if key.startswith('sender_')},
+                         {'sender_gap_at_ms': 54, 'sender_gap_state': 'S', 'sender_gap_wchan': 'timer',
+                          'sender_gap_cpu': 4, 'sender_gap_wait_ms': 16})
+        self.assertEqual(set(good) - set(bad),
+                         {'sender_gap_at_ms', 'sender_gap_state', 'sender_gap_wchan',
+                          'sender_gap_cpu', 'sender_gap_wait_ms'})
+        self.assertEqual(set(bad), {'event', 'time'})
+        self.assertEqual(set(other), {'event', 'time'})
     def test_private_jvm_files_export_only_bounded_numeric_pauses_in_order(self):
         self.directory.mkdir(mode=0o700)
         stamp = '[2026-12-13T18:20:56.839+0000]'

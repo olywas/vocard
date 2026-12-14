@@ -22,9 +22,10 @@ RUN javac --release 17 -cp 'BOOT-INF/lib/*' -d telemetry-tool telemetry/PatchAud
 COPY docker/prefetch/ prefetch/
 RUN javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d plugin prefetch/*.java && \
     jar --create --file vocard-prefetch.jar -C plugin . -C prefetch lavalink-plugins && \
-    javac --release 17 -cp 'vocard-prefetch.jar:BOOT-INF/lib/*' -d check prefetch/tests/VocardFxCheck.java prefetch/tests/VocardScratchCheck.java && \
+    javac --release 17 -cp 'vocard-prefetch.jar:BOOT-INF/lib/*' -d check prefetch/tests/*.java && \
     java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/lib/*' vocard.prefetch.VocardFxCheck && \
-    java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/classes:BOOT-INF/lib/*' vocard.prefetch.VocardScratchCheck
+    java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/classes:BOOT-INF/lib/*' vocard.prefetch.VocardScratchCheck && \
+    java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/classes:BOOT-INF/lib/*' vocard.prefetch.VocardCrossfadeCheck
 
 # Only the build stage needs a compiler. Keep CPU feature dispatch portable.
 FROM buildpack-deps:bookworm@sha256:a6dc188ea7bceef80df11e8a750580c5cc9f4a9a05fa343365b26d8b48109eb3 AS opus-build
@@ -40,7 +41,19 @@ COPY docker/opus/opus_jni.c .
 RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -I/jdk -I/jdk/linux -Iinclude \
       -shared -Wl,--exclude-libs,ALL,-z,defs,-z,relro,-z,now -o libvocard-opus.so opus_jni.c .libs/libopus.a -lm
 
+FROM buildpack-deps:bookworm@sha256:a6dc188ea7bceef80df11e8a750580c5cc9f4a9a05fa343365b26d8b48109eb3 AS pacer-build
+WORKDIR /build
+COPY docker/udp/pacer.c .
+RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+      -Wl,-z,relro,-z,now -o vocard-udp pacer.c
+
 FROM soundcloud AS patched
+COPY --from=pacer-build /build/vocard-udp /opt/Lavalink/vocard-udp
+COPY docker/udp/*.java udp/
+RUN javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d BOOT-INF/classes udp/VocardSender.java && \
+    javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d check udp/SenderCheck.java telemetry/tests/AudioTelemetryCheck.java && \
+    java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' vocard.telemetry.AudioTelemetryCheck && \
+    java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' vocard.udp.SenderCheck
 COPY --from=opus-build /build/libvocard-opus.so /opt/Lavalink/libvocard-opus.so
 COPY docker/opus/*.java opus/
 COPY tests/OpusCheck.java .
@@ -75,6 +88,7 @@ COPY --from=mongo /usr/share/doc/mongodb-org-server /usr/share/doc/mongodb-org-s
 COPY --from=audio /opt/java/openjdk /opt/java/openjdk
 COPY --from=patched /build/Lavalink.jar /opt/Lavalink/Lavalink.jar
 COPY --from=patched /opt/Lavalink/libvocard-opus.so /opt/Lavalink/
+COPY --from=patched /opt/Lavalink/vocard-udp /opt/Lavalink/vocard-udp
 COPY --from=opus-build /build/COPYING /usr/share/doc/libvocard-opus/COPYING
 COPY --from=deps /opt /opt
 RUN install -d -o 568 -g 568 -m 0700 /config /opt/Lavalink/plugins \

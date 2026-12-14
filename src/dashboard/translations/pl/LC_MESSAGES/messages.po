@@ -135,6 +135,42 @@ msgstr "Zaakceptuj"
 msgid "Link copied to clipboard"
 msgstr "Skopiowano link do schowka."
 
+msgid "Open on YouTube"
+msgstr "Otwórz w YouTube"
+
+msgid "Open on YouTube Music"
+msgstr "Otwórz w YouTube Music"
+
+msgid "Open on Spotify"
+msgstr "Otwórz w Spotify"
+
+msgid "Open on SoundCloud"
+msgstr "Otwórz w SoundCloud"
+
+msgid "Open track on {0}"
+msgstr "Otwórz utwór w {0}"
+
+msgid "Open MP3 file"
+msgstr "Otwórz plik MP3"
+
+msgid "Search on YouTube"
+msgstr "Wyszukaj w YouTube"
+
+msgid "Copy artist and title"
+msgstr "Skopiuj wykonawcę i tytuł"
+
+msgid "Artist and title copied to clipboard"
+msgstr "Skopiowano wykonawcę i tytuł"
+
+msgid "Could not copy to the clipboard. Check browser permissions and try again."
+msgstr "Nie udało się skopiować do schowka. Sprawdź uprawnienia przeglądarki i spróbuj ponownie."
+
+msgid "Recently on the radio"
+msgstr "Ostatnio w radiu"
+
+msgid "Radio song information unavailable. Playback continues. Retrying automatically."
+msgstr "Nie udało się pobrać informacji o utworze. Radio gra dalej i ponowimy próbę automatycznie."
+
 #: templates/index.html:48
 #, python-brace-format
 msgid "Added {0} into the queue."
@@ -467,8 +503,8 @@ msgid "24/7 Mode"
 msgstr "Tryb 24/7"
 
 #: templates/index.html:161
-msgid "Toggles 24/7 mode, which disables automatic inactivity-based disconnects."
-msgstr "Bot pozostaje na kanale głosowym również wtedy, gdy nic nie gra."
+msgid "Keep the bot connected when idle. It always leaves after a minute without people."
+msgstr "Bot pozostaje na kanale, gdy nic nie gra, ale ktoś na nim jest. Po minucie bez ludzi wychodzi niezależnie od tego ustawienia."
 
 #: templates/index.html:164
 msgid "Vote Bypass"
@@ -561,6 +597,9 @@ msgid "distortion"
 msgstr "Przester"
 
 #: templates/index.html:197
+msgid "Low-pass"
+msgstr "Filtr LP"
+
 msgid "lowpass"
 msgstr "Filtr dolnoprzepustowy"
 
@@ -589,6 +628,12 @@ msgid "Add to queue"
 msgstr "Dodaj do kolejki"
 
 #: templates/index.html:207
+msgid "The queue changed before the track could be removed. Check the refreshed list and try again."
+msgstr "Kolejka zmieniła się przed usunięciem utworu. Sprawdź odświeżoną listę i spróbuj ponownie."
+
+msgid "Track actions"
+msgstr "Opcje utworu"
+
 msgid "Remove from queue"
 msgstr "Usuń z kolejki"
 
@@ -1279,6 +1324,9 @@ msgstr "Odtworzenie od razu"
 msgid "Disconnect from voice"
 msgstr "Rozłączenie z kanałem"
 
+msgid "No listeners for one minute"
+msgstr "Minuta bez słuchaczy"
+
 msgid "Command failed"
 msgstr "Polecenie nie powiodło się"
 
@@ -1473,8 +1521,23 @@ msgstr "Synchronizuj teraz"
 msgid "Playlist actions"
 msgstr "Opcje playlisty"
 
-msgid "Add selected"
-msgstr "Dodaj zaznaczone"
+msgid "Add selected to queue ({0})"
+msgstr "Dodaj zaznaczone do kolejki ({0})"
+
+msgid "Added to the queue: {0}. Skipped: {1}."
+msgstr "Dodano do kolejki: {0}. Pominięto: {1}."
+
+msgid "Playlist saved. Tracks: {0}. Skipped: {1}."
+msgstr "Zapisano playlistę. Utwory: {0}. Pominięto: {1}."
+
+msgid "Spotify playlist owner"
+msgstr "Właściciel playlisty w Spotify"
+
+msgid "Imported by (Discord)"
+msgstr "Osoba importująca (Discord)"
+
+msgid "Unavailable"
+msgstr "Brak danych"
 
 msgid "Paste a valid Spotify playlist link."
 msgstr "Wklej prawidłowy link do playlisty Spotify."
@@ -1592,6 +1655,12 @@ msgstr "Zmniejsz tempo"
 
 msgid "Increase tempo"
 msgstr "Zwiększ tempo"
+
+msgid "Tempo fade"
+msgstr "Czas zmiany tempa"
+
+msgid "Pitch fade"
+msgstr "Czas zmiany tonacji"
 
 msgid "Lower pitch"
 msgstr "Obniż tonację"
@@ -1841,3 +1910,75 @@ msgstr "Przesuń w bok, aby zobaczyć pozostałe pasma"
 
 msgid "The curve shows the filter response before clipping. Loud peaks may still distort."
 msgstr "Krzywa pokazuje działanie filtra przed ograniczeniem sygnału. Głośne szczyty nadal mogą ulec zniekształceniu."
+
+msgid "Auto transition"
+msgstr "Przejście automatyczne"
+
+msgid "Track 1 · Current"
+msgstr "Utwór 1 · Aktualny"
+
+msgid "Track 2 · Next"
+msgstr "Utwór 2 · Następny"
+
+msgid "At zero, effects change immediately."
+msgstr "Przy 0,00 s zmiana efektu jest natychmiastowa."
+
+msgid "Overlap {0} s"
+msgstr "Nakładanie {0} s"
+
+msgid "Overlap duration"
+msgstr "Czas nakładania utworów"
+
+msgid "Live mix · relative power"
+msgstr "Miks na żywo · udział mocy"
+
+msgid "Mix preview · relative power"
+msgstr "Podgląd miksu · udział mocy"
+
+msgid "No overlap"
+msgstr "Bez nakładania utworów"
+
+msgid "This audio server fades tracks one after the other."
+msgstr "Serwer audio najpierw wycisza jeden utwór, potem wprowadza drugi."
+
+msgid "Preparing the next track…"
+msgstr "Przygotowywanie kolejnego utworu…"
+
+msgid "Mixing tracks"
+msgstr "Trwa miksowanie utworów"
+
+msgid "Transition in progress"
+msgstr "Trwa przejście między utworami"
+
+msgid "Starting the transition…"
+msgstr "Uruchamianie przejścia…"
+
+msgid "Play a track to start a transition."
+msgstr "Odtwórz utwór, aby rozpocząć przejście."
+
+msgid "Play a track with a fixed duration to use transitions."
+msgstr "Włącz utwór o określonej długości, aby użyć przejścia."
+
+msgid "Resume playback to start a transition."
+msgstr "Wznów odtwarzanie, aby rozpocząć przejście."
+
+msgid "Waiting for the player to confirm the current track."
+msgstr "Oczekiwanie na potwierdzenie odtwarzanego utworu."
+
+msgid "Turn off single-track repeat to start a transition."
+msgstr "Wyłącz powtarzanie jednego utworu, aby rozpocząć przejście."
+
+msgid "Add another track to the queue."
+msgstr "Dodaj kolejny utwór do kolejki."
+
+msgid "Queue a track with a fixed duration."
+msgstr "Dodaj do kolejki utwór o określonej długości."
+
+msgid "Play full tracks without an end marker to mix them."
+msgstr "Aby połączyć utwory, odtwórz je bez ustawionego czasu zakończenia."
+
+msgid "Shorten the overlap or queue a longer track."
+msgstr "Skróć czas nakładania albo dodaj dłuższy utwór do kolejki."
+
+msgid "Queue a track that starts from the beginning."
+msgstr "Dodaj do kolejki utwór odtwarzany od początku."

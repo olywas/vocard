@@ -8,7 +8,7 @@ from pathlib import Path
 from time import monotonic, monotonic_ns, time
 from uuid import uuid4
 
-from audio_cadence import PROC_NET, SECOND, _cgroup_path, _number, _resource_text
+from audio_cadence import PROC_NET, SECOND, SENDER_COMM, _cgroup_path, _lavalink_pid, _number, _resource_text, _sender_stat
 
 LOG = logging.getLogger("vocard")
 SAMPLE_SECONDS = 1.0
@@ -129,10 +129,108 @@ def _bot_metrics(node, now, voice_max_age_ms):
     return metrics
 
 
+class _SenderSchedule:
+    """Linux schedstat deltas for the external sender or Java's fallback worker pool."""
+    def __init__(self):
+        pid = _lavalink_pid()
+        self.root = PROC / pid / "task" if pid else None
+        self.workers = ()
+        self.helpers = ()
+        self.active_worker = None
+        self.refresh = self.helper_refresh = 0
+        self.last = None
+
+    @staticmethod
+    def _sender(task):
+        return _resource_text(task, "comm").strip() == SENDER_COMM
+
+    def _helpers(self, now):
+        if now < self.helper_refresh and all(
+            (stat := _sender_stat(task, only_helper=True)) is not None and stat[0] == started
+            for task, started in self.helpers
+        ):
+            return self.helpers
+        self.helper_refresh = now + 2 * SECOND
+        # Any Java thread can fork the helper, so use process entries in this namespace.
+        found = []
+        try:
+            for process in PROC.iterdir():
+                pid = process.name
+                if len(pid) > 10 or not _number(pid):
+                    continue
+                task = process / "task" / pid
+                if (stat := _sender_stat(task, only_helper=True)) is not None:
+                    found.append((task, stat[0]))
+        except OSError:
+            return ()
+        return tuple(sorted(found))
+
+    def _java_workers(self, now):
+        if now >= self.refresh:
+            self.refresh = now + 5 * SECOND
+            try:
+                self.workers = tuple(sorted(task for task in self.root.iterdir() if self._sender(task)))
+            except OSError:
+                self.workers = ()
+            if self.workers:
+                self.refresh = now + 30 * SECOND
+        return self.workers
+
+    def sample(self, now, playing):
+        previous, self.last = self.last, None
+        self.active_worker = None
+        if not playing or self.root is None:
+            return {}
+        helpers = self._helpers(now)
+        if helpers != self.helpers:
+            previous = None
+            self.refresh = 0
+        self.helpers = helpers
+        if len(helpers) > 1:
+            return {}
+        workers = (helpers[0][0],) if helpers else self._java_workers(now)
+        if not workers:
+            return {}
+        counters = {}
+        for task in workers:
+            if not helpers and not self._sender(task):
+                self.refresh = 0
+                return {}
+            parts = _resource_text(task, "schedstat").split()
+            if len(parts) != 3 or any(len(p) > 20 or _number(p) is None for p in parts):
+                return {}
+            counters[task] = tuple(map(int, parts))
+        self.last = now, counters
+        if helpers:
+            self.active_worker = workers[0]
+        if previous is None or previous[1].keys() != counters.keys():
+            return {}
+        then, before = previous
+        if not 0 < now - then <= 3 * SECOND:
+            return {}
+        totals = [0, 0, 0]
+        scheduled = []
+        for task, values in counters.items():
+            for i, count in enumerate(values):
+                delta = count - before[task][i]
+                if delta < 0:
+                    return {}
+                totals[i] += delta
+            if values != before[task]:
+                scheduled.append(task)
+        # A single wakeup need not come from active playback.
+        if len(scheduled) == 1 and totals[2] >= 2:
+            self.active_worker = scheduled[0]
+        run, wait, slices = totals
+        return dict(sender_interval_ms=(now - then) / 1e6, sender_run_ms=run / 1e6,
+                    sender_wait_ms=wait / 1e6, sender_slices=slices)
+
+
 class _Sampler:
     def __init__(self, cadence):
         self.cadence = cadence
         self.system = None
+        self.sender = _SenderSchedule()
         self.version = os.getenv("VOCARD_RELEASE", "dev")
         self.next_warning = {}
         self.next_memory = 0
@@ -145,6 +243,7 @@ class _Sampler:
                 self.system = _SystemSampler(PROC_NET / "dev", _cgroup_path())
             now = monotonic_ns()
             metrics.update(self.system.sample(now))
+            metrics.update(self.sender.sample(now, metrics.get("playing")))
             if now >= self.next_memory:
                 self.next_memory = now + MEMORY_INTERVAL
                 detail = _memory_breakdown(self.system.cgroup)
@@ -152,6 +251,8 @@ class _Sampler:
                     fields = " ".join(f"{key}=%s" for key in detail)
                     LOG.info("AUDIO_MEMORY version=%s component=audio stage=system playing=%s memory_bytes=%s " + fields,
                              self.version, metrics.get("playing"), metrics.get("memory_bytes"), *detail.values())
+            if self.cadence is not None:
+                self.cadence.set_sender_worker(self.sender.active_worker, now)
         except Exception as error:
             self.warn("system", error)
         if metrics.get("playing"):

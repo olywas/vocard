@@ -192,10 +192,20 @@ class Track {
         }
         this.isStream = object.isStream;
         this.length = Number(object.length);
+        this.position = Number(object.position ?? 0);
         this.trackId = object.trackId;
         this.uri = object.uri;
         this.requester = requester;
     }
+}
+
+// Queue bounds set by /play live outside the encoded Lavalink track.
+function decodeQueueTrack(id, requester, bounds) {
+    const track = decode(id, requester);
+    if (bounds?.isSeekable === false) track.isSeekable = false;
+    if (bounds?.startMs > 0) track.startMs = bounds.startMs;
+    if (bounds?.endMs > 0) track.endMs = bounds.endMs;
+    return track;
 }
 
 class Bot {
@@ -290,6 +300,31 @@ class CurrentArtistPortrait {
     }
 }
 
+function normalizedRadioSong(song) {
+    if (!song || ![song.stationId, song.station, song.artist, song.title].every(value =>
+        typeof value === "string" && value.trim())) return null;
+    return { stationId: song.stationId, station: song.station.trim(), artist: song.artist.trim(), title: song.title.trim() };
+}
+
+function updateRadioPlayback(player, data, playbackId) {
+    player.radioPlaybackId = typeof playbackId === "string" && playbackId ? playbackId : null;
+    player.radioTrackId = player.radioPlaybackId ? player.currentTrack?.trackId : null;
+    player.radioStationId = undefined;
+    if (Object.hasOwn(data, "radioStationId")) {
+        player.radioStationId = player.radioPlaybackId && typeof data.radioStationId === "string" ? data.radioStationId : null;
+    }
+    updateRadioMetadata(player, data);
+}
+
+function updateRadioMetadata(player, data) {
+    player.radioNow = player.radioPlaybackId ? normalizedRadioSong(data.radioNow) : null;
+    const ref = data.radioError;
+    player.radioError = player.radioPlaybackId && typeof ref === "string" && ref.length === 32 && /^[a-f0-9]+$/.test(ref) ? ref : null;
+    if (Array.isArray(data.radioRecent)) {
+        player.radioRecent = data.radioRecent.map(normalizedRadioSong).filter(Boolean).slice(0, 12);
+    }
+}
+
 const methods = {
     closeConnection: function (player, data) {
         updateWarningBar(true);
@@ -357,10 +392,7 @@ const methods = {
             ...(data.tracks
                 .map((track) => {
                     try {
-                        return decode(
-                            track?.trackId,
-                            player.users[track?.requesterId]
-                        );
+                        return decodeQueueTrack(track?.trackId, player.users[track?.requesterId], track);
                     } catch (error) {
                         console.error(
                             `Failed to decode track id ${track?.trackId}: ${error}`
@@ -372,6 +404,7 @@ const methods = {
         );
         player.isDJ = data?.isDj;
         player.updateCurrentQueuePos(data?.currentQueuePosition);
+        updateRadioPlayback(player, data, data.isPlaying === false ? null : data.playbackId);
         player.isPaused = data?.isPaused;
         player.currentPosition = data?.currentPosition;
         if (data.isPlaying) player.library?.remember(player.currentTrack);
@@ -393,6 +426,10 @@ const methods = {
             ghostClass: "sortable-ghost",
             chosenClass: "sortable-chosen",
             disabled: !data?.isDj,
+            filter: ".queue-row-controls",
+            preventOnFilter: false,
+            onStart: () => removeContextMenu(),
+            onMove: ({ to }) => to.getAttribute("aria-busy") !== "true",
 
             onEnd: function (evt) {
                 let index = evt.oldIndex + 1;
@@ -430,6 +467,7 @@ const methods = {
 
     trackUpdate: function (player, data) {
         let track = player.updateCurrentQueuePos(data["currentQueuePosition"]);
+        updateRadioPlayback(player, data, track && track.trackId === data.trackId ? data.playbackId : null);
         player.isPaused = data["isPaused"];
         player.currentPosition = data.currentPosition ?? 0;
         player.updateTime();
@@ -440,11 +478,23 @@ const methods = {
         }
     },
 
+    radioMetadata: function (player, data) {
+        if (!player.guildId || data.guildId !== player.guildId || !player.radioPlaybackId ||
+            data.playbackId !== player.radioPlaybackId) return;
+        const station = player.currentRadioStation();
+        const stationId = Object.hasOwn(data, "radioStationId") ? data.radioStationId : station?.id;
+        if (!station || (stationId !== null && stationId !== station.id) ||
+            (data.radioNow != null && data.radioNow.stationId !== stationId)) return;
+        if (stationId === null) updateRadioPlayback(player, data, null);
+        else updateRadioMetadata(player, data);
+        player.updateTrackDetails();
+    },
+
     addTrack: function (player, data) {
         let tracks = data.tracks
-            .map((trackId) => {
+            .map((trackId, index) => {
                 try {
-                    return decode(trackId, player.users[data?.requesterId]);
+                    return decodeQueueTrack(trackId, player.users[data?.requesterId], data.trackBounds?.[index]);
                 } catch (error) {
                     console.error(
                         `Failed to decode track id ${trackId}: ${error}`
@@ -619,7 +669,7 @@ const methods = {
 
         const decodedTrack = (track) => {
             try {
-                return decode(track?.trackId, player.users[track?.requesterId]);
+                return decodeQueueTrack(track?.trackId, player.users[track?.requesterId], track);
             } catch (error) {
                 console.error(
                     `Failed to decode track id ${track?.trackId}: ${error}`
@@ -658,11 +708,12 @@ const methods = {
 
     removeTrack: function (player, data) {
         const indexes = data.indexes;
-        const firstTrackId = data.firstTrackId;
-
-        if (player.queue.at(indexes[0]).trackId !== firstTrackId) {
-            player.send({ op: "initPlayer" });
+        if (!Array.isArray(indexes) || !indexes.length || indexes.some((index, i) =>
+            !Number.isInteger(index) || index < 0 || index >= player.queue.length ||
+            (i > 0 && index <= indexes[i - 1])) || player.queue[indexes[0]]?.trackId !== data.firstTrackId) {
+            return player.send({ op: "initPlayer" });
         }
+        const firstTrackTitle = player.queue[indexes[0]].title;
 
         for (let i = indexes.length - 1; i >= 0; i--) {
             player.queue.splice(indexes[i], 1);
@@ -671,7 +722,7 @@ const methods = {
         if (indexes.length == 1) {
             var msg = formatString(
                 localeTexts.removeTrack,
-                decode(firstTrackId).title
+                firstTrackTitle
             );
         } else {
             var msg = formatString(localeTexts.removeMultiple, indexes.length);
@@ -720,6 +771,11 @@ const methods = {
         if (Number.isSafeInteger(data.syncedAt)) {
             if (playlist.syncedAt > data.syncedAt) return;
             playlist.syncedAt = data.syncedAt;
+        }
+        if (isSpotifyOnlinePlaylist(playlist)) {
+            for (const key of ["spotifyOwnerName", "spotifyOwnerUrl", "importedByName"]) {
+                if (typeof data[key] === "string") playlist[key] = data[key];
+            }
         }
         playlist.tracksVersion = typeof data.tracksVersion === "string" && PLAYLIST_TRACK_VERSION.test(data.tracksVersion)
             ? data.tracksVersion : undefined;
@@ -1069,6 +1125,11 @@ const methods = {
     },
 
     errorMsg: function (player, data) {
+        if (data.code === "IPC_QUEUE_REMOVE_CHANGED") {
+            player.send({ op: "initPlayer" });
+            const incident = errorReference(data.code, data.reference);
+            return player.tm.showToast("error", `${localeTexts.queueRemoveChanged} (${incident})`);
+        }
         player.tm.showToast(data["level"], data["msg"]);
     },
 };
@@ -1129,6 +1190,12 @@ class Player {
     handleMessage(msg) {
         const data = JSON.parse(msg);
         const op = data.op;
+        if (op === "updateFilter" && data.type === "transitionClock") {
+            if (data.guildId === this.guildId) this.dj?.receiveClock(data);
+            return;
+        }
+        if (op === "radioMetadata") return methods.radioMetadata(this, data);
+        if (op === "trackUpdate" && data.guildId && data.guildId !== this.guildId) return;
         const validMethods = Object.keys(methods);
 
         if (validMethods.includes(op)) {
@@ -1154,6 +1221,7 @@ class Player {
         this.users = {};
         this.repeat = "off";
         this.currentTrack = null;
+        updateRadioPlayback(this, { radioRecent: [] }, null);
         this.currentQueuePosition = 0;
         this.currentPosition = 0;
         this.isPaused = false;
@@ -1218,6 +1286,8 @@ class Player {
     }
 
     updateSelectedBot(botId) {
+        const previousBot = this.selectedBot;
+        const previousStation = this.currentRadioStation();
         if (botId == null) {
             this.bots.clear();
             $(".bot-selection .selected .left").html(`<p></p>`);
@@ -1235,6 +1305,10 @@ class Player {
             } else {
                 this.tm.showToast("error", localeTexts.errors.selectBotError);
             }
+        }
+        if (previousBot !== this.selectedBot && (previousStation || this.radioPlaybackId || this.radioRecent?.length)) {
+            updateRadioPlayback(this, { radioStationId: null, radioRecent: [] }, null);
+            this.updateTrackDetails();
         }
         this.updateSelectedBotView();
         this.search?.connectionChanged();
@@ -1312,9 +1386,11 @@ class Player {
         let playlistSelector = $("#playlist-selector");
         playlistSelector.empty();
         Object.entries(this.playlists).forEach(([key, value]) => {
+            const importer = isSpotifyOnlinePlaylist(value) ? spotifyPlaylistImporter(value) : "";
             playlistSelector.append(
-                `<div class="menu-btn no-icon" id="menu-playlist-page-${escapeHtml(key)}" data-id="${escapeHtml(key)}">
+                `<div class="menu-btn no-icon${importer ? " has-playlist-importer" : ""}" id="menu-playlist-page-${escapeHtml(key)}" data-id="${escapeHtml(key)}">
                     <p>${escapeHtml(value.name)}</p>
+                    ${importer ? `<p class="playlist-menu-importer" title="${escapeHtml(localeTexts.spotifyImport.importedBy)} · ${escapeHtml(importer)}">Import · ${escapeHtml(importer)}</p>` : ""}
                 </div>`
             );
         });
@@ -1368,33 +1444,41 @@ class Player {
             this.currentTrack?.requester?.avatarUrl || '/static/img/notFound.png'
         );
 
-        const colorThief = new ColorThief();
-        const $img = $("#controller-img").clone();
-
-        $(".main-grid-container").css("box-shadow", ``);
-        if (this.currentTrack && this.currentTrack.source == "spotify") {
-            $img[0].crossOrigin = "anonymous";
-
-            $img.on("load", function () {
-                const dominantColor = colorThief.getColor(this);
-                let adjustedColor = dominantColor;
-
-                if (
-                    preferences.getItem("theme") != "light" &&
-                    !isDarkColor(dominantColor)
-                ) {
-                    adjustedColor = darkenColor(dominantColor, 0.3); // Darken by 30%
-                }
-
-                const rgbString = `rgba(${adjustedColor.join(",")}, 0.6)`;
-                $(".main-grid-container").css({
-                    "box-shadow": `inset 0 -90px 30px ${rgbString}`,
-                });
-            });
-        }
-
+        this.updateSpotifyArtworkColor();
         this.updateQueueList();
         return this.currentTrack;
+    }
+
+    updateSpotifyArtworkColor() {
+        const grid = $(".main-grid-container");
+        grid.css("box-shadow", "");
+        this.spotifyColorImage = null;
+        const track = this.currentTrack;
+        if (track?.source !== "spotify") return;
+        const src = imageUrl(track.artworkUrl);
+        if (!src || src === "/static/img/notFound.png") return;
+
+        const image = new Image();
+        this.spotifyColorImage = image;
+        image.crossOrigin = "anonymous";
+        image.referrerPolicy = "no-referrer";
+        image.onload = () => {
+            if (this.spotifyColorImage !== image || this.currentTrack !== track || !image.naturalWidth || !image.naturalHeight) return;
+            let color;
+            try {
+                color = new ColorThief().getColor(image);
+            } catch {
+                return;
+            }
+            if (!Array.isArray(color) || color.length !== 3 ||
+                color.some(channel => !Number.isInteger(channel) || channel < 0 || channel > 255)) return;
+
+            if (preferences.getItem("theme") !== "light" && !isDarkColor(color)) {
+                color = darkenColor(color, 0.3);
+            }
+            grid.css("box-shadow", `inset 0 -90px 30px rgba(${color.join(",")}, 0.6)`);
+        };
+        image.src = src;
     }
 
     updateInboxList() {
@@ -1440,12 +1524,20 @@ class Player {
     }
 
     updateQueueList() {
+        const queue = document.getElementById("queue");
+        const focusedTrack = document.activeElement?.closest("#queue .track");
+        const focusIndex = focusedTrack ? Array.prototype.indexOf.call(queue.children, focusedTrack) : -1;
         removeContextMenu();
-        $("#queue").html(
+        $("#queue").removeAttr("aria-busy").html(
             this.queue
                 .slice(this.currentQueuePosition + 1)
-                .map((track) => buildQueueTrackHtml(track))
+                .map((track) => buildQueueTrackHtml(track, { upcoming: true, canRemove: this.isDJ }))
+                .join("")
         );
+        if (focusIndex >= 0) {
+            const row = queue.children[Math.min(focusIndex, queue.children.length - 1)];
+            (row?.querySelector(".queue-track-more") ?? queue).focus({ preventScroll: true });
+        }
 
         $("#history-queue").html(
             this.queue
@@ -1505,13 +1597,84 @@ class Player {
         );
     }
 
+    currentRadioStation() {
+        if (this.currentTrack?.source !== "http" || !this.currentTrack.isStream) return null;
+        if (this.radioPlaybackId && this.radioTrackId !== this.currentTrack.trackId) return null;
+        const stations = this.selectedBot?.radioStations ?? [];
+        if (this.radioStationId !== undefined) {
+            return stations.find(station => station.id === this.radioStationId) ?? null;
+        }
+        return stations.find(station => station.trackId === this.currentTrack.trackId) ?? null;
+    }
+
+    updateTrackDetails() {
+        const currentTrack = this.currentTrack;
+        const station = this.currentRadioStation();
+        const song = station && this.radioNow?.stationId === station.id ? this.radioNow : null;
+        const error = station && this.radioError;
+        const title = song?.title ?? station?.name ?? currentTrack?.title ?? "";
+        const artist = song?.artist ?? (station ? "" : currentTrack?.author ?? "");
+        const link = song ? radioSongLink(song) : originalTrackLink(currentTrack);
+        const titleMarkup = title && link ? trackLinkHtml(link, title) : escapeHtml(title);
+        if (titleMarkup !== this.trackTitleMarkup) {
+            this.trackTitleMarkup = titleMarkup;
+            $("#now-playing-title").html(titleMarkup);
+        }
+        const controllerTitleMarkup = song ? titleMarkup : escapeHtml(title);
+        if (controllerTitleMarkup !== this.controllerTitleMarkup) {
+            this.controllerTitleMarkup = controllerTitleMarkup;
+            $("#controller-title").html(controllerTitleMarkup).attr("title", title);
+        }
+        const text = {
+            "#controller-description": artist,
+            "#now-playing-description": artist,
+            "#controller-station": song?.station ?? "",
+            "#now-playing-station": song?.station ?? "",
+            "#now-playing-radio-status": error ? `${localeTexts.radio.metadataFailed} (AUDIO_RADIO_METADATA_FAILED · ${error})` : "",
+        };
+        for (const [selector, value] of Object.entries(text)) {
+            const element = $(selector);
+            if (element.text() !== value) element.text(value);
+        }
+        $("#playback-controller").toggleClass("is-radio", Boolean(station));
+        $("#controller-station").prop("hidden", !song);
+        $("#now-playing-station").prop("hidden", !song);
+        $("#now-playing-radio-status").prop("hidden", !error);
+        const controllerMarkup = controllerTrackLinkHtml(currentTrack);
+        if (controllerMarkup !== this.controllerTrackLinkMarkup) {
+            this.controllerTrackLinkMarkup = controllerMarkup;
+            $("#controller-track-actions").html(controllerMarkup);
+        }
+        const trackMarkup = trackActionsHtml(currentTrack, song, { includeLink: false });
+        if (trackMarkup !== this.trackActionMarkup) {
+            this.trackActionMarkup = trackMarkup;
+            $("#now-playing-track-actions").html(trackMarkup);
+        }
+
+        const recent = station && !this.isPaused && this.isPlaying() ? this.radioRecent : null;
+        if (this.renderedRadioRecent === recent && this.renderedRadioSong === song) return;
+        this.renderedRadioRecent = recent;
+        this.renderedRadioSong = song;
+        const previousSongs = (recent ?? []).filter(entry =>
+            !song || entry.stationId !== song.stationId || entry.artist !== song.artist || entry.title !== song.title);
+        const history = previousSongs.map(song => `<div class="radio-recent-song">
+            <div class="track-info">
+                ${trackLinkHtml(radioSongLink(song), song.title)}
+                <p class="description">${escapeHtml(song.artist)} · ${escapeHtml(song.station)}</p>
+            </div>
+            ${trackActionsHtml(null, song, { includeLink: false })}
+        </div>`).join("");
+        if (history !== this.radioHistoryMarkup) {
+            this.radioHistoryMarkup = history;
+            $("#radio-recent-list").html(history);
+            $("#radio-recent-section").prop("hidden", !history);
+        }
+    }
+
     updateInfo() {
         const currentTrack = this.currentTrack;
+        this.updateTrackDetails();
         const elementsToUpdate = {
-            "#controller-title": currentTrack?.title || "",
-            "#controller-description": currentTrack?.author || "",
-            "#now-playing-title": currentTrack?.title || "",
-            "#now-playing-description": currentTrack?.author || "",
             "#end-time": currentTrack
                 ? currentTrack?.isStream
                     ? "∞"

@@ -21,6 +21,7 @@ class LavalinkRecoveryTests(unittest.IsolatedAsyncioTestCase):
         app.router.add_get("/v4/websocket", self.websocket)
         self.plugins = []
         self.scratch_status = 200
+        self.crossfade_supported = False
         app.router.add_get("/v4/info", self.info)
         app.router.add_get("/v4/vocard/capabilities", self.capabilities)
         app.router.add_patch("/v4/sessions/{session_id}", self.update_session)
@@ -67,12 +68,19 @@ class LavalinkRecoveryTests(unittest.IsolatedAsyncioTestCase):
         return web.json_response({"version": {"semver": "4.3.0"}, "sourceManagers": [], "filters": [], "plugins": self.plugins})
 
     async def capabilities(self, request):
-        return web.json_response({"scratch": True}, status=self.scratch_status)
+        return web.json_response({"scratch": True, "crossfade": self.crossfade_supported}, status=self.scratch_status)
 
     async def test_vinyl_capabilities_detected_on_handshake(self):
         self.plugins = [{"name": "vocard-prefetch", "version": "0.1.0"}]
         await self.node.connect()
         self.assertTrue(self.node._scratch_enabled)
+        self.assertFalse(self.node._crossfade_enabled)
+
+    async def test_native_crossfade_capability_is_detected_on_handshake(self):
+        self.plugins = [{"name": "vocard-prefetch", "version": "0.1.0"}]
+        self.crossfade_supported = True
+        await self.node.connect()
+        self.assertTrue(self.node._crossfade_enabled)
 
     async def test_old_prefetch_plugin_does_not_break_playback(self):
         self.plugins = [{"name": "vocard-prefetch", "version": "0.1.0"}]
@@ -80,6 +88,7 @@ class LavalinkRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.node.connect()
         self.assertTrue(self.node.is_connected)
         self.assertFalse(self.node._scratch_enabled)
+        self.assertFalse(self.node._crossfade_enabled)
 
     async def wait_until(self, predicate):
         async with asyncio.timeout(1):

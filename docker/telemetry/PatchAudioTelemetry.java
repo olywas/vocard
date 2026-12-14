@@ -32,7 +32,8 @@ public final class PatchAudioTelemetry implements Opcodes {
     private static final String FRAME_POLLER = KOE + "AbstractFramePoller";
     private static final String OPUS_POLLER = KOE + "AbstractOpusFramePoller";
     private static final String UDP_POLLER = KOE + "udpqueue/UdpQueueOpusFramePoller";
-    private static final String UDP_WRAPPER = KOE + "udpqueue/QueueManagerPool$UdpQueueWrapper";
+    private static final String UDP_POOL = KOE + "udpqueue/QueueManagerPool";
+    private static final String UDP_WRAPPER = UDP_POOL + "$UdpQueueWrapper";
     private static final String OBSERVE_POLL = "vocardObservePoll";
     private static final String FIRST_POLL = "vocardScheduleFirstPoll";
     private static final String LAST_POLL = "vocardLastPollNs";
@@ -98,7 +99,12 @@ public final class PatchAudioTelemetry implements Opcodes {
                     "observeKoeTransportReady", "(Z)Z"),
                 Hook.observe("pollSingleFrame", "()Z", OPUS_POLLER, "isE2EEReady", "()Z",
                     "observeKoeDaveReady", "(Z)Z")));
+            String pool = "L" + UDP_POOL + ";";
+            String next = "()L" + UDP_WRAPPER + ";";
+            String send = "(L" + NETTY_BUFFER + ";II)V";
             patch(udpqueue, "", UDP_POLLER, output, List.of(
+                new Hook("sendFramePayload", send, UDP_POOL, "getNextWrapper", next,
+                    "vocard/udp/VocardSender", "replace", "(" + pool + "L" + UDP_WRAPPER + ";)L" + UDP_WRAPPER + ";"),
                 Hook.observe("getPollsPerTick", "()I", UDP_WRAPPER, "getRemainingCapacity", "()I",
                     "observeKoeQueueCapacity", "(I)I"),
                 Hook.observe("sendFramePayload", "(L" + NETTY_BUFFER + ";II)V",
@@ -126,6 +132,11 @@ public final class PatchAudioTelemetry implements Opcodes {
             public void visitEnd() {
                 if (type.equals(FRAME_POLLER)) {
                     wrapKoePoll(this);
+                } else if (type.equals(UDP_POLLER)) {
+                    // A connection can retain its poller after disconnect and start it again.
+                    for (String action : List.of("start", "stop", "close")) {
+                        senderLifecycle(this, action);
+                    }
                 }
                 super.visitEnd();
             }
@@ -164,6 +175,10 @@ public final class PatchAudioTelemetry implements Opcodes {
                             if (hook.observeResult) {
                                 super.visitMethodInsn(opcode, owner, call, desc, iface);
                             }
+                            if (hook.target.equals("replace")) {
+                                super.visitVarInsn(ALOAD, 0);
+                                super.visitFieldInsn(GETFIELD, UDP_POLLER, "manager", "L" + UDP_WRAPPER + ";");
+                            }
                             if (hook.target.equals("writeFrame")) {
                                 super.visitVarInsn(ALOAD, 0);
                                 super.visitFieldInsn(GETFIELD, PROVIDER, "this$0", "L" + PLAYER + ";");
@@ -194,6 +209,30 @@ public final class PatchAudioTelemetry implements Opcodes {
         Path destination = output.resolve(path);
         Files.createDirectories(destination.getParent());
         Files.write(destination, writer.toByteArray());
+    }
+
+    private static void senderLifecycle(ClassVisitor writer, String action) {
+        var method = writer.visitMethod(ACC_PUBLIC | ACC_SYNCHRONIZED, action, "()V", null, null);
+        String wrapper = "L" + UDP_WRAPPER + ";";
+        boolean start = action.equals("start");
+        method.visitCode();
+        if (!start) {
+            method.visitVarInsn(ALOAD, 0);
+            method.visitMethodInsn(INVOKESPECIAL, OPUS_POLLER, action, "()V", false);
+        }
+        method.visitVarInsn(ALOAD, 0);
+        method.visitVarInsn(ALOAD, 0);
+        method.visitFieldInsn(GETFIELD, UDP_POLLER, "manager", wrapper);
+        method.visitMethodInsn(INVOKESTATIC, "vocard/udp/VocardSender", start ? "begin" : "end",
+                "(" + wrapper + ")" + wrapper, false);
+        method.visitFieldInsn(PUTFIELD, UDP_POLLER, "manager", wrapper);
+        if (start) {
+            method.visitVarInsn(ALOAD, 0);
+            method.visitMethodInsn(INVOKESPECIAL, OPUS_POLLER, action, "()V", false);
+        }
+        method.visitInsn(RETURN);
+        method.visitMaxs(0, 0);
+        method.visitEnd();
     }
 
     private static void wrapKoePoll(ClassVisitor writer) {

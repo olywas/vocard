@@ -204,7 +204,8 @@ public final class VocardScratchCheck {
             var controller = new TrackPrefetchPlugin.PrepareController(server, wrapped);
             var loopback = stub(HttpServletRequest.class, method -> method.equals("getRemoteAddr") ? "127.0.0.1" : null);
             var external = stub(HttpServletRequest.class, method -> method.equals("getRemoteAddr") ? "192.0.2.1" : null);
-            require(Map.of("scratch", true).equals(controller.capabilities(loopback).getBody()),
+            require(controller.capabilities(loopback).getBody() instanceof Map<?, ?> capabilities &&
+                    Boolean.TRUE.equals(capabilities.get("scratch")),
                     "Scratch capability missing");
             require(controller.capabilities(external).getStatusCode().value() == 403,
                     "Capabilities exposed outside of loopback");

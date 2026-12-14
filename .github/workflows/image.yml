@@ -36,6 +36,10 @@ jobs:
           node tests/check-render.cjs
           node tests/check-session.cjs
           node --test tests/check-search-load.cjs
+      - name: Verify the voice packet scheduler on loopback
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/vocard-udp" docker/udp/pacer.c
+          python3 docker/udp/test_pacer.py "$RUNNER_TEMP/vocard-udp"
       - name: Build once for Linux amd64
         run: |
           docker build --platform linux/amd64 --tag vocard:check \

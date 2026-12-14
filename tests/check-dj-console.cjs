@@ -18,7 +18,7 @@ const dj = vm.runInNewContext(source + "\n" + playerSource + `\n;({
     writes: typeof DjWrites === "undefined" ? null : DjWrites,
     next: typeof djNextTrack === "undefined" ? null : djNextTrack,
     console: typeof DjConsole === "undefined" ? null : DjConsole,
-    effects: typeof djEffectGroups === "undefined" ? null : djEffectGroups,
+    effects: typeof djEffectOrder === "undefined" ? null : djEffectOrder,
     effectChange: typeof djEffectChange === "undefined" ? null : djEffectChange,
     seekTo: Player.prototype.seekTo,
 })`, {
@@ -26,7 +26,33 @@ const dj = vm.runInNewContext(source + "\n" + playerSource + `\n;({
     clearTimeout(id) { timers.delete(id) },
     performance: { now: () => 10_000 },
     msToReadableTime: position => `${position} ms`,
-    localeTexts: { effects: { tags: {} } },
+    document: { createElement: effectElement },
+    capitalize: text => text,
+    localeTexts: {
+        effects: { tags: {
+            karaoke: "Karaoke", eightD: "8D", tremolo: "Tremolo", vibrato: "Vibrato",
+            rotation: "Rotation", nightcore: "Nightcore", vaporwave: "Vaporwave",
+            distortion: "Distortion", lowpass: "Low-pass",
+        } },
+        dj: {
+            overlapTime: "Overlap {0} s",
+            overlapDuration: "Overlap duration",
+            fadeOut: "Fade out {0} s",
+            fadeIn: "Fade in {0} s",
+            transitionDuration: "Transition duration",
+            transitionQueue: "Add another track to the queue.",
+            transitionLive: "Play a track with a fixed duration to use transitions.",
+            transitionOffset: "Queue a track that starts from the beginning.",
+            transitionMixing: "Mixing tracks",
+            transitionOverlap: "Mix power",
+            transitionPreview: "Mix preview",
+            transitionCut: "No overlap",
+            transitionPreparing: "Preparing the next track…",
+            transitionPlay: "Play a track to start a transition.",
+            effectImmediate: "Immediately",
+        },
+    },
+    formatString: (template, value) => template.replace("{0}", value),
     preferences: {
         getItem: key => storageAvailable ? stored.get(key) ?? null : null,
         setItem: (key, value) => { if (storageAvailable) stored.set(key, value) },
@@ -309,6 +335,7 @@ test("a stale queued command is discarded when playback is no longer available",
 
 function makeDeck(messages) {
     const deck = Object.create(dj.console.prototype)
+    deck.effectTimeNumber = new Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     deck.player = { guildId: "guild", isConnected: true, isDJ: true, currentTrack: { trackId: "one", length: 60_000 } }
     deck.ready = true
     deck.cues = new dj.cues()
@@ -316,6 +343,329 @@ function makeDeck(messages) {
     deck.syncPlayback()
     return deck
 }
+
+function graphPart() {
+    const attrs = {}, props = {}
+    return {
+        attrs, props, dataset: {},
+        setAttribute: (key, value) => { attrs[key] = value },
+        removeAttribute: key => { delete attrs[key] },
+        style: { setProperty: (key, value) => { props[key] = value } },
+    }
+}
+
+function makeTransitionDeck(messages = []) {
+    const deck = makeDeck(messages)
+    deck.player.currentTrack.title = "Original"
+    deck.player.queue = [deck.currentTrack, { trackId: "two", title: "Next", length: 60_000 }]
+    deck.player.currentQueuePosition = 0
+    deck.page = { dataset: { djUser: "test" }, addEventListener() {} }
+    deck.bands = []
+    deck.knobs = []
+    deck.durationNumber = new Intl.NumberFormat("pl", { maximumFractionDigits: 2 })
+    const listeners = new Map()
+    const parts = {}
+    deck.nodes = new Proxy(parts, { get: (target, key) => {
+        if (!Object.hasOwn(target, key)) {
+            target[key] = { ...graphPart(), addEventListener: (type, cb) => listeners.set(`${key}:${type}`, cb) }
+        }
+        return target[key]
+    } })
+    deck.renderCover = (cover, track) => { cover.hidden = !track }
+    deck.render = () => deck.renderTransition()
+    deck.showIssue = () => {}
+    deck.update = (state, op = "updateFilter") => deck.receive({
+        op, playbackId: "one-1", mixer: {}, capabilities: { crossfade: true },
+        transition: { active: false, crossfade: true, duration: 8, enabled: false, ...state },
+    })
+    deck.event = (key, type) => listeners.get(`${key}:${type}`)({ target: deck.nodes[key] })
+    return deck
+}
+
+test("crossfade eligibility matches clipped tracks, tempo, and live slider changes", () => {
+    const deck = makeTransitionDeck()
+    deck.update({}, "initPlayer")
+    assert.equal(deck.canTransition(), true)
+    const next = deck.player.queue[1]
+    next.isSeekable = false
+    assert.equal(deck.transitionReason(), "transitionFinite")
+    delete next.isSeekable
+    next.endMs = 45_000
+    assert.equal(deck.transitionReason(), "transitionClip")
+    deck.render()
+    assert.equal(deck.nodes["transition-now"].disabled, true)
+    assert.equal(deck.nodes.graph.dataset.mode, "cut")
+    delete next.endMs
+    deck.receive({ op: "trackUpdate", playbackId: "one-1", trackId: "one", currentEndMs: 42_000 })
+    assert.equal(deck.transitionReason(), "transitionClip")
+    deck.receive({ op: "trackUpdate", playbackId: "one-1", trackId: "one", currentEndMs: 0 })
+    next.startMs = 200
+    assert.equal(deck.transitionReason(), "transitionOffset")
+    delete next.startMs
+    next.length = 12_020
+    deck.receive({ op: "updateFilter", playbackTempo: 1.5 })
+    assert.equal(deck.transitionReason(), "transitionShort")
+    deck.previewDuration = 7.99
+    assert.equal(deck.canTransition(), true)
+    deck.previewDuration = 8
+    next.length = 12_021
+    assert.equal(deck.canTransition(), true)
+    deck.nodes.graph.closest = () => ({ classList: { toggle() {} } })
+    deck.showGraph(false)
+    assert.ok(!deck.nodes["transition-now"].hidden)
+})
+
+test("the collapsed graph explains the empty queue and reopens with the automatic preview", () => {
+    const messages = []
+    const deck = makeTransitionDeck(messages)
+    deck.nodes.graph.hidden = true
+    deck.player.queue.pop()
+    try {
+        deck.update({}, "initPlayer")
+        deck.bind()
+        assert.equal(deck.nodes["transition-status"].textContent, "Add another track to the queue.")
+        assert.equal(deck.nodes["transition-now"].disabled, true)
+        assert.equal(deck.nodes["transition-enabled"].disabled, false)
+        deck.nodes["transition-enabled"].checked = true
+        deck.event("transition-enabled", "change")
+        assert.equal(messages[0].enabled, true)
+        deck.nodes.graph.hidden = false
+        deck.render()
+        assert.equal(deck.nodes.graph.dataset.mode, "mix")
+        assert.match(deck.nodes["envelope-in"].attrs.d, / C/)
+        assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 8 s")
+        assert.equal(deck.nodes.graph.dataset.phase, undefined)
+    } finally { deck.writes.reset() }
+})
+
+test("turning automation off removes the overlap until a manual mix actually starts", () => {
+    const deck = makeTransitionDeck()
+    deck.update({ enabled: true }, "initPlayer")
+    assert.equal(deck.nodes.graph.dataset.mode, "mix")
+    assert.equal(deck.nodes["graph-note"].textContent, "Mix preview")
+    deck.update({ enabled: false })
+    assert.equal(deck.nodes.graph.dataset.mode, "cut")
+    assert.equal(deck.nodes["mix-duration"].hidden, true)
+    assert.equal(deck.nodes["graph-note"].textContent, "No overlap")
+    assert.equal(deck.nodes["transition-now"].disabled, false)
+    const cut = () => ["out", "in"].map(key => deck.nodes[`envelope-${key}`].attrs.d)
+    const paths = cut()
+    assert.ok(paths.every(path => /^M[\d.]+ [\d.]+ H[\d.]+$/.test(path)))
+    assert.ok(+paths[0].split("H")[1] < +paths[1].slice(1).split(" ")[0])
+    deck.previewDuration = 1.15
+    deck.render()
+    assert.deepEqual(cut(), paths)
+    deck.update({ active: true, phase: "preparing" })
+    assert.equal(deck.nodes["mix-duration"].hidden, true)
+    deck.update({ active: true, phase: "mix", phaseDurationMs: 1200, elapsedMs: 500 })
+    assert.equal(deck.nodes.graph.dataset.mode, "mix")
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 1,2 s")
+    deck.update({})
+    assert.equal(deck.nodes.graph.dataset.mode, "cut")
+    assert.deepEqual(cut(), paths)
+})
+
+test("curve coordinates follow the rendered plot and meet at equal power", () => {
+    const deck = makeTransitionDeck()
+    const svg = deck.nodes.envelope
+    for (const [width, height] of [[315, 80], [1248, 118], [2051, 142]]) {
+        Object.assign(svg, {clientWidth: width, clientHeight: height})
+        deck.update({ enabled: true }, "initPlayer")
+        assert.equal(svg.attrs.viewBox, `0 0 ${width} ${height}`)
+        const {start, end} = deck.activeEnvelope
+        assert.ok(Math.abs((end - start) / width - 2 / 3) < 1e-6)
+        for (const key of ["out","in"]) {
+            const path = deck.nodes[`envelope-${key}`].attrs.d
+            assert.match(path, / C/)
+            assert.ok(path.includes(` ${width / 2} ${height / 2} `))
+        }
+    }
+})
+
+test("the crossfade preview follows its duration even on live radio with no queue", () => {
+    const deck = makeTransitionDeck()
+    deck.player.currentTrack.isStream = true
+    deck.player.queue.pop()
+    deck.update({enabled:true}, "initPlayer")
+    assert.equal(deck.transitionReason(), "transitionLive")
+    assert.equal(deck.nodes["transition-status"].textContent, "Play a track with a fixed duration to use transitions.")
+    assert.equal(deck.nodes["transition-now"].disabled, true)
+    assert.equal(deck.nodes.graph.dataset.mode, "mix")
+    const previousPath = deck.nodes["envelope-in"].attrs.d
+    assert.match(previousPath, / C/)
+    deck.previewDuration = 2.31
+    deck.render()
+    assert.notEqual(deck.nodes["envelope-in"].attrs.d, previousPath)
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 2,31 s")
+    assert.equal(deck.nodes.graph.dataset.phase, undefined)
+    deck.update({enabled:false})
+    assert.equal(deck.nodes.graph.dataset.mode, "cut")
+    assert.equal(deck.nodes["mix-duration"].hidden, true)
+})
+
+test("a legacy server shows sequential fades in the preview even without a second track", () => {
+    const deck = makeTransitionDeck()
+    deck.player.queue.pop()
+    deck.update({crossfade:false,enabled:true})
+    assert.equal(deck.nodes.graph.dataset.mode, "sequential")
+    assert.equal(deck.nodes["mix-duration"].hidden, true)
+    assert.equal(deck.nodes["fade-in"].hidden, false)
+})
+
+test("duration dragging changes the overlap width immediately and commits hundredths once", () => {
+    const messages = []
+    const deck = makeTransitionDeck(messages)
+    try {
+        deck.update({enabled:true}, "initPlayer")
+        deck.bind()
+        const oldWidth = deck.activeEnvelope.end - deck.activeEnvelope.start
+        deck.nodes.duration.value = "2.31"
+        deck.event("duration", "input")
+        assert.equal(messages.length, 0)
+        assert.equal(deck.nodes["duration-value"].textContent, "2,31 s")
+        assert.ok(deck.activeEnvelope.end - deck.activeEnvelope.start < oldWidth)
+        assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 2,31 s")
+        deck.event("duration", "change")
+        assert.equal(messages.length, 1)
+        assert.equal(messages[0].duration, 2.31)
+    } finally { deck.writes.reset() }
+})
+
+test("mix uses the shortened engine duration, equal-power gains and corrected progress", () => {
+    const deck = makeTransitionDeck()
+    deck.update({}, "initPlayer")
+    deck.update({ active: true, phase: "preparing", phaseDurationMs: 2000, elapsedMs: 0 })
+    assert.equal(deck.nodes["transition-status"].textContent, "Preparing the next track…")
+    deck.update({ active: true, phase: "mix", phaseDurationMs: 2000, elapsedMs: 1000 })
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 2 s")
+    assert.equal(deck.nodes["duration-value"].textContent, "8 s")
+    // Display the squared gains of the two channels. Midpoint = 50% power each.
+    assert.equal(deck.nodes.graph.props["--dj-out-y"], "50%")
+    assert.equal(deck.nodes.graph.props["--dj-in-y"], "50%")
+    assert.equal(deck.nodes.graph.props["--dj-playhead"], "50%")
+    deck.update({ active: true, phase: "mix", phaseDurationMs: 1000, elapsedMs: 750 })
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 1 s")
+    assert.equal(deck.nodes.graph.props["--dj-playhead"], "55%")
+    deck.update({})
+    assert.equal(deck.nodes.graph.dataset.phase, undefined)
+})
+
+test("an active mix follows the engine when the next track loses preview eligibility", () => {
+    const deck = makeTransitionDeck()
+    deck.player.queue[1].length = 11_000
+    deck.update({ enabled: true }, "initPlayer")
+    assert.equal(deck.nodes.graph.dataset.mode, "mix")
+    const transition = { active: true, crossfade: true, enabled: true, phase: "mix", duration: 8,
+        phaseDurationMs: 2000, elapsedMs: 1000, playbackId: "one-1", targetTrackId: "two", targetQueuePosition: 2 }
+    deck.receive({ op: "updateFilter", transition, playbackTempo: 1.5 })
+    assert.equal(deck.nodes.graph.dataset.phase, "mix")
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 2 s")
+    assert.equal(deck.nodes.graph.props["--dj-playhead"], "50%")
+    deck.receive({ op: "updateFilter", playbackTempo: 1.5,
+        transition: { active: false, crossfade: true, enabled: true, duration: 8 } })
+    assert.equal(deck.nodes.graph.dataset.mode, "mix")
+})
+
+test("legacy sequential transitions accept finite tracks without seeking support", () => {
+    const deck = makeTransitionDeck()
+    deck.player.queue[0].isSeekable = false
+    deck.player.queue[1].isSeekable = false
+    deck.update({ crossfade: false, enabled: true }, "initPlayer")
+    assert.equal(deck.canTransition(), true)
+    assert.equal(deck.canSeek, false)
+    assert.equal(deck.nodes.graph.dataset.mode, "sequential")
+    deck.update({ crossfade: false, enabled: true, active: true, phase: "out", phaseDurationMs: 4000, elapsedMs: 2000 })
+    assert.equal(deck.nodes.graph.dataset.phase, "out")
+    assert.equal(deck.nodes["fade-out"].textContent, "Fade out 4 s")
+    assert.equal(deck.nodes.graph.props["--dj-playhead"], "33.33%")
+})
+
+test("a native transition reports the offset of the queued track while legacy allows it", () => {
+    const deck = makeTransitionDeck()
+    deck.player.queue[1].position = 5000
+    deck.update({}, "initPlayer")
+    assert.equal(deck.nodes["transition-status"].textContent, "Queue a track that starts from the beginning.")
+    assert.equal(deck.canTransition(), false)
+    deck.update({ crossfade: false })
+    assert.equal(deck.nodes.duration.attrs["aria-label"], "Transition duration")
+    assert.equal(deck.canTransition(), true)
+})
+
+test("an idle player can preview the setting without starting a transition", () => {
+    const deck = makeTransitionDeck()
+    deck.receive({ op: "initPlayer", isPlaying: false, mixer: {},
+        transition: { active: false, crossfade: true, duration: 4, enabled: true } })
+    assert.equal(deck.nodes["transition-status"].textContent, "Play a track to start a transition.")
+    assert.equal(deck.nodes["transition-now"].disabled, true)
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 4 s")
+})
+
+test("the playhead advances between server updates and reduced motion stops frame scheduling", () => {
+    const deck = makeTransitionDeck()
+    let frame = null
+    const motion = { matches: false }
+    const view = {
+        matchMedia: () => motion,
+        requestAnimationFrame: callback => { frame = callback; return 1 },
+        cancelAnimationFrame: () => { frame = null },
+    }
+    const graph = deck.nodes.graph
+    graph.ownerDocument = { defaultView: view }
+    deck.update({}, "initPlayer")
+    deck.update({ active: true, phase: "mix", phaseDurationMs: 2000, elapsedMs: 500 })
+    assert.equal(graph.props["--dj-playhead"], "41.67%")
+    frame(10_500)
+    assert.equal(graph.props["--dj-playhead"], "50%")
+    motion.matches = true
+    deck.update({ active: true, phase: "mix", phaseDurationMs: 2000, elapsedMs: 1500 })
+    assert.equal(graph.props["--dj-playhead"], "58.33%")
+    assert.equal(frame, null)
+})
+
+test("a stale or stalled mix clock cannot silently advance the playhead", () => {
+    const deck = makeTransitionDeck()
+    let frame
+    const graph = deck.nodes.graph
+    graph.ownerDocument = { defaultView: {
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: cb => { frame = cb; return 1 },
+        cancelAnimationFrame: () => { frame = null },
+    } }
+    deck.update({}, "initPlayer")
+    deck.update({ active: true, phase: "mix", phaseDurationMs: 2000, elapsedMs: 500,
+        playbackId: "one-1", clockWindowMs: 450 })
+    const tick = frame
+    frame = null // requestAnimationFrame callbacks fire once
+    tick(13_000)
+    assert.equal(graph.props["--dj-playhead"], "49.17%")
+    assert.equal(frame, null)
+    deck.receiveClock({ playbackId: "one-1", elapsedMs: 800, stalled: true })
+    assert.equal(graph.props["--dj-playhead"], "46.67%")
+    assert.equal(frame, null)
+    deck.receiveClock({ playbackId: "stale", elapsedMs: 1600, stalled: false })
+    assert.equal(frame, null)
+    deck.receiveClock({ playbackId: "one-1", elapsedMs: 1000, stalled: false })
+    assert.equal(graph.props["--dj-playhead"], "50%")
+    assert.equal(typeof frame, "function")
+})
+
+test("the graph follows the engine phase while queue tracks change around a mix", () => {
+    const deck = makeTransitionDeck()
+    const selected = { trackId: "three", title: "Selected", length: 60_000 }
+    deck.player.queue.push(selected)
+    deck.update({ enabled: true }, "initPlayer")
+    deck.update({ active: true, enabled: true, phase: "preparing" })
+    assert.equal(deck.nodes["mix-duration"].hidden, true)
+    assert.equal(deck.nodes["transition-status"].textContent, "Preparing the next track…")
+    deck.player.queue.length = 0
+    deck.update({ active: true, phase: "mix", phaseDurationMs: 2000, elapsedMs: 1000 })
+    deck.player.currentTrack = selected
+    deck.receive({ op: "trackUpdate", playbackId: "three-1", trackId: "three" })
+    assert.equal(deck.nodes.graph.dataset.phase, "mix")
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 2 s")
+    deck.update({})
+    assert.equal(deck.nodes.graph.dataset.phase, undefined)
+})
 
 test("the manual button requires the current playback ID and sends it with the queued action", () => {
     const messages = []
@@ -328,7 +678,7 @@ test("the manual button requires the current playback ID and sends it with the q
     deck.page = { addEventListener: (type, listener) => listeners.set(type, listener) }
     deck.bands = []
     deck.knobs = []
-    deck.nodes = new Proxy({}, { get: () => ({ addEventListener() {} }) })
+    deck.nodes = new Proxy({}, { get: () => ({ ...graphPart(), addEventListener() {} }) })
     deck.bind()
     const click = () => listeners.get("click")({ target: { closest: () => ({ dataset: { djPart: "transition-now" } }) } })
     try {
@@ -426,14 +776,14 @@ test("the effects-off action preserves the manual mix", () => {
 function bindEffectControls(messages, user) {
     const deck = makeDeck(messages)
     const listeners = new Map()
-    const select = { value: "1000", addEventListener: (type, listener) => listeners.set(`select-${type}`, listener) }
+    const select = { ...graphPart(), value: "1000", addEventListener: (type, listener) => listeners.set(`select-${type}`, listener) }
     deck.render = () => {}
     deck.showIssue = () => {}
     deck.page = { dataset: { djUser: user }, addEventListener: (type, listener) => listeners.set(type, listener) }
     deck.bands = []
     deck.knobs = []
-    const exit = { value: "1000", addEventListener: (type, listener) => listeners.set(`exit-${type}`, listener) }
-    const dummy = { addEventListener() {} }
+    const exit = { ...graphPart(), value: "1000", addEventListener: (type, listener) => listeners.set(`exit-${type}`, listener) }
+    const dummy = { ...graphPart(), addEventListener() {} }
     deck.nodes = new Proxy({ "effect-fade-time": select, "effect-exit-time": exit }, { get: (nodes, key) => nodes[key] ?? dummy })
     deck.bind()
     return {
@@ -445,6 +795,7 @@ function bindEffectControls(messages, user) {
         },
         change(value) {
             select.value = value
+            listeners.get("select-input")?.({ target: select })
             listeners.get("select-change")?.({ target: select })
         },
         click(part, active = false) {
@@ -464,7 +815,7 @@ test("the DJ sends the chosen fade once for enabling, removing, and clearing eff
         click({ djEffect: "vaporwave" }, true)
         deck.writes.accept({ requestId: messages[1].requestId })
         exitTime("0")
-        click({ djPart: "reset-effects" })
+        click({ djEffect: "none" })
         assert.deepEqual(messages.map(({ type, tag, fadeMs }) => [type, tag, fadeMs]), [
             ["add", "vaporwave", 1000], ["remove", "vaporwave", 500], ["resetEffects", undefined, 0],
         ])
@@ -495,11 +846,116 @@ test("an unsaved fade still applies when the account storage is unavailable", ()
     }
 })
 
-test("six effects are featured and the others keep their server order", () => {
+test("8D appears in the first row and all server effects stay in one ordered list", () => {
     assert.ok(dj.effects)
-    const { primary, extra } = dj.effects(["8d", "rotation", "distortion", "vaporwave", "karaoke", "tremolo", "vibrato", "nightcore"])
-    assert.deepEqual(Array.from(primary), ["karaoke", "tremolo", "vibrato", "rotation", "nightcore", "vaporwave"])
-    assert.deepEqual(Array.from(extra), ["8d", "distortion"])
+    const list = dj.effects(["8d", "rotation", "distortion", "vaporwave", "karaoke", "tremolo", "vibrato", "nightcore", "lowpass"])
+    assert.deepEqual(Array.from(list), ["karaoke", "8d", "tremolo", "vibrato", "rotation", "nightcore", "vaporwave", "distortion", "lowpass"])
+})
+
+function effectElement() {
+    const element = graphPart()
+    element.children = []
+    element.replaceChildren = (...children) => { element.children = children }
+    element.append = (...children) => { element.children.push(...children) }
+    element.getAttribute = key => element.attrs[key] ?? null
+    return element
+}
+
+function makeEffectsDeck(messages = []) {
+    const deck = makeDeck(messages)
+    deck.player.filters = []
+    deck.player.availableFilters = ["karaoke", "tremolo", "vibrato", "rotation", "distortion",
+        "lowpass", "nightcore", "vaporwave", "8d"].map(tag => ({ tag }))
+    const effects = effectElement()
+    effects.dataset.djOffLabel = "Wyłącz efekty"
+    deck.nodes = { effects }
+    return deck
+}
+
+test("the OFF tile is first and all nine named server effects follow it", () => {
+    const deck = makeEffectsDeck()
+    deck.renderEffects()
+    const { children } = deck.nodes.effects
+    assert.deepEqual(children.map(button => button.children[1].textContent),
+        ["OFF", "Karaoke", "8D", "Tremolo", "Vibrato", "Rotation", "Nightcore", "Vaporwave", "Distortion", "Low-pass"])
+    assert.equal(children[0].getAttribute("aria-label"), "OFF · Wyłącz efekty")
+})
+
+test("compact low-pass tile keeps the full filter name available", () => {
+    const deck = makeEffectsDeck()
+    deck.nodes.effects.dataset.djLowpassLabel = "Filtr LP"
+    deck.renderEffects()
+    const tile = deck.nodes.effects.children.find(button => button.dataset.djEffect === "lowpass")
+    assert.equal(tile.children[1].textContent, "Filtr LP")
+    assert.equal(tile.title, "Low-pass")
+    assert.equal(tile.getAttribute("aria-label"), "Filtr LP · Low-pass")
+})
+
+test("the English low-pass tile has a single accessible name", () => {
+    const deck = makeEffectsDeck()
+    deck.nodes.effects.dataset.djLowpassLabel = "Low-pass"
+    deck.renderEffects()
+    const tile = deck.nodes.effects.children.find(button => button.dataset.djEffect === "lowpass")
+    assert.equal(tile.getAttribute("aria-label") ?? tile.children[1].textContent, "Low-pass")
+})
+
+test("the OFF tile shows confirmed state and locks during an effect write", () => {
+    const messages = []
+    const deck = makeEffectsDeck(messages)
+    deck.effectFadeMs = 100
+    deck.effectExitMs = 400
+    deck.renderEffects()
+    const [off, karaoke] = deck.nodes.effects.children
+    assert.equal(off.getAttribute("aria-pressed"), "true")
+    assert.equal(off.disabled, true)
+    assert.equal(karaoke.disabled, false)
+
+    deck.player.filters = [{ tag: "karaoke" }]
+    deck.renderEffects()
+    assert.equal(off.getAttribute("aria-pressed"), "false")
+    assert.equal(off.disabled, false)
+    assert.equal(karaoke.getAttribute("aria-pressed"), "true")
+    assert.equal(karaoke.props["--dj-effect-duration"], "100ms")
+
+    try {
+        deck.writes.submit("resetEffects", { fadeMs: 400 })
+        deck.renderEffects()
+        assert.equal(off.getAttribute("aria-pressed"), "false")
+        assert.equal(off.getAttribute("aria-busy"), "true")
+        assert.equal(off.disabled, true)
+        assert.equal(karaoke.disabled, true)
+
+        deck.player.filters = []
+        deck.writes.accept({ requestId: messages[0].requestId })
+        deck.renderEffects()
+        assert.equal(off.getAttribute("aria-pressed"), "true")
+        assert.equal(off.getAttribute("aria-busy"), "false")
+        assert.equal(karaoke.getAttribute("aria-pressed"), "false")
+        assert.equal(karaoke.props["--dj-effect-duration"], "400ms")
+
+        deck.player.filters = [{ tag: "karaoke" }]
+        deck.player.isDJ = false
+        deck.renderEffects()
+        assert.equal(off.disabled, true)
+        assert.equal(karaoke.disabled, true)
+    } finally {
+        deck.writes.reset()
+    }
+})
+
+test("effect times keep hundredths of a second and zero when sent and restored", () => {
+    const messages = []
+    const controls = bindEffectControls(messages, "hundredths")
+    try {
+        controls.change("1370")
+        controls.exitTime("0")
+        controls.click({ djEffect: "8d" })
+        assert.equal(messages[0].fadeMs, 1370)
+        const replay = bindEffectControls([], "hundredths")
+        assert.equal(replay.select.value, "1370")
+        assert.equal(replay.exit.value, "0")
+        assert.equal(replay.exit.attrs["aria-valuetext"], "0.00 s · Immediately")
+    } finally { controls.deck.writes.reset() }
 })
 
 test("independent fade times migrate the previous shared preference and include longer releases", () => {
@@ -521,25 +977,6 @@ test("independent fade times migrate the previous shared preference and include 
     } finally { controls.deck.writes.reset() }
 })
 
-test("transition keeps the outgoing and incoming titles through handoff and releases the snapshot on cancel", () => {
-    const deck = makeDeck([])
-    const first = deck.currentTrack
-    const second = { trackId: "two", length: 10_000 }
-    const third = { trackId: "three", length: 10_000 }
-    deck.player.queue = [first, second, third]
-    deck.player.currentQueuePosition = 0
-    deck.transition = { duration: 4, active: true, phase: "out" }
-    assert.equal(deck.graphTracks().next, second)
-    deck.player.currentTrack = second
-    deck.player.currentQueuePosition = 1
-    deck.transition.phase = "in"
-    assert.equal(deck.graphTracks().current, first)
-    assert.equal(deck.graphTracks().next, second)
-    deck.transition.active = false
-    assert.equal(deck.graphTracks().current, second)
-    assert.equal(deck.graphTracks().next, third)
-})
-
 test("replacing an exclusive effect respects the longer fade without slowing unrelated changes", () => {
     const messages = []
     const { click, change, exitTime, deck } = bindEffectControls(messages, "swap")
@@ -555,49 +992,24 @@ test("replacing an exclusive effect respects the longer fade without slowing unr
     } finally { deck.writes.reset() }
 })
 
-test("short automatic fade and delayed player update keep the playhead in the right half", () => {
-    const deck = makeDeck([])
+test("short sequential fades keep the playhead at the handoff until the next playback is confirmed", () => {
+    const deck = makeTransitionDeck()
     const first = deck.currentTrack
     const next = { trackId: "two", length: 60_000 }
     deck.player.queue = [first, next]
-    deck.player.currentQueuePosition = 0
-    const props = {}
-    deck.page = { dataset: {} }
-    const graph = { dataset: {}, style: { setProperty: (k, v) => { props[k] = v } } }
-    deck.nodes = { graph }
-    deck.render = () => deck.renderEnvelope(8)
+    const graph = deck.nodes.graph
     deck.receive({ op: "initPlayer", playbackId: "old", mixer: {}, transition: {
         duration: 8, active: true, phase: "out", elapsedMs: 200, phaseDurationMs: 1000, playbackId: "old" } })
-    assert.equal(props["--dj-half"], "1000ms")
-    assert.equal(props["--dj-elapsed"], "-200ms")
+    assert.equal(graph.props["--dj-playhead"], "24.44%")
     deck.receive({ op: "updateFilter", transition: {
-        duration: 8, active: true, phase: "in", elapsedMs: 350, phaseDurationMs: 4000, playbackId: "new" } })
+        duration: 8, active: true, phase: "in", elapsedMs: 350, outDurationMs: 1000, phaseDurationMs: 4000, playbackId: "new" } })
     assert.equal(graph.dataset.phase, "handoff")
+    assert.equal(graph.props["--dj-playhead"], "33.33%")
     deck.player.currentTrack = next
     deck.player.currentQueuePosition = 1
     deck.receive({ op: "trackUpdate", playbackId: "new", trackId: "two" })
     assert.equal(graph.dataset.phase, "in")
-    assert.equal(props["--dj-half"], "4000ms")
-    assert.equal(props["--dj-elapsed"], "-350ms")
-})
-
-test("joining between fade-in and trackUpdate keeps the outgoing and incoming titles", () => {
-    const deck = makeDeck([])
-    const first = deck.currentTrack
-    const next = { trackId: "new", length: 60_000 }
-    deck.player.queue = [first, next]
-    deck.player.currentQueuePosition = 0
-    deck.transition = { duration: 2, active: true, phase: "in", playbackId: "new-playback" }
-    deck.playbackTrack = first
-    deck.playbackToken = "old-playback"
-    assert.equal(deck.graphTracks().current, first)
-    assert.equal(deck.graphTracks().next, next)
-    deck.player.currentTrack = next
-    deck.player.currentQueuePosition = 1
-    deck.playbackTrack = next
-    deck.playbackToken = "new-playback"
-    assert.equal(deck.graphTracks().current, first)
-    assert.equal(deck.graphTracks().next, next)
+    assert.equal(graph.props["--dj-playhead"], "37.22%")
 })
 
 test("knob translates a sculpted group without losing its contour or editing neighbours", () => {

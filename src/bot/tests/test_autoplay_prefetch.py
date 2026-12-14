@@ -66,6 +66,90 @@ class AutoplayPrefetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.player.current, self.next_track)
         self.assertEqual(self.node.send.await_args.kwargs["data"]["track"]["encoded"], "encoded-next")
 
+    def start_radio(self):
+        # Station admission and its asynchronous metadata worker are covered by the radio tests.
+        radio = self.track("radio", live=True)
+        radio.source = "http"
+        self.player._is_connected = True
+        self.player._current = radio
+        self.player._playback_id = "0123456789abcdef0123456789abcdef"
+        self.player._dj_transition.enabled = True
+        self.node._crossfade_enabled = True
+        return radio
+
+    async def test_radio_prepares_one_song_even_with_auto_mix_and_preserves_it_for_skip(self):
+        radio = self.start_radio()
+        playback = self.player._playback_id
+        await self.player.add_track(self.next_track)
+        await asyncio.sleep(0)
+        await self.player.add_track(self.track("later"))
+        await self.state(2_000)
+        await self.state(25_000)
+        self.node.send.assert_awaited_once_with(
+            method=RequestMethod.POST, query="vocard/sessions/test/players/2/prepare",
+            data={"encodedTrack": "encoded-next", "volume": self.player.volume})
+        self.assertIs(self.player.current, radio)
+        self.assertIs(self.player.queue.tracks()[0], self.next_track)
+        await self.player.stop(action="skip")
+        self.assertEqual(self.node.send.await_args.kwargs["query"],
+                         f"sessions/test/players/2?vocardPrefetchSkip={playback}")
+        self.assertEqual(self.node.send.await_args.kwargs["data"], {"encodedTrack": None})
+        await self.end(reason="stopped")
+        self.assertIs(self.player.current, self.next_track)
+
+    async def test_radio_does_not_restart_expired_or_replaced_prefetch(self):
+        radio = self.start_radio()
+        await self.player.add_track(self.next_track)
+        await asyncio.sleep(0)
+        await self.player.remove_track(1)
+        # A long radio broadcast keeps playing after the one server-side request has expired.
+        await self.state(30_000)
+        replacement = self.track("replacement")
+        await self.player.add_track(replacement)
+        await self.state(35_000)
+        self.assertIs(self.player.current, radio)
+        self.assertIs(self.player.queue.tracks()[0], replacement)
+        self.assertEqual(self.node.send.await_count, 1)
+
+    async def test_radio_stop_and_skip_to_different_song_use_ordinary_stop(self):
+        for action, index in (("stop", None), ("skip", 2)):
+            with self.subTest(action=action, index=index):
+                self.start_radio()
+                self.player.queue._queue.clear()
+                self.player.queue._position = 0
+                self.player._prefetch_key = None
+                self.player._playback_id += str(index)
+                await self.player.add_track(self.next_track)
+                await asyncio.sleep(0)
+                alternate = self.track("other")
+                await self.player.add_track(alternate)
+                self.assertEqual(self.node.send.await_args.kwargs["method"], RequestMethod.POST)
+                await self.player.stop(action=action, index=index)
+                self.assertEqual(self.node.send.await_args.kwargs["query"], "sessions/test/players/2")
+                await self.end(reason="stopped")
+                self.assertIs(self.player.current, alternate if index else self.next_track)
+
+    async def test_radio_skip_does_not_wait_for_pending_prefetch(self):
+        self.start_radio()
+        began, complete = asyncio.Event(), asyncio.Event()
+
+        async def node(method, query, data):
+            if method == RequestMethod.POST:
+                began.set()
+                await complete.wait()
+            return {}
+
+        self.node.send.side_effect = node
+        await self.player.add_track(self.next_track)
+        async with asyncio.timeout(0.1):
+            await began.wait()
+            try:
+                await self.player.stop(action="skip")
+                self.assertIsNone(self.player.current)
+            finally:
+                complete.set()
+                await self.player._prefetch_job
+
     async def test_prepared_audio_does_not_override_a_queue_change(self):
         await self.start()
         await self.player.add_track(self.next_track)

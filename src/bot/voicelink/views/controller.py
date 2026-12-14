@@ -137,8 +137,7 @@ class Back(ControlButton):
             self.player.queue.backto(1)
             await self.player.do_next()
         else:
-            self.player.queue.backto(2)
-            await self.player.stop(action="back")
+            await self.player.stop(action="back", index=1)
 
         await self.send(interaction, "player.controls.back.success", interaction.user)
 
@@ -419,8 +418,7 @@ class Tracks(ControlSelect):
 
         await interaction.response.defer()
 
-        self.player.queue.skipto(int(self.values[0].split(". ")[0]))
-        await self.player.stop(action="skip")
+        await self.player.stop(action="skip", index=int(self.values[0].split(". ")[0]))
 
         if self.player.settings.get("controller_msg", True):
             await self.send(interaction, "player.controls.skip.success", interaction.user)

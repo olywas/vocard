@@ -119,7 +119,7 @@
             "prefixSet": "Gotowe! Mój prefix na tym serwerze to teraz `{0}`. Spróbuj uruchomić polecenie `{1}ping`, aby go przetestować.",
             "djSet": "Ustawiono DJ jako {0}.",
             "queueModeSet": "Zmienionio tryb kolejki na `{0}`.",
-            "mode247": "Tryb 24/7: `{0}`",
+            "mode247": "Tryb 24/7: `{0}`. Po minucie bez ludzi bot zawsze wychodzi z kanału.",
             "bypassVote": "System głosowania: `{0}`",
             "volumeSet": "Ustawiono głośność na `{0}`%",
             "controllerToggled": "Kontroler muzyki: `{0}`",
@@ -148,9 +148,16 @@
     },
     "ping": {
         "title1": "Informacje o bocie:",
-        "title2": "Infomracje o odtwarzaczu:",
+        "title2": "Informacje o odtwarzaczu:",
         "field1": "```ID Shard'a: {0}/{1}\nOpóźnienie shard'a: {2:.3f}s {3}\nRegion: {4}```",
-        "field2": "```Węzeł: {0} - {1:.3f}s\nOdtwarzacze: {2}\nRegion: {3}```"
+        "field2": "```Węzeł: {0} - {1:.3f}s\nOdtwarzacze: {2}\nRegion: {3}```",
+        "gateway": "Ping bramy Discorda: {0}",
+        "voice": "Ping połączenia głosowego: {0}\nUstawienie regionu kanału: {1}",
+        "automatic": "Automatyczne (Discord)",
+        "unavailable": "Brak danych",
+        "disconnected": "Brak połączenia z kanałem głosowym",
+        "node": "Węzeł: {0}",
+        "players": "Odtwarzacze: {0}"
     },
     "effects": {
         "added": "Nałożono efekt: `{0}`",

@@ -1,17 +1,23 @@
-"""Temporary player-volume ramps for transitions between queued tracks."""
+"""Transitions between queued tracks, with volume ramps on older nodes."""
 
 import asyncio
 import os
 from time import monotonic
 from uuid import uuid4
 
+from .audio_sources import validate_track_source
 from .enums import LoopType, RequestMethod
+from .radio import playback_id
 
 RELEASE = os.getenv("VOCARD_RELEASE", "dev")
 # Lavaplayer rebuilds encoded frames when player volume changes. Limit repeat
 # work on the source buffer during a ramp while retaining a midpoint for short fades.
 VOLUME_INTERVAL = 0.6
 HANDOFF_TIMEOUT = 8
+CROSSFADE_POLL_INTERVAL = 0.1
+CROSSFADE_CLOCK_INTERVAL = 0.25
+CROSSFADE_CLOCK_WINDOW_MS = 450
+CROSSFADE_PREPARATION_LEAD = 1.0
 TRANSITION_FAILED = (
     "DJ_TRANSITION_FAILED ({0}): the audio transition could not finish. Check the player and try again."
 )
@@ -28,15 +34,33 @@ class DjTransition:
         self.needs_restore = False
         self.applied_volume = None
         self.attempted_playback = None
+        self.auto_targets = []
         self.task = None
         self.wake = asyncio.Event()
         self.half_duration = 0
         self.out_duration = 0
         self.phase_started = 0.0
+        self.mix_duration_ms = 0
+        self.mix_elapsed_ms = 0
+        self.mix_stalled = False
+        self.remote = None
+        self.remote_requested = False
+        self.deferred_end = None
+
+    @property
+    def crossfade(self):
+        return getattr(getattr(self.player, "node", None), "_crossfade_enabled", False) is True
 
     @property
     def state(self):
-        state = {"enabled": self.enabled, "duration": self.duration, "active": self.phase is not None}
+        state = {"enabled": self.enabled, "duration": self.duration,
+                 "active": self.phase is not None, "crossfade": self.crossfade}
+        if self.phase in ("preparing", "mix"):
+            state.update(phase=self.phase, elapsedMs=self.mix_elapsed_ms, stalled=self.mix_stalled,
+                         clockWindowMs=CROSSFADE_CLOCK_WINDOW_MS,
+                         phaseDurationMs=self.mix_duration_ms, playbackId=self.remote[2],
+                         targetTrackId=self.target.track_id, targetQueuePosition=self.player.queue._position + 1)
+            return state
         if self.phase:
             duration = self.out_duration if self.phase == "out" else self.half_duration
             elapsed = max(0, min(duration, monotonic() - self.phase_started))
@@ -56,6 +80,11 @@ class DjTransition:
         if (current.is_stream or next_track.is_stream or current.length <= 0
                 or next_track.length <= next_track.position):
             return None
+        if self.crossfade:
+            if (not player.node._session_id or not current.is_seekable or not next_track.is_seekable
+                    or player._playback_end_ms or current.end_time or next_track.end_time or next_track.position
+                    or next_track.length <= self.duration * 1000 * max(1, player._tempo) + 20):
+                return None
         return next_track
 
     def _remaining(self):
@@ -66,14 +95,18 @@ class DjTransition:
             return float("inf")
         return (end - player.position) / (1000 * tempo)
 
+    def _auto_candidate(self):
+        if not self.enabled or self.attempted_playback == self.player._playback_id:
+            return None
+        target = self._candidate()
+        if self.crossfade and any(target is attempted for attempted in self.auto_targets):
+            return None
+        return target
+
     def schedule(self):
         """Wake a waiting transition after a change to the player or queue."""
         self.wake.set()
-        if self.task is None and self.player.node._available and (
-            self.needs_restore or (
-                self.enabled and self.attempted_playback != self.player._playback_id and self._candidate()
-            )
-        ):
+        if self.task is None and self.player.node._available and (self.needs_restore or self._auto_candidate()):
             self.task = asyncio.create_task(self._run("wait"))
 
     def _cancel_task(self):
@@ -85,9 +118,19 @@ class DjTransition:
         """Call inside the player's playback lock."""
         self._cancel_task()
         was_active = self.phase is not None
+        remote, self.remote = self.remote, None
+        requested, self.remote_requested = self.remote_requested, False
+        deferred_end, self.deferred_end = self.deferred_end, None
         self.target = None
         self.phase = None
         self.factor = 1.0
+        if requested and self._same_session(remote):
+            try:
+                await self._request_mix(remote, RequestMethod.DELETE)
+            except Exception as error:
+                await self._report("cancel", error)
+        if deferred_end and self.player._playback_id == remote[2]:
+            await self.player._handle_event("TrackEndEvent", deferred_end)
         if restore and self.needs_restore and self.player.node._available:
             try:
                 await self._set_volume(1.0)
@@ -104,6 +147,7 @@ class DjTransition:
             await self.cancel(notify=False)
             self.enabled, self.duration = enabled, duration
             self.attempted_playback = None
+            self.auto_targets.clear()
             self.schedule()
             await self.player.send_filter_state("transition", requester, reply=reply)
 
@@ -120,17 +164,30 @@ class DjTransition:
                 return "unavailable"
             self._cancel_task()
             self._begin(target)
-            self.task = asyncio.create_task(self._run("out", manual=True))
+            self.task = asyncio.create_task(self._run(self.phase, manual=True))
         await self.player.send_filter_state("transitionNow", requester, reply=reply)
         return None
 
     def _begin(self, target, *, remaining=None):
         self.target = target
+        self.attempted_playback = self.player._playback_id
+        if self.crossfade:
+            node = self.player.node
+            self.remote = (node, node._session_id, self.attempted_playback)
+            self.phase = "preparing"
+            self.mix_duration_ms = round(self.duration * 1000)
+            self.mix_elapsed_ms, self.mix_stalled = 0, False
+            return
         self.phase = "out"
         self.phase_started = monotonic()
         self.half_duration = self.duration / 2
         self.out_duration = self.half_duration if remaining is None else max(0.01, min(self.half_duration, remaining))
-        self.attempted_playback = self.player._playback_id
+
+    def defer_finished(self, data):
+        if self.phase != "mix" or self.player._track_failed:
+            return False
+        self.deferred_end = data
+        return True
 
     async def ended(self, reason):
         if self.phase == "out" and reason == "finished" and not self.player._track_failed:
@@ -159,6 +216,7 @@ class DjTransition:
             self.needs_restore = True
         else:
             self.needs_restore = False
+            self.auto_targets.clear()
             self.schedule()
 
     def started(self):
@@ -192,13 +250,16 @@ class DjTransition:
                 self.wake.clear()
                 if self.needs_restore:
                     await self._set_volume(1.0)
-                target = self._candidate()
-                if not self.enabled or not target or self.attempted_playback == player._playback_id:
+                target = self._auto_candidate()
+                if target is None:
                     return False
                 remaining = self._remaining()
-                delay = remaining - self.duration / 2
+                lead = self.duration + CROSSFADE_PREPARATION_LEAD if self.crossfade else self.duration / 2
+                delay = remaining - lead
                 if delay <= 0:
                     self._begin(target, remaining=remaining)
+                    if self.crossfade:
+                        self.auto_targets.append(target)
                     return True
             try:
                 async with asyncio.timeout(min(delay, 30)):
@@ -233,13 +294,115 @@ class DjTransition:
                 notice.cancel()
             await asyncio.gather(notice, return_exceptions=True)
 
+    def _same_session(self, remote):
+        node, session, _ = remote
+        return node is self.player.node and node._available and node._session_id == session
+
+    async def _request_mix(self, remote, method, data=None):
+        node, session, playback = remote
+        route = f"vocard/sessions/{session}/players/{self.player.guild.id}/crossfade"
+        async with asyncio.timeout(1.5):
+            if method == RequestMethod.POST:
+                return await node.send(method, route, data)
+            return await node.send(method, f"{route}?playbackId={playback}")
+
+    async def _run_crossfade(self, *, manual):
+        player, remote, target = self.player, self.remote, self.target
+        next_clock = 0.0
+        notice = None if manual else asyncio.create_task(player.send_filter_state("transitionNow"))
+        try:
+            deadline = monotonic() + HANDOFF_TIMEOUT
+            async with asyncio.timeout(HANDOFF_TIMEOUT):
+                validate_track_source(target.info, target.track_id, target._radio_approval)
+                encoded = await playback_id(remote[0], target)
+            while True:
+                async with player._play_lock:
+                    if not self._same_session(remote) or player._playback_id != remote[2]:
+                        return
+                    if self._candidate() is not target:
+                        if not manual and self.phase == "preparing":
+                            await self.cancel()
+                            self.attempted_playback = None
+                            self.schedule()
+                        return
+                    if monotonic() >= deadline:
+                        raise TimeoutError
+                    preparing = self.phase == "preparing"
+                    if preparing and self.remote_requested and not manual and self._remaining() > self.duration:
+                        # The first POST starts buffering. A second POST can start
+                        # the mix, so let A reach the intended transition point.
+                        response = {"phase": "preparing"}
+                    elif preparing:
+                        if not self.remote_requested:
+                            await player._yield_preparation_to_crossfade(encoded)
+                            if not self._same_session(remote):
+                                return
+                            self.remote_requested = True
+                        response = await self._request_mix(remote, RequestMethod.POST, {
+                            "playbackId": remote[2], "encodedTrack": encoded, "volume": player.volume,
+                            "durationMs": self.mix_duration_ms, "tempo": player._tempo,
+                        })
+                    else:
+                        response = await self._request_mix(remote, RequestMethod.GET)
+                    if not self._same_session(remote):
+                        return
+                    phase = response.get("phase") if isinstance(response, dict) else None
+                    if phase == "complete":
+                        position = response.get("positionMs")
+                        await player._adopt_crossfade_locked(target, encoded, position, remote)
+                        self.remote = self.deferred_end = None
+                        self.remote_requested = False
+                        self.phase = self.target = self.task = None
+                        self.auto_targets.clear()
+                        self.schedule()
+                        break
+                    if phase == "mix":
+                        elapsed, duration = response.get("elapsedMs"), response.get("phaseDurationMs")
+                        if (type(elapsed) is not int or type(duration) is not int
+                                or not 1 <= duration <= 12_000 or not 0 <= elapsed <= duration):
+                            raise ValueError("Invalid Lavalink crossfade clock")
+                        now = monotonic()
+                        self.phase_started = now - elapsed / 1000
+                        self.mix_duration_ms = duration
+                        stalled = self.phase == "mix" and elapsed == self.mix_elapsed_ms
+                        clock_changed = stalled != self.mix_stalled
+                        self.mix_elapsed_ms, self.mix_stalled = elapsed, stalled
+                        if self.phase != "mix":
+                            self.phase = "mix"
+                            deadline = self.phase_started + duration / 1000 + HANDOFF_TIMEOUT
+                            if notice and not notice.done():
+                                notice.cancel()
+                            notice = asyncio.create_task(player.send_filter_state("transitionNow"))
+                            next_clock = now + CROSSFADE_CLOCK_INTERVAL
+                        elif (player.is_ipc_connected and notice.done() and
+                              (clock_changed or now >= next_clock)):
+                            # Reconcile the playhead without resending the queue, effects or track IDs.
+                            await asyncio.gather(notice, return_exceptions=True)
+                            notice = asyncio.create_task(player.send_ws({
+                                "op": "updateFilter", "type": "transitionClock", "playbackId": remote[2],
+                                "elapsedMs": elapsed, "stalled": stalled,
+                            }))
+                            next_clock = now + CROSSFADE_CLOCK_INTERVAL
+                    elif phase != "preparing" or self.phase != "preparing":
+                        raise ValueError("Invalid Lavalink crossfade phase")
+                await asyncio.sleep(CROSSFADE_POLL_INTERVAL)
+            await player._publish_track_update(target, transition_completed=True)
+        finally:
+            if notice:
+                if not notice.done():
+                    notice.cancel()
+                await asyncio.gather(notice, return_exceptions=True)
+
     async def _run(self, phase, *, manual=False):
         player = self.player
         try:
             if phase == "wait":
                 if not await self._wait_until_due():
                     return
-                phase = "out"
+                phase = self.phase
+            if phase == "preparing":
+                await self._run_crossfade(manual=manual)
+                return
             if phase == "out":
                 ramp = self._ramp if manual else self._announced_ramp
                 if not await ramp(self.out_duration, fade_in=False):
@@ -259,6 +422,11 @@ class DjTransition:
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            if phase == "preparing":
+                phase = self.phase or phase
+                async with player._play_lock:
+                    if self.task is asyncio.current_task():
+                        await self.cancel()
             await self._report(phase, error)
         finally:
             async with player._play_lock:
@@ -266,11 +434,11 @@ class DjTransition:
                     await self.cancel()
 
     async def _report(self, phase, error):
-        reference = uuid4().hex
+        reference = getattr(error, "reference", None) or uuid4().hex
         player = self.player
         player._logger.warning(
-            "DJ_TRANSITION_FAILED id=%s version=%s component=player stage=%s playback=%s error=%s",
-            reference, RELEASE, phase, player._playback_id, type(error).__name__,
+            "DJ_TRANSITION_FAILED id=%s version=%s component=player stage=%s playback=%s error=%s status=%s",
+            reference, RELEASE, phase, player._playback_id, type(error).__name__, getattr(error, "status", None),
         )
         if player.is_ipc_connected:
             await player.send_ws({"op": "errorMsg", "level": "error", "msg": TRANSITION_FAILED.format(reference),

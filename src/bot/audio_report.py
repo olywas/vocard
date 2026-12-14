@@ -28,7 +28,7 @@ EVENTS = frozenset('''
     AUDIO_NODE_RETRY_FAILED AUDIO_NODE_EVENT_FAILED AUDIO_PLAYER_PENDING_FAILED
     AUDIO_PLAYER_RECOVERY_FAILED AUDIO_VOICE_STATE AUDIO_VOICE_PING AUDIO_CONTROL AUDIO_FILTER_REFRESH_FAILED
     AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
-    AUDIO_PREFETCH AUDIO_AUTOPLAY_FETCH_FAILED AUDIO_AUTOPLAY_QUEUE_FAILED AUDIO_LIVE_SAMPLE_FAILED
+    AUDIO_PREFETCH AUDIO_RADIO_METADATA_FAILED AUDIO_AUTOPLAY_FETCH_FAILED AUDIO_AUTOPLAY_QUEUE_FAILED AUDIO_LIVE_SAMPLE_FAILED
     DJ_SCRATCH_BUSY DJ_SCRATCH_RENDER_FAILED DJ_SCRATCH_UNAVAILABLE DJ_TRANSITION_FAILED DJ_CONTROL_FAILED DJ_PERMISSION_DENIED DJ_MIXER_INVALID
     DJ_TRANSITION_INVALID DJ_TRANSITION_UNAVAILABLE DJ_TRANSITION_ACTIVE
 '''.split())
@@ -49,14 +49,16 @@ ENUMS = {
         finished stopped replaced loadFailed cleanup stuck exception unknown closed disconnected
         high_ping recovered BINARY PING PONG CLOSE CLOSING CLOSED ERROR CONTINUATION
         scratch_missing scratch_not_ready scratch_local_required scratch_busy scratch_disabled scratch_render
-        invalid_motion playback_changed track_unavailable inactive
+        invalid_motion playback_changed track_unavailable inactive empty_channel
         dj_required mixer_values transition_values unavailable active effect_tag effect_values operation
     '''.split()),
-    'stage': frozenset('player voice audio udp prepare fallback enqueue cancel write system bot wait out handoff in restore'.split()),
+    'stage': frozenset('player voice audio radio udp prepare fallback enqueue cancel write system bot wait out handoff in restore'.split()),
     'error': ERRORS,
     'origin': frozenset({'user', 'automatic'}),
     'op': frozenset({'updateFilter', 'updateScratch'}),
     'outcome': frozenset({'requested', 'accepted', 'failed'}),
+    'sender_gap_state': frozenset({'R', 'S', 'D', 'T', 'other'}),
+    'sender_gap_wchan': frozenset({'timer', 'futex', 'socket', 'other', 'unknown'}),
     'severity': frozenset({'common', 'suspicious', 'fault'}),
     'cause_category': frozenset('timeout network tls end_of_stream io interrupted source_unavailable unknown'.split()),
 }
@@ -67,6 +69,7 @@ INT_FIELDS = {
     'ping_max_ms': (0, 86_400_000), 'lag_ms': (0, 86_400_000),
     'duration_ms': (0, 86_400_000), 'gap_ms': (0, 86_400_000),
     'position_ms': (0, 86_400_000), 'expected_end_ms': (0, 86_400_000), 'threshold_ms': (0, 86_400_000),
+    'sender_gap_at_ms': (50, 99), 'sender_gap_cpu': (0, 65_535), 'sender_gap_wait_ms': (0, 86_400_000),
     'quiet_max_ms': (0, 86_400_000), 'sample_max_ms': (0, 86_400_000),
     'gaps': (0, 1_000_000_000), 'sndbuf_errors': (0, 1_000_000_000),
     'bursts': (0, 1_000_000_000), 'burst_max': (0, 1_000_000_000), 'sample_delays': (0, 1_000_000_000),
@@ -93,7 +96,9 @@ INCIDENT = re.compile(r'[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}')
 TIMESTAMP = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+00:00', re.ASCII)
 
 
-def _safe_value(key, value):
+def _safe_value(key, value, event):
+    if event != 'AUDIO_UDP_GAP' and key.startswith('sender_gap_'):
+        return None
     if key in INT_FIELDS:
         lower, upper = INT_FIELDS[key]
         if type(value) is int and lower <= value <= upper:
@@ -131,7 +136,7 @@ def _event_line(record):
     for field in fields:
         key, _, value = field.partition('=')
         value = next(args) if value == '%s' else value
-        if (safe := _safe_value(key, value)) is not None:
+        if (safe := _safe_value(key, value, event)) is not None:
             row[key] = safe
     return (json.dumps(row, separators=(',', ':')) + '\n').encode('ascii')
 
@@ -212,7 +217,7 @@ def read_report(path=REPORT_DIR, *, tail_bytes=None):
         if type(row.get('time')) is not str or not TIMESTAMP.fullmatch(row['time']):
             continue
         safe = {'event': row['event'], 'time': row['time']}
-        safe.update((key, result) for key, value in row.items() if (result := _safe_value(key, value)) is not None)
+        safe.update((key, result) for key, value in row.items() if (result := _safe_value(key, value, row['event'])) is not None)
         yield json.dumps(safe, separators=(',', ':')) + '\n'
 
 

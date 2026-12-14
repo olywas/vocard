@@ -148,7 +148,14 @@
         "title1": "Infos Bot :",
         "title2": "Infos Lecteur :",
         "field1": "```Shard ID : {0}/{1}\nLatence Shard : {2:.3f}s {3}\nRégion : {4}```",
-        "field2": "```Node : {0} - {1:.3f}s\nLecteurs : {2}\nRégion vocale : {3}```"
+        "field2": "```Node : {0} - {1:.3f}s\nLecteurs : {2}\nRégion vocale : {3}```",
+        "gateway": "Ping de la passerelle Discord : {0}",
+        "voice": "Ping de la connexion vocale : {0}\nRégion configurée du salon : {1}",
+        "automatic": "Automatique (Discord)",
+        "unavailable": "Indisponible",
+        "disconnected": "Non connecté à un salon vocal",
+        "node": "Nœud : {0}",
+        "players": "Lecteurs : {0}"
     },
     "effects": {
         "added": "Effet `{0}` appliqué.",

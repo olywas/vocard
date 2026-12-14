@@ -1,5 +1,109 @@
 # Release notes / Zmiany w tym forku
 
+## 1.3.0 · 2026-12-15
+
+### English
+
+- Voice delivery now runs in a separate Linux process. It waits 30 ms at startup, then sends prepared packets every 20 ms while the 600 ms queue has data. Short pauses in Java can pass without interrupting playback. If the sender fails, Vocard switches back to Koe.
+- The DJ console mixes eligible queued tracks for 1–12 seconds. Preview the transition with an empty queue, adjust the overlap in 0.01-second steps, or start a mix manually. With automation off, the preview shows a cut. The controls adapt to narrow screens.
+- All nine effects and OFF fit without scrolling inside the effects panel. Effect fade-in, fade-out, tempo and pitch each have a separate 0–5 second control. Zero applies a change immediately.
+- Radio shows the current title and artist when available. Choose the title to search YouTube. Recent radio songs appear only during radio playback. Skipping a station can reuse the first queued song if it is ready.
+- Open supported source links from the player, search results and listening history. In the queue, the trash button removes one occurrence, even for duplicates. Source and copy actions are in the three-dot menu.
+- Spotify imports show the Discord importer and, when available, the Spotify owner. Larger checkboxes highlight selected rows. “Add selected to queue” shows the count. Manual and daily sync preserve selections for tracks still present.
+- The bot leaves after one full minute without human listeners, including in 24/7 mode. Returning before the timer expires cancels the disconnect.
+- `/ping` separates bot and voice gateway latency and shows the channel’s region setting. Audio charts align measurements to their sampling windows. The JSONL report adds sender activity, local send errors, fallback events and Linux scheduling data when available.
+
+**Limits.** The new sender was tested with an isolated voice simulator. Network loss, a stalled host or an empty queue can still interrupt audio. The report cannot confirm what listeners heard. Live streams and tracks with incompatible start or end markers cannot overlap. Older audio nodes use sequential fades.
+
+**Update.** Save the audio report, pull `ghcr.io/olywas/vocard:latest` and recreate the container with your existing `/config` mount. If you use the beta channel, switch the image to `latest` to follow stable updates. No new credentials are required.
+
+[Source](https://github.com/olywas/vocard/tree/v1.3.0) · [Installation](https://github.com/olywas/vocard/blob/v1.3.0/README.md) · [Tests](https://github.com/olywas/vocard/blob/v1.3.0/docs/development.md)
+
+### Polski
+
+- Osobny proces w Linuksie czeka przy starcie 30 ms, a potem wysyła przygotowane pakiety głosowe co 20 ms, dopóki ma zapas w kolejce o długości 600 ms. Dzięki temu krótkie pauzy Javy mogą pozostać niesłyszalne. Przy awarii nadajnika Vocard wraca do wysyłania przez Koe.
+- Konsola DJ nakłada na siebie utwory z kolejki przez 1–12 sekund. Przejście można podejrzeć przy pustej kolejce, ustawić czas z dokładnością do 0,01 s lub ręcznie rozpocząć miks. Po wyłączeniu automatu podgląd pokazuje cięcie. Układ dopasowuje się do węższych ekranów.
+- W panelu efektów widać wszystkie dziewięć efektów i kafelek OFF bez przewijania. Osobne suwaki regulują czas wejścia i wyjścia efektu oraz zmianę tempa i tonacji w zakresie 0–5 s. Zero oznacza zmianę natychmiastową.
+- Gdy radio podaje tytuł i wykonawcę, widać je w odtwarzaczu. Kliknięcie tytułu wyszukuje piosenkę na YouTube. Historia radiowa pojawia się tylko podczas słuchania stacji. Po pominięciu radia bot może wykorzystać wcześniej przygotowany pierwszy utwór z kolejki.
+- Z odtwarzacza, wyników wyszukiwania i historii można przejść do dostępnego źródła utworu. Kosz w kolejce usuwa pojedynczą pozycję, także przy powtórzeniach. Link i kopiowanie są w menu z trzema kropkami.
+- Przy imporcie ze Spotify widać, kto zaimportował playlistę na Discordzie i kto jest jej właścicielem w Spotify, jeśli dane są dostępne. Większe pola wyboru podświetlają wiersze, a przycisk „Dodaj zaznaczone do kolejki” pokazuje liczbę utworów. Ręczna i codzienna synchronizacja zachowują zaznaczenia dostępnych utworów.
+- Bot opuszcza kanał po pełnej minucie bez słuchaczy, również w trybie 24/7. Powrót słuchacza przed upływem minuty anuluje odliczanie.
+- `/ping` pokazuje osobno opóźnienie bramy bota i bramy głosowej oraz ustawiony region kanału. Wykresy uwzględniają czas wykonania pomiaru. Raport JSONL zawiera aktywność nadajnika, lokalne błędy wysyłki, przełączenia na Koe i dostępne dane o przydziale procesora w Linuksie.
+
+**Ograniczenia.** Testy nadajnika przeprowadzono w izolowanym symulatorze połączenia głosowego. Utrata pakietów, zatrzymanie całego serwera lub wyczerpanie kolejki nadal mogą przerwać dźwięk. Raport nie potwierdza odbioru u słuchacza. Miks pomija transmisje na żywo i utwory z niezgodnymi znacznikami początku lub końca. Starsze węzły audio wyciszają utwory po kolei.
+
+**Aktualizacja.** Pobierz raport audio i obraz `ghcr.io/olywas/vocard:latest`, a następnie odtwórz kontener z dotychczasowym katalogiem `/config`. Aby przejść z bety na wydania stabilne, ustaw obraz z tagiem `latest`. Dotychczasowe dane logowania wystarczą.
+
+[Kod źródłowy](https://github.com/olywas/vocard/tree/v1.3.0) · [Instalacja](https://github.com/olywas/vocard/blob/v1.3.0/README.md) · [Testy](https://github.com/olywas/vocard/blob/v1.3.0/docs/development.md)
+
+## 1.3.0-beta.2 · Beta
+
+### English
+
+- Short Java pauses can now be covered by a separate Linux process that sends already prepared voice packets every 20 ms. The queue stays at 600 ms. The first transmission gets a 30 ms head start for buffering. If the sender fails, Vocard switches back to Koe.
+- The audio report includes confirmed sends, send errors and fallback events. These are local measurements. A pause of the entire host or packet loss after transmission can still interrupt playback.
+- `/ping` shows separate bot and voice gateway readings in milliseconds and the channel’s actual region setting, including Automatic. Removed the hard-coded US location.
+- In Up next, use the trash button to remove one track. Open the three-dot menu to copy the song details or open and copy its source link when available. Moving or removing a repeated track now targets the selected occurrence.
+- Linux audio reports can include a snapshot of the active UDP sender thread during a gap. This helps investigate stalls without changing playback or recording audio.
+- The bot leaves voice after one full minute without people, even during playback or in 24/7 mode. Anyone returning cancels the countdown. The audio report lists the reason.
+- The player bar shows the radio song and artist when available. Click the title to search YouTube. Radio history appears below the current song only while the station is playing.
+- Preview the overlap between the current and next track even with an empty queue. Turning automatic transitions off shows a cut. Starting a real mix still requires two eligible tracks.
+- Tempo and pitch have independent fade times from 0 to 5 seconds. Zero applies the change immediately.
+- Playlists and the Spotify import dialog now say “Add selected to queue” and show the selection count.
+- When the first eligible track is added to an empty queue during radio playback, Vocard can prepare it briefly. Skipping the station can reuse it without waiting for preparation. Stop still cancels it.
+- Audio charts now place Lavalink measurements at the end of their own sampling window. On Linux, the JSONL report includes CPU time, run queue wait, scheduling slices and the measurement interval for the UDP sender pool when available. These counters do not measure reception on Discord.
+
+### Polski
+
+- Podczas krótkiej pauzy Javy osobny proces w Linuksie wysyła przygotowane wcześniej pakiety głosowe co 20 ms. Kolejka nadal mieści 600 ms dźwięku. Przy pierwszym starcie nadajnik czeka 30 ms na zebranie zapasu. W razie awarii bot wraca do wysyłania przez Koe.
+- Raport audio zawiera potwierdzenia wysyłki, błędy i przełączenia na Koe. Pomiar kończy się na serwerze bota. Zatrzymanie całego serwera lub utrata pakietów po wysłaniu nadal mogą przerwać odsłuch.
+- `/ping` pokazuje osobno opóźnienie bramy bota i bramy głosowej w milisekundach oraz ustawienie regionu kanału, w tym tryb automatyczny. Usunęliśmy wpisaną na stałe lokalizację w USA.
+- W sekcji „Dalej w kolejce” kosz usuwa jeden utwór. Menu pod trzema kropkami pozwala skopiować dane utworu oraz otworzyć lub skopiować dostępny link. Przy powtórkach przenoszenie i usuwanie dotyczy wskazanej pozycji.
+- W Linuksie raport audio może pokazać stan aktywnego wątku wysyłającego UDP podczas przerwy. Pomiar nie zmienia odtwarzania i nie nagrywa dźwięku.
+- Bot opuszcza kanał po minucie bez ludzi, także podczas odtwarzania i w trybie 24/7. Powrót słuchacza anuluje odliczanie. Raport audio pokazuje przyczynę rozłączenia.
+- Gdy radio podaje tytuł i wykonawcę, widać je na pasku odtwarzania. Kliknięcie tytułu wyszukuje piosenkę na YouTube. Historia pojawia się pod bieżącą piosenką tylko wtedy, gdy radio gra.
+- Podgląd pokazuje nakładanie obecnego i następnego utworu także przy pustej kolejce. Po wyłączeniu automatycznych przejść widać cięcie. Do uruchomienia miksu nadal potrzeba dwóch utworów, które można miksować.
+- Tempo i tonacja mają niezależne czasy płynnej zmiany od 0 do 5 sekund. Zero oznacza zmianę od razu.
+- Na playliście i przy imporcie ze Spotify przycisk „Dodaj zaznaczone do kolejki” pokazuje liczbę wybranych utworów.
+- Po dodaniu pierwszego utworu do pustej kolejki podczas słuchania radia Vocard może go wstępnie przygotować. Pominięcie stacji wykorzysta gotowy utwór, jeśli jest dostępny. Zatrzymanie odtwarzania nadal anuluje przygotowanie.
+- Wykresy przypisują pomiary Lavalinka do końca właściwego przedziału. W Linuksie raport JSONL zawiera dostępne pomiary czasu pracy i oczekiwania na procesor, liczby przydziałów procesora i długości pomiaru dla wątków wysyłających UDP. Dane te nie mierzą odbioru na Discordzie.
+
+## 1.3.0-beta.1 · 2026-12-14
+
+### English
+
+- When a station provides song information, the player shows the artist and title. In the queue’s Now Playing section, copy both with one click or select the title to search YouTube. Queue history keeps up to 12 recent radio songs for the current player session.
+- The bottom player bar now shows a single link to the current track on YouTube, YouTube Music, Spotify, SoundCloud, Bandcamp, Vimeo or Niconico. It can also show a direct MP3 link supplied by the source. The link opens in a new tab and disappears when no suitable address is available.
+- Open the original YouTube video or Spotify track from search results, the queue or recently played tracks. Following a link leaves playback unchanged.
+- The DJ console now mixes two queued tracks at once on the bundled audio engine. Set the overlap from 1 to 12 seconds in 0.01-second steps. The graph shows each track’s share of the mix as you adjust the duration. With automation off, the lines stay separate until you start a manual mix. A late start shortens the overlap to the time left in the outgoing track.
+- You can turn on automatic transitions before adding a second track. The manual button stays visible when the graph is collapsed and explains what is missing. Live streams, tracks with an end marker and incoming tracks with a start offset are excluded. Older audio nodes retain sequential fades.
+- OFF and all nine effects fit in two rows on a wide console. On smaller screens the tiles wrap without a separate scrollbar. Set effect fade-in and fade-out separately from 0 to 5 seconds. Zero applies the change immediately.
+- Spotify playlists now show who imported them on Discord and who owns them on Spotify when available. Choose tracks using the larger checkboxes and highlighted rows. The centered queue button shows how many you selected and confirms the result. Manual and daily sync keep selections for tracks still on the list.
+- The DJ controls now fit between the navigation and the queue on narrower screens.
+
+**Testing this beta.** Listen for a brief dip at the start of a mix. One earlier local test caught a quieter 20 ms frame. The final local run passed. Playback in a real Discord channel and imports with live Spotify accounts still need testing. This beta keeps the existing dashboard session limit.
+
+**Update and rollback.** Save the audio report before replacing the container. In your existing TrueNAS app, set only the image to `ghcr.io/olywas/vocard:1.3.0-beta.1` and redeploy with the same `/config` mount. Use `ghcr.io/olywas/vocard:beta` to follow future betas. Switch back to `ghcr.io/olywas/vocard:latest` and redeploy to return to the stable channel.
+
+[Source code](https://github.com/olywas/vocard/tree/v1.3.0-beta.1) · [Installation](https://github.com/olywas/vocard/blob/v1.3.0-beta.1/README.md) · [Tests](https://github.com/olywas/vocard/blob/v1.3.0-beta.1/docs/development.md)
+
+### Polski
+
+- Gdy stacja podaje dane piosenki, w odtwarzaczu widać wykonawcę i tytuł. W sekcji „Teraz gra” w kolejce możesz je skopiować lub kliknąć tytuł, żeby wyszukać nagranie na YouTube. Historia kolejki pokazuje do 12 ostatnich piosenek radiowych z bieżącej sesji odtwarzacza.
+- Dolny pasek pokazuje jeden link do bieżącego utworu na YouTube, YouTube Music, Spotify, SoundCloud, Bandcamp, Vimeo lub Niconico. Może też pokazać bezpośredni adres pliku MP3 przekazany przez źródło. Link otwiera się w nowej karcie i znika przy braku odpowiedniego adresu.
+- Z wyników wyszukiwania, kolejki i ostatnio granych utworów możesz otworzyć oryginalny film na YouTube lub utwór w Spotify. Kliknięcie odnośnika nie zmienia odtwarzania.
+- Wbudowany silnik miksuje dwa utwory z kolejki jednocześnie. Czas nakładania można ustawić od 1 do 12 s z dokładnością do 0,01 s. Wykres pokazuje udział obu ścieżek w miksie i reaguje na przesunięcie suwaka. Po wyłączeniu automatyki linie pozostają rozdzielone do chwili ręcznego uruchomienia miksu. Przy późnym starcie silnik skraca nakładanie do czasu, który pozostał do końca utworu.
+- Automatykę można włączyć przed dodaniem następnego utworu. Przycisk „Przejdź teraz” pozostaje widoczny po zwinięciu wykresu. Panel wyjaśnia, co blokuje miks. Wyłączone są transmisje na żywo, utwory z wyznaczonym końcem i kolejny utwór z przesuniętym początkiem. Starsze węzły zachowują przejście sekwencyjne.
+- Na playlistach Spotify widać osobno nick osoby importującej z Discorda i właściciela na Spotify, jeśli dane są dostępne. Większe pola wyboru podświetlają całe wiersze. Przycisk pośrodku pokazuje liczbę wybranych utworów i potwierdza wynik. Ręczna i codzienna synchronizacja zachowują zaznaczenie utworów, które nadal są na liście.
+- OFF i dziewięć efektów mieszczą się w dwóch rzędach na szerokiej konsoli. Na telefonie kafelki zawijają się bez osobnego przewijania. Wejście i wyjście efektu mają osobne suwaki od 0 do 5 s. Zero oznacza zmianę natychmiastową.
+- Konsola mieści się między menu i kolejką także na węższych ekranach.
+
+**Testy bety.** Zwróć uwagę na głośność na początku miksu. W jednej z wcześniejszych prób lokalnych pojedyncza ramka 20 ms była cichsza. Ostatnia próba przeszła pomyślnie. Pozostaje odsłuch na kanale Discorda i sprawdzenie importu na rzeczywistych kontach Spotify. Limit czasu sesji panelu pozostaje bez zmian.
+
+**Aktualizacja i powrót.** Przed wymianą kontenera pobierz raport audio. W obecnej aplikacji TrueNAS zmień tylko obraz na `ghcr.io/olywas/vocard:1.3.0-beta.1` i wdróż aplikację ponownie z tym samym katalogiem `/config`. Aby pobierać kolejne bety, użyj `ghcr.io/olywas/vocard:beta`. Powrót do stabilnego kanału wymaga ustawienia `ghcr.io/olywas/vocard:latest` i ponownego wdrożenia.
+
+[Kod źródłowy](https://github.com/olywas/vocard/tree/v1.3.0-beta.1) · [Instalacja](https://github.com/olywas/vocard/blob/v1.3.0-beta.1/README.md) · [Testy](https://github.com/olywas/vocard/blob/v1.3.0-beta.1/docs/development.md)
+
 ## 1.2.0 · 14 grudnia 2026
 
 ### English

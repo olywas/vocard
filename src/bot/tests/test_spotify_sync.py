@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from voicelink import spotify_sync as sync
-from voicelink.spotify_playlist import SpotifyImportError
+from voicelink.spotify_playlist import SpotifyImportError, SpotifyPlaylist
 
 ID = '1234567890123456789012'
 LINK = 'https://open.spotify.com/playlist/' + ID
@@ -24,12 +24,19 @@ class PlaylistSyncTests(unittest.IsolatedAsyncioTestCase):
         self.db = Mock(find_one=AsyncMock(return_value=self.doc))
         self.cas = AsyncMock(return_value=True)
         self.player = SimpleNamespace(ipc_client=SimpleNamespace(send=AsyncMock()))
-        self.load = AsyncMock(return_value=('Source', ['new', 'new'], 1))
+        self.load = AsyncMock(return_value=SpotifyPlaylist('Source', ['new', 'new'], 1))
         self.enterContext(patch.object(sync.MongoDBHandler, '_users_db', self.db))
         self.enterContext(patch.object(sync.MongoDBHandler, 'compare_and_set_playlist', self.cas, create=True))
         self.enterContext(patch.object(sync, 'load_spotify_playlist', self.load))
         self.enterContext(patch.object(sync.Config, 'get_playlist_config', return_value=(5, 800, 'Favourite')))
         self.enterContext(patch.object(sync.time, 'time', return_value=NOW))
+
+    async def test_refresh_replaces_owner_but_never_importer(self):
+        self.item.update(importedByName='Ola', spotifyOwnerName='Old', spotifyOwnerUrl='https://open.spotify.com/user/old')
+        self.load.return_value = SpotifyPlaylist('Name', ['new'], 0, 'Studio')
+        item, _ = await sync.sync_playlist(42, '201')
+        self.assertEqual((item['importedByName'], item['spotifyOwnerName']), ('Ola', 'Studio'))
+        self.assertNotIn('spotifyOwnerUrl', item)
 
     async def test_manual_refresh_preserves_local_name_and_permissions_and_invalidates_old_selection(self):
         item, skipped = await sync.sync_playlist(42, '201')
@@ -59,11 +66,11 @@ class PlaylistSyncTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(SpotifyImportError, 'RATE_LIMIT'):
             await sync.sync_playlist(42, '201')
         self.load.side_effect = None
-        self.load.return_value = ('ok', ['x' * (2**21 + 1)], 0)
+        self.load.return_value = SpotifyPlaylist('ok', ['x' * (2**21 + 1)], 0)
         with self.assertRaisesRegex(SpotifyImportError, 'TOO_LARGE'):
             await sync.sync_playlist(42, '201')
         self.cas.assert_not_awaited()
-        self.load.return_value = ('ok', ['new'], 0)
+        self.load.return_value = SpotifyPlaylist('ok', ['new'], 0)
         self.cas.return_value = False
         with self.assertRaisesRegex(SpotifyImportError, 'CONFLICT'):
             await sync.sync_playlist(42, '201')
