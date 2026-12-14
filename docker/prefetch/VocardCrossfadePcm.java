@@ -40,6 +40,11 @@ final class VocardCrossfadePcm implements AutoCloseable {
         incoming = new OpusDecoder(RATE, CHANNELS);
     }
 
+    void warm(byte[] data, int length) {
+        decode(active, data, length, first);
+        encoder.encode(first, SAMPLES, packet);
+    }
+
     void mix(MutableAudioFrame target, MutableAudioFrame outgoing, MutableAudioFrame next,
              int elapsedMs, int durationMs) {
         if (outgoing != null) {
@@ -99,8 +104,12 @@ final class VocardCrossfadePcm implements AutoCloseable {
             throw new IllegalArgumentException("Expected Discord Opus");
         }
         frame.getData(bytes, 0);
+        decode(decoder, bytes, length, destination);
+    }
+
+    private void decode(OpusDecoder decoder, byte[] input, int length, ShortBuffer destination) {
         packet.clear();
-        packet.put(bytes, 0, length).flip();
+        packet.put(input, 0, length).flip();
         if (decoder.decode(packet, destination) != SAMPLES) {
             throw new IllegalArgumentException("Expected a 20 ms Discord Opus packet");
         }

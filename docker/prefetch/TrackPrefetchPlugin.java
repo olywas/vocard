@@ -277,10 +277,13 @@ public class TrackPrefetchPlugin {
             String encoded = body.path("encodedTrack").textValue();
             JsonNode volume = body.path("volume");
             JsonNode duration = body.path("durationMs");
+            JsonNode tempoNode = body.path("tempo");
+            double tempo = tempoNode.isMissingNode() ? 1 : tempoNode.doubleValue();
             if (!validPlaybackId(id) || encoded == null || encoded.isBlank() || encoded.length() > 8192 ||
                 !volume.isIntegralNumber() || !volume.canConvertToInt() || volume.intValue() < 0 || volume.intValue() > 1000 ||
                 !duration.isIntegralNumber() || !duration.canConvertToInt() || duration.intValue() < 1000 ||
-                duration.intValue() > 12000 || duration.intValue() % 10 != 0) {
+                duration.intValue() > 12000 || duration.intValue() % 10 != 0 ||
+                (!tempoNode.isMissingNode() && !tempoNode.isNumber()) || !Double.isFinite(tempo) || tempo < 0.1 || tempo > 5) {
                 return crossfadeError(400, "CROSSFADE_REQUEST_INVALID");
             }
             PrefetchPlayer player = findPlayer(sessionId, guildId);
@@ -296,7 +299,7 @@ public class TrackPrefetchPlugin {
                 if (!(track instanceof InternalAudioTrack playable) || playable.getSourceManager() == null) {
                     return crossfadeError(400, "CROSSFADE_TRACK_INVALID");
                 }
-                return player.startCrossfade(id, playable, bytes, volume.intValue(), duration.intValue());
+                return player.startCrossfade(id, playable, bytes, volume.intValue(), duration.intValue(), tempo);
             } catch (IOException | RuntimeException invalid) {
                 return crossfadeError(400, "CROSSFADE_TRACK_INVALID");
             }
@@ -422,6 +425,7 @@ public class TrackPrefetchPlugin {
         final ExecutionManager manager;
         private final VocardFxContinuity fxContinuity = new VocardFxContinuity();
         private final VocardScratch scratchOutput = new VocardScratch(scratch);
+        private final VocardCrossfadeLeadIn leadIn = CROSSFADE_ENABLED ? new VocardCrossfadeLeadIn() : null;
         private Crossfade crossfade;
         private CrossfadeFailure crossfadeFailure;
         private VocardCrossfadePcm crossfadeOutput;
@@ -510,37 +514,91 @@ public class TrackPrefetchPlugin {
             }
         }
 
-        private synchronized ResponseEntity<?> startCrossfade(String id, InternalAudioTrack candidate, byte[] encoded,
-                                                               int volume, int durationMs) throws IOException {
-            AudioTrack observed = getPlayingTrack();
-            if (observed == null || !id.equals(playbackId(observed.getUserData()))) {
-                return crossfadeError(409, "CROSSFADE_PLAYBACK_MISMATCH");
-            }
-            Crossfade current = crossfade;
-            if (current != null) {
-                if (current.outgoing != observed || !id.equals(current.playbackId) || current.durationMs != durationMs ||
+        private ResponseEntity<?> startCrossfade(String id, InternalAudioTrack candidate, byte[] encoded,
+                                                  int volume, int durationMs, double tempo) throws IOException {
+            Crossfade current;
+            VocardCrossfadeLeadIn.Snapshot history;
+            synchronized (this) {
+                AudioTrack observed = getPlayingTrack();
+                if (observed == null || !id.equals(playbackId(observed.getUserData()))) {
+                    return crossfadeError(409, "CROSSFADE_PLAYBACK_MISMATCH");
+                }
+                current = crossfade;
+                if (current == null) {
+                    return prepareCrossfade(id, observed, candidate, encoded, volume, durationMs, tempo);
+                }
+                if (current.outgoing != observed || !id.equals(current.playbackId) || current.requestedDurationMs != durationMs ||
+                    current.tempo != tempo ||
                     !Arrays.equals(current.encoded, encoded)) {
                     return crossfadeError(409, "CROSSFADE_BUSY");
                 }
-                if (!current.started && current.isReady()) {
-                    try {
-                        if (crossfadeOutput == null) {
-                            crossfadeOutput = new VocardCrossfadePcm();
-                            encodedOutputTrack = current.outgoing;
-                            crossfadeOutputs.add(this);
-                        }
-                        crossfadeOutput.start();
-                        scratchOutput.reset();
-                        current.started = true;
-                        current.lastOutput = System.nanoTime();
-                    } catch (RuntimeException | LinkageError unavailable) {
-                        closeCrossfadeOutput();
-                        failCrossfade("CROSSFADE_CODEC_UNAVAILABLE", unavailable);
-                        return crossfadeFailure.response();
-                    }
+                if (current.started || current.warming || !current.isReady()) {
+                    return current.response();
                 }
-                return current.response();
+                if (crossfadeOutput != null) {
+                    return activateCrossfade(current);
+                }
+                current.warming = true;
+                history = leadIn.snapshot();
             }
+            return warmCrossfade(current, history);
+        }
+
+        private ResponseEntity<?> warmCrossfade(Crossfade current, VocardCrossfadeLeadIn.Snapshot history) {
+            VocardCrossfadePcm warm = null;
+            try {
+                // Pre-roll the codec with already transmitted A packets while the sender keeps passing A through.
+                warm = new VocardCrossfadePcm();
+                history.replay(warm);
+                synchronized (this) {
+                    if (crossfade != current) {
+                        return crossfadeStatus(current.playbackId);
+                    }
+                    if (!leadIn.catchUp(history, warm)) {
+                        return current.response();
+                    }
+                    crossfadeOutput = warm;
+                    warm = null;
+                    encodedOutputTrack = current.outgoing;
+                    crossfadeOutputs.add(this);
+                    return activateCrossfade(current);
+                }
+            } catch (RuntimeException | LinkageError unavailable) {
+                synchronized (this) {
+                    if (crossfade == current) {
+                        failCrossfade("CROSSFADE_CODEC_UNAVAILABLE", unavailable);
+                    }
+                    return crossfadeStatus(current.playbackId);
+                }
+            } finally {
+                synchronized (this) {
+                    current.warming = false;
+                }
+                if (warm != null) {
+                    warm.close();
+                }
+            }
+        }
+
+        private ResponseEntity<?> activateCrossfade(Crossfade current) {
+            try {
+                long remaining = current.outgoing.getDuration() - current.outgoing.getPosition();
+                double steps = Math.floor(Math.max(0, remaining) / (current.tempo * 10));
+                current.phaseDurationMs = (int) Math.max(10, Math.min(current.requestedDurationMs, steps * 10));
+                crossfadeOutput.start();
+                scratchOutput.reset();
+                current.started = true;
+                current.lastOutput = System.nanoTime();
+                return current.response();
+            } catch (RuntimeException | LinkageError unavailable) {
+                closeCrossfadeOutput();
+                failCrossfade("CROSSFADE_CODEC_UNAVAILABLE", unavailable);
+                return crossfadeFailure.response();
+            }
+        }
+
+        private ResponseEntity<?> prepareCrossfade(String id, AudioTrack observed, InternalAudioTrack candidate,
+                                                   byte[] encoded, int volume, int durationMs, double tempo) throws IOException {
             if (crossfadeFailure != null && id.equals(crossfadeFailure.playbackId())) {
                 return crossfadeFailure.response();
             }
@@ -550,7 +608,7 @@ public class TrackPrefetchPlugin {
                 !DISCORD_OPUS.equals(manager.getConfiguration().getOutputFormat())) {
                 return crossfadeError(409, "CROSSFADE_PLAYBACK_UNAVAILABLE");
             }
-            if (candidate.getDuration() <= durationMs + VocardCrossfadePcm.FRAME_MS) {
+            if (candidate.getDuration() <= (durationMs + VocardCrossfadePcm.FRAME_MS) * Math.max(1, tempo)) {
                 return crossfadeError(409, "CROSSFADE_TRACK_TOO_SHORT");
             }
             Preparation preparation = pending.get();
@@ -569,7 +627,7 @@ public class TrackPrefetchPlugin {
                 return crossfadeError(409, "CROSSFADE_PREPARATION_UNAVAILABLE");
             }
             crossfadeFailure = null;
-            crossfade = new Crossfade(id, outgoing, local, preparation, encoded, durationMs);
+            crossfade = new Crossfade(id, outgoing, local, preparation, encoded, durationMs, tempo);
             return crossfade.response();
         }
 
@@ -668,6 +726,7 @@ public class TrackPrefetchPlugin {
                 }
                 adoptedCrossfade = null;
                 scratchOutput.reset();
+                resetCrossfadeLeadIn();
                 Crossfade current = crossfade;
                 if (current != null) {
                     if (current.complete() && requested instanceof InternalAudioTrack candidate &&
@@ -780,13 +839,14 @@ public class TrackPrefetchPlugin {
         }
 
         private boolean provideOrdinary(MutableAudioFrame targetFrame) {
-            if (!scratch.enabled()) {
+            if (!scratch.enabled() && leadIn == null) {
                 return super.provide(targetFrame);
             }
             AudioTrack observed = getPlayingTrack();
             if (!(observed instanceof InternalAudioTrack track) || !canScratch(track) ||
                 !(track.getActiveExecutor() instanceof LocalAudioTrackExecutor local)) {
                 scratchOutput.reset();
+                resetCrossfadeLeadIn();
                 return super.provide(targetFrame);
             }
             long before = track.getPosition();
@@ -796,14 +856,25 @@ public class TrackPrefetchPlugin {
             if (getPlayingTrack() != track || track.getUserData() != userData || seeking || isSeeking(local) ||
                 SHADOW_TRACK.getVolatile(this) != null || isPaused() || getVolume() == 0) {
                 scratchOutput.reset();
+                resetCrossfadeLeadIn();
             } else if (provided) {
                 if (targetFrame.getTimecode() == track.getPosition()) {
+                    if (leadIn != null) {
+                        leadIn.record(targetFrame, before);
+                    }
                     scratchOutput.accept(track, userData, targetFrame, before);
                 } else {
                     scratchOutput.reset();
+                    resetCrossfadeLeadIn();
                 }
             }
             return provided;
+        }
+
+        private void resetCrossfadeLeadIn() {
+            if (leadIn != null) {
+                leadIn.reset();
+            }
         }
 
         private void continueActiveOutput(MutableAudioFrame target) {
@@ -849,8 +920,8 @@ public class TrackPrefetchPlugin {
                         if (current.complete()) {
                             crossfadeOutput.continueIncoming(target, clock, current.incomingFrame);
                         } else {
-                            crossfadeOutput.mix(target, clock, current.incomingFrame, current.elapsedMs, current.durationMs);
-                            current.elapsedMs = Math.min(current.durationMs, current.elapsedMs + VocardCrossfadePcm.FRAME_MS);
+                            crossfadeOutput.mix(target, clock, current.incomingFrame, current.elapsedMs, current.phaseDurationMs);
+                            current.elapsedMs = Math.min(current.phaseDurationMs, current.elapsedMs + VocardCrossfadePcm.FRAME_MS);
                             if (current.complete()) {
                                 current.completed = System.nanoTime();
                             }
@@ -957,6 +1028,7 @@ public class TrackPrefetchPlugin {
             if (paused) {
                 cancelCurrentPreparation();
                 scratchOutput.reset();
+                resetCrossfadeLeadIn();
             }
             super.setPaused(paused);
         }
@@ -969,6 +1041,7 @@ public class TrackPrefetchPlugin {
             cancelOrdinaryPreparation();
             closeCrossfadeOutput();
             scratchOutput.reset();
+            resetCrossfadeLeadIn();
             super.stopTrack();
         }
 
@@ -1014,26 +1087,30 @@ public class TrackPrefetchPlugin {
         final LocalAudioTrackExecutor outgoingExecutor;
         final Preparation next;
         final byte[] encoded;
-        final int durationMs;
+        final int requestedDurationMs;
+        final double tempo;
         final long created = System.nanoTime();
         final MutableAudioFrame outgoingFrame = new MutableAudioFrame(ByteBuffer.allocate(VocardScratch.MAX_PACKET_BYTES));
         final MutableAudioFrame incomingFrame = new MutableAudioFrame(ByteBuffer.allocate(VocardScratch.MAX_PACKET_BYTES));
         boolean outgoingEnded;
         boolean incomingEnded;
         boolean started;
+        boolean warming;
+        int phaseDurationMs;
         int elapsedMs;
         long outgoingTimecode;
         long lastOutput;
         long completed;
 
         Crossfade(String playbackId, InternalAudioTrack outgoing, LocalAudioTrackExecutor outgoingExecutor,
-                  Preparation next, byte[] encoded, int durationMs) {
+                  Preparation next, byte[] encoded, int durationMs, double tempo) {
             this.playbackId = playbackId;
             this.outgoing = outgoing;
             this.outgoingExecutor = outgoingExecutor;
             this.next = next;
             this.encoded = encoded;
-            this.durationMs = durationMs;
+            this.requestedDurationMs = durationMs;
+            this.tempo = tempo;
             this.outgoingTimecode = outgoing.getPosition();
         }
 
@@ -1044,7 +1121,7 @@ public class TrackPrefetchPlugin {
         }
 
         boolean complete() {
-            return elapsedMs == durationMs;
+            return started && elapsedMs == phaseDurationMs;
         }
 
         long ageMs() {
@@ -1064,7 +1141,7 @@ public class TrackPrefetchPlugin {
                 return ResponseEntity.ok(Map.of("phase", "preparing"));
             }
             return ResponseEntity.ok(Map.of("phase", complete() ? "complete" : "mix", "elapsedMs", elapsedMs,
-                "phaseDurationMs", durationMs, "positionMs", next.track.getPosition()));
+                "phaseDurationMs", phaseDurationMs, "positionMs", next.track.getPosition()));
         }
     }
 

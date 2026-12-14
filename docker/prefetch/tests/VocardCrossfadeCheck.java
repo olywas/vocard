@@ -30,6 +30,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -65,20 +66,34 @@ public final class VocardCrossfadeCheck {
         try (var test = new Harness(source)) {
             adoptIncomingEnd(test);
         }
+        try (var test = new Harness(source)) {
+            shortenToOutgoing(test);
+        }
         System.out.println("Crossfade Opus signal, 10 ms control, continuity, end and cancellation checks passed.");
     }
 
     private static void signalAndAdoption(Harness test) throws Exception {
         test.player.setFilterFactory((track, format, output) -> List.of());
         AudioTrack outgoing = test.start("a");
-        long start = outgoing.getPosition();
-        test.begin("b", 1010);
-        require(number(test.status(), "elapsedMs") == 0, "Polling advanced the mixer without an audio packet");
         AudioTrack successor = test.track("b", "B");
         try (var decoder = new Decode()) {
+            for (int index = 0; index < 14; index++) {
+                test.provide();
+                byte[] original = test.source.first[(int) (test.frame.getTimecode() / 20)];
+                require(Arrays.equals(test.frame.getData(), original), "Warming changed passthrough before the mix");
+                decoder.accept(test.frame.getData());
+            }
+            double outgoingLevel = decoder.rms();
+            long start = outgoing.getPosition();
+            test.begin("b", 1010);
+            require(number(test.status(), "elapsedMs") == 0, "Polling advanced the mixer without an audio packet");
+            double firstMixLevel = Double.POSITIVE_INFINITY;
             for (int index = 0; index < 51; index++) {
                 test.provide();
                 decoder.accept(test.frame.getData());
+                if (index < 3) {
+                    firstMixLevel = Math.min(firstMixLevel, decoder.rms());
+                }
                 if (index == 11) {
                     test.player.setFilterFactory((track, format, output) -> List.of());
                 }
@@ -92,6 +107,11 @@ public final class VocardCrossfadeCheck {
                     System.out.printf(java.util.Locale.ROOT, "Midpoint amplitudes: A %.1f, B %.1f%n", first, second);
                 }
             }
+            // The decoded energy of an isolated sine depends on phase across the codec boundary.
+            // This threshold guards the measured 400 Hz case. The UDP check has a separate absolute threshold.
+            require(firstMixLevel >= outgoingLevel * 0.60,
+                "Opus dipped at the first mixer packets: RMS " + firstMixLevel + " versus " + outgoingLevel);
+            System.out.printf(java.util.Locale.ROOT, "Entry RMS: baseline %.1f, minimum %.1f%n", outgoingLevel, firstMixLevel);
             require(outgoing.getPosition() == start + 1020, "A did not continue from its live playhead");
             Map<?, ?> complete = body(test.status());
             require("complete".equals(complete.get("phase")) && ((Number) complete.get("elapsedMs")).intValue() == 1010,
@@ -160,6 +180,32 @@ public final class VocardCrossfadeCheck {
         require(!test.player.provide(test.frame), "The ended B produced a second copy of its audio");
         require(test.ends.equals(List.of(AudioTrackEndReason.REPLACED, AudioTrackEndReason.FINISHED)),
             "B did not emit exactly one end event after adoption");
+    }
+
+    private static void shortenToOutgoing(Harness test) throws Exception {
+        AudioTrack outgoing = test.start("tempo-a");
+        require(test.post("b", 1000, "A", LOCAL, 5.1).getStatusCode().value() == 400, "Accepted invalid tempo");
+        require(test.post("barely-b", 1000, "A", LOCAL, 2.0).getStatusCode().value() == 409,
+            "B was too short at the requested tempo");
+        require(phase(test.post("b", 1000, "A", LOCAL, 2.0)).equals("preparing"), "Failed to prepare at tempo 2");
+        for (int i = 0; i < 10; i++) {
+            test.provide();
+        }
+        require(outgoing.getPosition() == 200, "The outgoing fixture did not advance while preparing");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        ResponseEntity<?> response;
+        do {
+            require(System.nanoTime() < deadline, "Timed out waiting for B at tempo 2");
+            response = test.post("b", 1000, "A", LOCAL, 2.0);
+            Thread.sleep(5);
+        } while (phase(response).equals("preparing"));
+        require(number(response, "phaseDurationMs") == 500, "Used the original time in place of A's remaining 500 ms");
+        for (int i = 0; i < 25; i++) {
+            test.provide();
+        }
+        response = test.post("b", 1000, "A", LOCAL, 2.0);
+        require(phase(response).equals("complete") && number(response, "elapsedMs") == 500,
+            "Mix time or POST retry did not retain the shortened length");
     }
 
     private static Map<?, ?> body(ResponseEntity<?> response) {
@@ -238,11 +284,18 @@ public final class VocardCrossfadeCheck {
         }
 
         ResponseEntity<?> post(String id, int duration, String token, HttpServletRequest request) throws Exception {
+            return post(id, duration, token, request, null);
+        }
+
+        ResponseEntity<?> post(String id, int duration, String token, HttpServletRequest request, Double tempo) throws Exception {
             var bytes = new ByteArrayOutputStream();
             wrapped.encodeTrack(new MessageOutput(bytes), source.track(id));
             var payload = JSON.createObjectNode().put("playbackId", token)
                 .put("encodedTrack", Base64.getEncoder().encodeToString(bytes.toByteArray()))
                 .put("volume", 100).put("durationMs", duration);
+            if (tempo != null) {
+                payload.put("tempo", tempo);
+            }
             return controller.startCrossfade("test", 1L, payload, request);
         }
 
@@ -268,9 +321,9 @@ public final class VocardCrossfadeCheck {
 
         AudioTrack track(String id) {
             int count = switch (id) {
-                case "near-end" -> 20;
                 case "short-b" -> 40;
                 case "barely-b" -> 52;
+                case "tempo-a" -> 60;
                 default -> 300;
             };
             var info = new AudioTrackInfo("Fixture " + id, "Synthetic", count * 20L, id, false, null);
@@ -289,7 +342,8 @@ public final class VocardCrossfadeCheck {
                 @Override public void process(LocalAudioTrackExecutor executor) {
                     byte[][] data = info.identifier.endsWith("b") ? second : first;
                     executor.executeProcessingLoop(() -> {
-                        while (sequence < info.length / 20) {
+                        int count = "near-end".equals(info.identifier) ? 20 : (int) (info.length / 20);
+                        while (sequence < count) {
                             executor.getAudioBuffer().consume(new ImmutableAudioFrame(sequence * 20L,
                                 data[sequence], 100, DISCORD_OPUS));
                             sequence++;
@@ -347,6 +401,15 @@ public final class VocardCrossfadeCheck {
                 quadrature += pcm.get(i * 2) * Math.sin(angle);
             }
             return Math.hypot(inPhase, quadrature) * 2 / SAMPLES;
+        }
+
+        double rms() {
+            double squares = 0;
+            for (int i = 0; i < SAMPLES; i++) {
+                double sample = pcm.get(i * 2);
+                squares += sample * sample;
+            }
+            return Math.sqrt(squares / SAMPLES);
         }
 
         @Override public void close() { decoder.close(); }
