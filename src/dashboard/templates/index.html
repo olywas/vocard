@@ -38,7 +38,11 @@
                 copyLink: {{ _('Link copied to clipboard') | tojson }},
                 trackActions: {
                     youtube: {{ _('Open on YouTube') | tojson }},
+                    youtubeMusic: {{ _('Open on YouTube Music') | tojson }},
                     spotify: {{ _('Open on Spotify') | tojson }},
+                    soundcloud: {{ _('Open on SoundCloud') | tojson }},
+                    provider: {{ _('Open track on {0}') | tojson }},
+                    mp3: {{ _('Open MP3 file') | tojson }},
                     radioSearch: {{ _('Search on YouTube') | tojson }},
                     copySong: {{ _('Copy artist and title') | tojson }},
                     songCopied: {{ _('Artist and title copied to clipboard') | tojson }},
@@ -106,11 +110,17 @@
                     loading: {{ _('Importing Spotify playlist…') | tojson }},
                     queueLoading: {{ _('Adding tracks to the queue…') | tojson }},
                     syncLoading: {{ _('Synchronizing playlist…') | tojson }},
-                    success: {{ _('Tracks added: {0}. Skipped: {1}.') | tojson }},
+                    saveSuccess: {{ _('Playlist saved. Tracks: {0}. Skipped: {1}.') | tojson }},
                     syncSuccess: {{ _('Tracks after synchronization: {0}. Skipped: {1}.') | tojson }},
                     sync: {{ _('Synchronize now') | tojson }},
                     playlistActions: {{ _('Playlist actions') | tojson }},
                     addSelected: {{ _('Add selected') | tojson }},
+                    addSelectedCount: {{ _('Add selected ({0})') | tojson }},
+                    queueSuccess: {{ _('Added to the queue: {0}. Skipped: {1}.') | tojson }},
+                    close: {{ _('Close') | tojson }},
+                    owner: {{ _('Spotify playlist owner') | tojson }},
+                    importedBy: {{ _('Imported by (Discord)') | tojson }},
+                    unknown: {{ _('Unavailable') | tojson }},
                     errors: {
                         SPOTIFY_IMPORT_INVALID: {{ _('Paste a valid Spotify playlist link.') | tojson }},
                         SPOTIFY_IMPORT_UNCONFIGURED: {{ _('Spotify playlist import is unavailable on this installation.') | tojson }},
@@ -292,7 +302,9 @@
                     overlapTime: {{ _('Overlap {0} s') | tojson }},
                     overlapDuration: {{ _('Overlap duration') | tojson }},
                     transitionDuration: {{ _('Transition duration') | tojson }},
-                    transitionOverlap: {{ _('Tracks overlap at equal power.') | tojson }},
+                    transitionOverlap: {{ _('Live mix · relative power') | tojson }},
+                    transitionPreview: {{ _('Mix preview · relative power') | tojson }},
+                    transitionCut: {{ _('No overlap') | tojson }},
                     transitionSequential: {{ _('The current track fades out, then the next track fades in.') | tojson }},
                     transitionLegacy: {{ _('This audio server fades tracks one after the other.') | tojson }},
                     transitionPreparing: {{ _('Preparing the next track…') | tojson }},
@@ -367,6 +379,7 @@
                         </div>
                         <h2 class="title" id="spotify-import-title">{{ _('Spotify playlist') }}</h2>
                         <p class="description" id="spotify-import-description">{{ _('Add tracks to the queue or save the Spotify playlist to your playlists.') }}</p>
+                        <dl id="spotify-import-people" class="spotify-playlist-people" hidden></dl>
                     </div>
                     <div class="section">
                         <p id="spotify-import-state" role="status"></p>
@@ -374,8 +387,8 @@
                         <div id="spotify-import-tracks" class="spotify-import-tracks" role="group" aria-label="{{ _('Songs') }}"></div>
                     </div>
                     <div class="footer spotify-import-actions">
-                        <button id="spotify-import-queue-all" class="btn submit" type="button" disabled>{{ _('Add all to queue') }}</button>
-                        <button id="spotify-import-queue-selected" class="btn" type="button" disabled>{{ _('Add selected') }}</button>
+                        <button id="spotify-import-queue-selected" class="btn playlist-selection-action" type="button" disabled>{{ _('Add selected') }}</button>
+                        <button id="spotify-import-queue-all" class="btn" type="button" disabled>{{ _('Add all to queue') }}</button>
                         <button id="spotify-import-save" class="btn" type="button" disabled>{{ _('Add to playlists') }}</button>
                         <button id="spotify-import-cancel" class="btn close" type="button">{{ _('Cancel') }}</button>
                     </div>

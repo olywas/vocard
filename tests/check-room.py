@@ -173,7 +173,7 @@ def create_player(bot):
     channel = SimpleNamespace(name="Test", members=[])
     for user_id in LISTENERS.values():
         channel.members.append(SimpleNamespace(
-            id=int(user_id), name="Listener-" + user_id[0], bot=False, display_avatar=SimpleNamespace(url=""),
+            id=int(user_id), name="Listener-" + user_id[0], display_name="DJ " + user_id[0], bot=False, display_avatar=SimpleNamespace(url=""),
             voice=SimpleNamespace(channel=channel), guild_permissions=SimpleNamespace(manage_guild=False)))
     members = {member.id: member for member in channel.members}
     guild = channel.guild = SimpleNamespace(id=int(GUILD), name="Test", get_member=members.get)
@@ -249,7 +249,10 @@ async def check_spotify(bot, sockets):
         if endpoint == spotify_playlist.TOKEN_URL:
             return {"access_token": "fixture-only"}
         if endpoint.endswith(playlist_id):
-            return {"name": "Muzyka 🎧", "snapshot_id": str(size), "items": {"total": size}}
+            assert "owner" in kwargs["params"]["fields"]
+            return {"name": "Muzyka 🎧", "snapshot_id": str(size), "items": {"total": size},
+                    "owner": {"id": "studio", "display_name": f"Studio {size}",
+                              "external_urls": {"spotify": "https://open.spotify.com/user/studio"}}}
         assert endpoint.endswith(f"/{playlist_id}/items")
         offset = kwargs["params"]["offset"]
         end = min(offset + kwargs["params"]["limit"], size)
@@ -272,14 +275,18 @@ async def check_spotify(bot, sockets):
             patch.object(spotify_playlist, "_request_json", fixture):
         preview = await request(first, "previewSpotify", 101, query=url)
         assert preview["status"] == "spotifyPreview" and len(preview["tracks"]) == size
+        assert preview["spotifyOwnerName"] == "Studio 403" and preview["importedByName"] == "DJ 3"
         assert sum(map(len, preview["tracks"])) > 128 * 1024
         wrong = await request(second, "importSpotify", 102, previewId=preview["previewId"], playlistId="new")
         assert wrong.get("code") == "SPOTIFY_IMPORT_EXPIRED"
         saved = await request(first, "importSpotify", 103, previewId=preview["previewId"], playlistId="new")
         assert saved["status"] == "spotifyImported" and saved["data"]["tracks"] == preview["tracks"]
+        assert saved["data"]["spotifyOwnerUrl"] == "https://open.spotify.com/user/studio"
+        assert saved["data"]["spotifyOwnerName"] == "Studio 403" and saved["data"]["importedByName"] == "DJ 3"
         local_id = saved["playlistId"]
         size += 1
         updated = await request(first, "syncSpotify", 104, playlistId=local_id)
+        assert updated["data"]["spotifyOwnerName"] == "Studio 404" and updated["data"]["importedByName"] == "DJ 3"
         assert updated.get("count") == size, (updated.get("status"), updated.get("code"))
         assert updated["data"]["tracks"][:-1] == preview["tracks"]
         uid = int(LISTENERS["test-only"])
@@ -288,6 +295,7 @@ async def check_spotify(bot, sockets):
         await spotify_sync.sync_due_playlists(bot)
         refreshed = await receive(first, "updatePlaylist")
         assert refreshed["status"] == "spotifySynced" and refreshed["count"] == size
+        assert refreshed["data"]["spotifyOwnerName"] == "Studio 405" and refreshed["data"]["importedByName"] == "DJ 3"
         await first.send_json({"op": "addTracks", "type": "queuePlaylist", "requestId": 105,
                                "playlistId": local_id, "syncedAt": refreshed["data"]["syncedAt"],
                                "indices": [size - 1, 0]})
@@ -298,7 +306,8 @@ async def check_spotify(bot, sockets):
         assert queued["status"] == "spotifyImported" and queued["count"] == 2
         created = await request(second, "createPlaylist", 106, playlistName="Online", playlistUrl=url)
         assert created["status"] == "created" and created["data"]["tracks"] == refreshed["data"]["tracks"]
-        print("OK: playlist preview, isolation, save, manual and daily sync, online form, selected tracks on 2 sockets.")
+        assert created["data"]["spotifyOwnerName"] == "Studio 405" and created["data"]["importedByName"] == "DJ 4"
+        print("OK: playlist preview, owner and importer, isolation, save, manual and daily sync, online form, selected tracks on 2 sockets.")
 
 
 async def run():

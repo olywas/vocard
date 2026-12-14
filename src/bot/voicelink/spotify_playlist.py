@@ -3,7 +3,9 @@
 import asyncio
 import os
 import re
-from urllib.parse import parse_qs, urlsplit
+import unicodedata
+from dataclasses import dataclass
+from urllib.parse import parse_qs, quote, urlsplit
 
 import aiohttp
 
@@ -136,7 +138,44 @@ async def _read_tracks(session, url, headers, *, legacy, limit):
             raise SpotifyImportError('CHANGED')
 
 
-async def load_spotify_playlist(query: str, *, limit: int) -> tuple[str, list[str], int]:
+@dataclass(frozen=True)
+class SpotifyPlaylist:
+    name: str
+    tracks: list[str]
+    skipped: int
+    owner_name: str = ''
+    owner_url: str = ''
+
+    def owner_fields(self) -> dict[str, str]:
+        fields = {}
+        if self.owner_name:
+            fields['spotifyOwnerName'] = self.owner_name
+        if self.owner_url:
+            fields['spotifyOwnerUrl'] = self.owner_url
+        return fields
+
+
+def profile_name(value: object) -> str:
+    if not isinstance(value, str):
+        return ''
+    text = ' '.join(value.split())
+    return ''.join(c for c in text if unicodedata.category(c) not in ('Cc', 'Cf', 'Cs'))[:100].strip()
+
+
+def _owner(details: dict) -> tuple[str, str]:
+    owner = details.get('owner')
+    if not isinstance(owner, dict):
+        return '', ''
+    identifier = owner.get('id')
+    name = profile_name(owner.get('display_name'))
+    if (not isinstance(identifier, str) or not re.fullmatch(r'[\w.+~-]{1,128}', identifier)
+            or identifier in ('.', '..')):
+        return name, ''
+    # Build the link from the Spotify user ID, never a URL supplied by the panel.
+    return name or identifier, f'https://open.spotify.com/user/{quote(identifier, safe="")}'
+
+
+async def load_spotify_playlist(query: str, *, limit: int) -> SpotifyPlaylist:
     playlist_id = spotify_playlist_id(query)
     if playlist_id is None or type(limit) is not int or limit < 0:
         raise SpotifyImportError('INVALID')
@@ -156,7 +195,7 @@ async def load_spotify_playlist(query: str, *, limit: int) -> tuple[str, list[st
                 raise SpotifyImportError('FAILED')
             headers = {'Authorization': f'Bearer {token}'}
             url = f'{PLAYLISTS_URL}/{playlist_id}'
-            params = {'market': 'PL', 'fields': 'name,snapshot_id,items(total),tracks(total)'}
+            params = {'market': 'PL', 'fields': 'name,snapshot_id,owner(id,display_name),items(total),tracks(total)'}
             details = await _request_json(session, 'GET', url, headers=headers, params=params)
             name, snapshot = details.get('name'), details.get('snapshot_id')
             if not isinstance(name, str) or not isinstance(snapshot, str) or not snapshot:
@@ -168,7 +207,7 @@ async def load_spotify_playlist(query: str, *, limit: int) -> tuple[str, list[st
                 raise SpotifyImportError('CHANGED')
             if not tracks:
                 raise SpotifyImportError('EMPTY')
-            return name, tracks, skipped
+            return SpotifyPlaylist(name, tracks, skipped, *_owner(final_details))
     except TimeoutError:
         raise SpotifyImportError('TIMEOUT') from None
     except (aiohttp.ClientError, AttributeError, TypeError, ValueError, OverflowError):

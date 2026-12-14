@@ -280,12 +280,16 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
         _, second = await self.start_queue()
         second.requester = SimpleNamespace(id=42, bot=False)
         self.player.bot.loop = asyncio.get_running_loop()
-        history = AsyncMock()
+        recorded = asyncio.Event()
+        history = AsyncMock(side_effect=lambda *_: recorded.set())
         with patch.object(MongoDBHandler, 'update_user', history):
             self.assertIsNone(await self.change(type='transitionNow'))
             self.complete.set()
             await self.wait_for_current(second)
             await self.player.do_next()
+            # The player schedules the history write separately from the handoff.
+            await self.wait_for(recorded)
+        history.assert_called_once()
         history.assert_awaited_once_with(42, {'$push': {'history': {'$each': ['encoded-second'], '$slice': -25}}})
 
     async def test_manual_mix_reuses_matching_prefetch_and_cancels_another_track(self):

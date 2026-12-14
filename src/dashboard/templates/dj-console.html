@@ -53,11 +53,11 @@
                 <div class="dj-panel-actions">
                     <button class="dj-icon-button" type="button" data-dj-part="switch-mode" aria-pressed="false"
                         aria-controls="dj-effects-panel dj-pads-panel" aria-label="{{ _('Cue points') }}" title="{{ _('Cue points') }}">{{ dj_icon('bookmark') }}</button>
-                    <button type="button" data-dj-part="reset-effects" disabled>{{ dj_icon('block') }} {{ _('Turn effects off') }}</button>
                 </div>
             </div>
-            <div class="dj-effects-grid" data-dj-part="effects" id="dj-effects-panel" role="group" aria-labelledby="dj-effects-title" tabindex="0"></div>
-            <p class="dj-effects-scroll-hint" data-dj-part="effects-scroll-hint" hidden>{{ _('Scroll for more effects') }}</p>
+            <div class="dj-effects-grid" data-dj-part="effects" id="dj-effects-panel" role="group"
+                aria-labelledby="dj-effects-title" data-dj-off-label="{{ _('Turn effects off') }}"
+                data-dj-lowpass-label="{{ _('Low-pass') }}"></div>
             <div class="dj-effects-fade" data-dj-part="effects-fade">
                 {% for part, title in [('effect-fade-time', _('Fade in')), ('effect-exit-time', _('Fade out'))] %}
                 <label>
@@ -105,23 +105,27 @@
                     </div>
                 </div>
                 <div class="dj-envelope-wrap" data-dj-part="envelope-wrap" aria-hidden="true">
-                    <svg class="dj-envelope" viewBox="0 0 800 88" preserveAspectRatio="none" aria-hidden="true">
+                    <svg class="dj-envelope" data-dj-part="envelope" aria-hidden="true">
                         <defs>
-                            <linearGradient id="dj-fade-out-fill" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox">
-                                <stop stop-color="#7b29d9"/><stop offset="1" stop-color="#4f237d"/>
+                            <linearGradient id="dj-fade-out-fill" x2="0" y2="100%">
+                                <stop stop-color="#9043ff" stop-opacity=".42"/>
+                                <stop offset="1" stop-color="#9043ff" stop-opacity=".03"/>
                             </linearGradient>
-                            <linearGradient id="dj-fade-in-fill" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox">
-                                <stop stop-color="#ad76e9"/><stop offset="1" stop-color="#655078"/>
+                            <linearGradient id="dj-fade-in-fill" x2="0" y2="100%">
+                                <stop stop-color="#d6acff" stop-opacity=".32"/>
+                                <stop offset="1" stop-color="#d6acff" stop-opacity=".02"/>
                             </linearGradient>
                         </defs>
-                        <path class="dj-envelope-guides" d="M0 4 H800 M0 44 H800 M0 84 H800" vector-effect="non-scaling-stroke"/>
-                        <rect class="dj-overlap-zone" data-dj-part="overlap-zone" x="0" y="0" width="0" height="88" vector-effect="non-scaling-stroke"/>
-                        <path data-dj-part="envelope-out-fill" fill="url(#dj-fade-out-fill)" opacity=".62"/>
-                        <path data-dj-part="envelope-in-fill" fill="url(#dj-fade-in-fill)" opacity=".48"/>
-                        <path data-dj-part="envelope-out" class="dj-envelope-out" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/>
-                        <path data-dj-part="envelope-in" class="dj-envelope-in" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/>
+                        <path data-dj-part="plot-midline" class="dj-envelope-midline"/>
+                        <path data-dj-part="plot-guides" class="dj-envelope-guides"/>
+                        <path data-dj-part="envelope-out-fill" fill="url(#dj-fade-out-fill)"/>
+                        <path data-dj-part="envelope-in-fill" fill="url(#dj-fade-in-fill)"/>
+                        <g fill="none" stroke-width="2.25" stroke-linecap="round">
+                            <path data-dj-part="envelope-out" class="dj-envelope-out"/>
+                            <path data-dj-part="envelope-in" class="dj-envelope-in"/>
+                        </g>
                     </svg>
-                    <span class="dj-playhead" aria-hidden="true"></span>
+                    <span class="dj-playhead" aria-hidden="true"><span></span><span></span></span>
                 </div>
                 <div class="dj-graph-axis" data-dj-part="graph-axis" hidden>
                     <span data-dj-part="axis-start"></span><span data-dj-part="axis-end"></span>

@@ -30,7 +30,7 @@ from voicelink.queue import FairQueue
 from voicelink.radio import catalogue
 from voicelink.radio_display import radio_state
 from voicelink.player import check_voice_permissions
-from voicelink.spotify_playlist import SpotifyImportError, load_spotify_playlist, spotify_playlist_id
+from voicelink.spotify_playlist import SpotifyImportError, SpotifyPlaylist, load_spotify_playlist, profile_name, spotify_playlist_id
 from voicelink.utils import TempCtx
 
 if TYPE_CHECKING:
@@ -93,6 +93,7 @@ class SpotifyPreview:
     tracks: list[str]
     skipped: int
     expires: float
+    credits: dict[str, str]
 
 
 _spotify_previews: OrderedDict[int, SpotifyPreview] = OrderedDict()
@@ -620,7 +621,9 @@ async def _loadPlaylist(playlist: Dict) -> Optional[List[Track]]:
             if isinstance(playlist.get("tracks"), list):
                 return playlist["tracks"]
             from voicelink.spotify_sync import check_track_size
-            _, tracks, _ = await load_spotify_playlist(f"https://open.spotify.com/playlist/{spotify_id}", limit=SPOTIFY_PREVIEW_LIMIT)
+            remote = await load_spotify_playlist(f"https://open.spotify.com/playlist/{spotify_id}", limit=SPOTIFY_PREVIEW_LIMIT)
+            tracks = remote.tracks
+            playlist.update(remote.owner_fields())
             check_track_size(tracks)
             return tracks
         tracks: List[Track]= await NodePool.get_node().get_tracks(playlist.get("uri"), requester=None)
@@ -664,6 +667,10 @@ async def getPlaylist(bot: commands.Bot, data: Dict) -> Dict:
     except SpotifyImportError as error:
         return spotify_error(data, error.code, "playlist_load")
     payload["tracks"] = (playlist or {}).get("tracks") or []
+    if playlist and _spotify_link_id(playlist):
+        for field in ("spotifyOwnerName", "spotifyOwnerUrl", "importedByName"):
+            if field in playlist:
+                payload[field] = playlist[field]
     if playlist and type(playlist.get("syncedAt")) is int:
         payload["syncedAt"] = playlist["syncedAt"]
     elif playlist and playlist.get("type") in ("link", "share"):
@@ -1145,13 +1152,22 @@ def _safe_playlist_name(raw: str) -> str:
     return " ".join("".join(clean).split())[:PLAYLIST_NAME_LENGTH].rstrip()
 
 
-async def _preview_spotify(user_id: int, data: Dict) -> Dict:
+def _spotify_credits(member: Member, remote: SpotifyPlaylist) -> dict[str, str]:
+    credits = remote.owner_fields()
+    nickname = profile_name(getattr(member, "display_name", None)) or profile_name(getattr(member, "name", None))
+    if nickname:
+        credits["importedByName"] = nickname
+    return credits
+
+
+async def _preview_spotify(user_id: int, member: Member, data: Dict) -> Dict:
     from voicelink.spotify_sync import check_track_size
 
     query = data.get("query")
     if not isinstance(query, str) or len(query) > 2048 or not (spotify_id := spotify_playlist_id(query)):
         raise SpotifyImportError("INVALID")
-    name, tracks, skipped = await load_spotify_playlist(query, limit=SPOTIFY_PREVIEW_LIMIT)
+    remote = await load_spotify_playlist(query, limit=SPOTIFY_PREVIEW_LIMIT)
+    name, tracks, skipped = remote.name, remote.tracks, remote.skipped
     if not tracks:
         raise SpotifyImportError("EMPTY")
     if len(tracks) > SPOTIFY_PREVIEW_LIMIT:
@@ -1161,14 +1177,15 @@ async def _preview_spotify(user_id: int, data: Dict) -> Dict:
     now = monotonic()
     while _spotify_previews and next(iter(_spotify_previews.values())).expires <= now:
         _spotify_previews.popitem(last=False)
-    preview = SpotifyPreview(uuid4().hex, spotify_id, safe_name, tracks, skipped, now + SPOTIFY_PREVIEW_TTL)
+    preview = SpotifyPreview(uuid4().hex, spotify_id, safe_name, tracks, skipped, now + SPOTIFY_PREVIEW_TTL,
+                             _spotify_credits(member, remote))
     _spotify_previews[user_id] = preview
     _spotify_previews.move_to_end(user_id)
     if len(_spotify_previews) > MAX_SPOTIFY_PREVIEWS:
         _spotify_previews.popitem(last=False)
     return {
         **_spotify_reply(data, "spotifyPreview"), "previewId": preview.preview_id,
-        "name": safe_name, "tracks": tracks, "skipped": skipped,
+        "name": safe_name, "tracks": tracks, "skipped": skipped, **preview.credits,
     }
 
 
@@ -1182,7 +1199,8 @@ def _read_spotify_preview(user_id: int, data: Dict) -> SpotifyPreview:
     return preview
 
 
-async def _save_spotify_playlist(user_id: int, spotify_id: str, name: str, tracks: list[str], *, check_name: bool) -> tuple[str, Dict]:
+async def _save_spotify_playlist(user_id: int, spotify_id: str, name: str, tracks: list[str], *,
+                                 credits: dict[str, str], check_name: bool) -> tuple[str, Dict]:
     max_playlists, max_tracks, _ = Config().get_playlist_config()
     if len(tracks) > min(max_tracks, SPOTIFY_SAVED_TRACK_LIMIT):
         raise SpotifyImportError("TOO_LARGE")
@@ -1208,7 +1226,7 @@ async def _save_spotify_playlist(user_id: int, spotify_id: str, name: str, track
             if name.casefold() not in names:
                 break
     playlist = {
-        "type": "link", "name": name, "perms": {"read": []}, "spotifyId": spotify_id,
+        **credits, "type": "link", "name": name, "perms": {"read": []}, "spotifyId": spotify_id,
         "uri": f"https://open.spotify.com/playlist/{spotify_id}", "syncedAt": int(time.time()), "tracks": tracks,
     }
     if not await MongoDBHandler.compare_and_set_playlist(user_id, snapshot, playlist_id, playlist):
@@ -1298,17 +1316,20 @@ async def _run_spotify_request(bot, guild, member, user_id: int, data: Dict, kin
         if not isinstance(name, str) or not (name := _safe_playlist_name(name)):
             raise SpotifyImportError("INVALID")
         query = data["playlistUrl"]
-        _, tracks, _ = await load_spotify_playlist(query, limit=min(Config().get_playlist_config()[1], SPOTIFY_SAVED_TRACK_LIMIT))
+        remote = await load_spotify_playlist(query, limit=min(Config().get_playlist_config()[1], SPOTIFY_SAVED_TRACK_LIMIT))
+        tracks = remote.tracks
         if not tracks:
             raise SpotifyImportError("EMPTY")
         check_track_size(tracks)
-        playlist_id, playlist = await _save_spotify_playlist(user_id, spotify_playlist_id(query), name, tracks, check_name=True)
+        playlist_id, playlist = await _save_spotify_playlist(
+            user_id, spotify_playlist_id(query), name, tracks, credits=_spotify_credits(member, remote), check_name=True,
+        )
         return {
             **_spotify_reply(data, "created"), "playlistId": playlist_id, "data": playlist,
             **ipc_message("You have created '{0}' playlist.", playlist["name"]),
         }
     if kind == "previewSpotify":
-        return await _preview_spotify(user_id, data)
+        return await _preview_spotify(user_id, member, data)
     if kind == "syncSpotify":
         if not (playlist_id := _playlist_id(data)):
             raise SpotifyImportError("DESTINATION")
@@ -1348,7 +1369,7 @@ async def _run_spotify_request(bot, guild, member, user_id: int, data: Dict, kin
         if "indices" in data:
             raise SpotifyImportError("INVALID")
         playlist_id, playlist = await _save_spotify_playlist(
-            user_id, preview.spotify_id, preview.name, preview.tracks, check_name=False,
+            user_id, preview.spotify_id, preview.name, preview.tracks, credits=preview.credits, check_name=False,
         )
         response = {"playlistId": playlist_id, "data": playlist, "count": len(preview.tracks), "skipped": preview.skipped}
     if _spotify_previews.get(user_id) is preview:

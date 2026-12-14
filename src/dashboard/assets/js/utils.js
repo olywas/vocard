@@ -49,25 +49,29 @@ function originalTrackLink(track) {
     if (typeof id !== "string") return null;
     const source = String(track.source ?? "").toLowerCase().replace(/[-_ ]/g, "");
     if (source === "spotify" && id.length === 22 && !/[^A-Za-z0-9]/.test(id)) {
-        return { href: `https://open.spotify.com/track/${id}`, label: localeTexts.trackActions.spotify };
+        return { href: `https://open.spotify.com/track/${id}`, label: localeTexts.trackActions.spotify, source };
     }
     if (["youtube", "youtubemusic", "ytmusic"].includes(source) && id.length === 11 && !/[^A-Za-z0-9_-]/.test(id)) {
-        return { href: `https://www.youtube.com/watch?v=${id}`, label: localeTexts.trackActions.youtube };
+        return { href: `https://www.youtube.com/watch?v=${id}`, label: localeTexts.trackActions.youtube, source };
     }
     return null;
+}
+
+function httpsTrackUrl(value) {
+    if (typeof value !== "string" || !/^https:\/\//i.test(value) || /[\s\\\x00-\x1f\x7f]/.test(value)) return null;
+    try {
+        const url = new URL(value);
+        return url.port || url.username || url.password ? null : url;
+    } catch {
+        return null;
+    }
 }
 
 function copyableTrackUrl(track) {
     const original = originalTrackLink(track);
     if (original) return original.href;
-    if (typeof track?.uri !== "string" || !/^https:\/\//i.test(track.uri) || /[\s\\]/.test(track.uri)) return "";
-    let url;
-    try {
-        url = new URL(track.uri);
-    } catch {
-        return "";
-    }
-    if (url.port || url.username || url.password) return "";
+    const url = httpsTrackUrl(track?.uri);
+    if (!url) return "";
 
     const { hostname, pathname } = url;
     switch (track.source) {
@@ -109,6 +113,56 @@ function copyableTrackUrl(track) {
     }
 }
 
+function directMp3Url(track) {
+    if (track?.isStream || (track?.source !== "mp3" && (track?.source !== "http" || track.isStream !== false))) return "";
+    const url = httpsTrackUrl(track.uri);
+    if (!url || /[?#]/.test(track.uri) || !/\.mp3$/i.test(url.pathname)) return "";
+
+    const { hostname } = url;
+    const domain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/i;
+    const localSuffix = /\.(?:arpa|corp|example|home|internal|intranet|invalid|lan|local|localdomain|localhost|onion|private|test)$/i;
+    return domain.test(hostname) && !localSuffix.test(hostname) ? url.href : "";
+}
+
+const DIRECT_TRACK_PROVIDERS = new Map([
+    ["bandcamp", "Bandcamp"],
+    ["vimeo", "Vimeo"],
+    ["nico", "Niconico"],
+    ["niconico", "Niconico"],
+]);
+
+function controllerTrackLinkHtml(track) {
+    const original = originalTrackLink(track);
+    if (original?.source === "spotify") {
+        return trackLinkHtml({ ...original, name: "Spotify", icon: "fa-brands fa-spotify" });
+    }
+    if (original) {
+        const uri = httpsTrackUrl(track.uri);
+        const music = original.source !== "youtube" || (
+            uri?.hostname === "music.youtube.com" && uri.pathname === "/watch" && uri.searchParams.get("v") === track.identifier
+        );
+        return trackLinkHtml({
+            href: music ? `https://music.youtube.com/watch?v=${track.identifier}` : original.href,
+            label: music ? localeTexts.trackActions.youtubeMusic : original.label,
+            name: music ? "YouTube Music" : "YouTube",
+            icon: "fa-brands fa-youtube",
+        });
+    }
+    if (track?.source === "soundcloud") {
+        const href = copyableTrackUrl(track);
+        if (!href || [...new URL(track.uri).searchParams.keys()].some(key => !/^(?:utm_[a-z_]+|in|ref|referrer|si)$/i.test(key))) return "";
+        return trackLinkHtml({ href, label: localeTexts.trackActions.soundcloud, name: "SoundCloud", icon: "fa-brands fa-soundcloud" });
+    }
+    const provider = DIRECT_TRACK_PROVIDERS.get(track?.source);
+    if (provider && !track.isStream) {
+        const href = copyableTrackUrl(track);
+        if (!href || [...new URL(track.uri).searchParams.keys()].some(key => !/^(?:utm_[a-z_]+|from|share|ref|referrer|autoplay)$/i.test(key))) return "";
+        return trackLinkHtml({ href, label: formatString(localeTexts.trackActions.provider, provider), name: provider });
+    }
+    const href = directMp3Url(track);
+    return href ? trackLinkHtml({ href, label: localeTexts.trackActions.mp3, name: "MP3", icon: "fa-solid fa-music" }) : "";
+}
+
 function radioSongLink(song) {
     const url = new URL("https://www.youtube.com/results");
     url.searchParams.set("search_query", `${song.artist} ${song.title}`);
@@ -117,12 +171,15 @@ function radioSongLink(song) {
 
 function trackLinkHtml(link, text = "") {
     if (!link) return "";
-    const icon = '<i class="material-symbols-outlined" aria-hidden="true">open_in_new</i>';
     const label = escapeHtml(link.label);
     if (text) {
         return `<a class="track-source-link track-title-link" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${escapeHtml(text)} · ${label}">${escapeHtml(text)}</a>`;
     }
-    return `<a class="track-source-link track-action" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">${icon}</a>`;
+    const icon = link.icon
+        ? `<i class="${escapeHtml(link.icon)}" aria-hidden="true"></i>`
+        : '<i class="material-symbols-outlined" aria-hidden="true">open_in_new</i>';
+    const name = link.name ? `<span class="track-source-name">${escapeHtml(link.name)}</span>` : "";
+    return `<a class="track-source-link track-action" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">${icon}${name}</a>`;
 }
 
 function trackActionsHtml(track, radioSong, { includeLink = true } = {}) {

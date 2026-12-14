@@ -204,6 +204,7 @@ function buildPlaylistHtml(dataId, playlist, type) {
                             <p class="middle ${playlist?.tracks ? "" : "skeleton"}">
                                 ${playlist?.tracks ? `${playlist.tracks.length}&nbsp;${escapeHtml(localeTexts.songs)} • ${msToReadableTime(totalTime)}` : ""}
                             </p>
+                            ${spotifyOnline ? `<dl class="spotify-playlist-people">${spotifyPlaylistPeopleHtml(playlist)}</dl>` : ""}
                         </div>
                     </div>
                     ${
@@ -220,8 +221,10 @@ function buildPlaylistHtml(dataId, playlist, type) {
             </div>
 
             <div class="section">
-                ${selectable && decodedTracks.length ? `<button type="button" class="spotify-action playlist-add-selected" disabled>${escapeHtml(localeTexts.spotifyImport.addSelected)}</button>` : ""}
-                ${selectable ? '<p class="library-status playlist-operation-status" role="status" hidden></p>' : ""}
+                ${selectable ? `<div class="playlist-selection-toolbar">
+                    ${decodedTracks.length ? `<button type="button" class="spotify-action playlist-selection-action playlist-add-selected" disabled>${escapeHtml(localeTexts.spotifyImport.addSelected)}</button>` : ""}
+                    <p class="library-status playlist-operation-status" role="status" hidden></p>
+                </div>` : ""}
                 <div class="track-rows">${buildTrackRows()}</div>
             </div>
             ${getFooterHtml()}
@@ -230,9 +233,11 @@ function buildPlaylistHtml(dataId, playlist, type) {
 }
 
 function buildTrackRowHtml(index, track, selectable = false) {
-    return `<div class="track-row" data-id="${escapeHtml(track.trackId)}">
+    const spotifyTrackId = selectable && track.source === "spotify" && /^[A-Za-z0-9]{22}$/.test(track.identifier)
+        ? ` data-spotify-track-id="${escapeHtml(track.identifier)}"` : ""
+    return `<div class="track-row" data-id="${escapeHtml(track.trackId)}"${spotifyTrackId}>
         <div class="left">
-            ${selectable ? `<input type="checkbox" class="playlist-track-choice" value="${index - 1}" aria-label="${escapeHtml(`${track.title} · ${track.author}`)}">` : ""}
+            ${selectable ? `<label class="playlist-track-target"><input type="checkbox" class="playlist-track-choice" value="${index - 1}" aria-label="${escapeHtml([track.title, track.author].filter(Boolean).join(" · "))}"></label>` : ""}
             <span>${escapeHtml(index)}</span>
             <img src="${escapeHtml(imageUrl(track.artworkUrl, "/static/img/notFound.png"))}" alt="">
             <div class="track-info">
@@ -705,8 +710,7 @@ $(document).ready(function () {
     })
 
     $(document).on("change", ".playlist-track-choice", function () {
-        const playlist = $(this).closest(".sections")
-        playlist.find(".playlist-add-selected").prop("disabled", !playlist.find(".playlist-track-choice:checked").length)
+        updateSavedPlaylistSelection(this.closest(".sections"))
     })
 
     $(document).on("input propertychange change", ".settings-row [data-id]", function () {
@@ -895,9 +899,8 @@ $(document).ready(function () {
                 if (!playlist) return
 
                 const pageId = `playlist-page-${dataId}`
-                let playlistPage = $(document).find(`#${pageId}`)
-                if (playlistPage.length > 0) {
-                    $(`#${pageId}`).replaceWith(buildPlaylistHtml(dataId, playlist, "user-playlist"))
+                if (document.getElementById(pageId)) {
+                    replaceUserPlaylistPage(dataId, playlist)
                 } else {
                     $(".main-container").append(buildPlaylistHtml(dataId, playlist, "user-playlist"))
                 }
@@ -984,7 +987,7 @@ $(document).ready(function () {
             const selectedPlaylistId = $playlistContainer.data("id")
             const ownPlaylist = player.playlists[selectedPlaylistId]
 
-            if ($target.is(".playlist-track-choice")) return
+            if ($target.closest(".playlist-track-target").length) return
 
             if ($target.is(".playlist-add-selected")) {
                 const indices = $playlistContainer.find(".playlist-track-choice:checked").map(function () {

@@ -4,20 +4,24 @@
 
 ### English
 
-- When a station provides song information, the player shows the artist and title. Copy both with one click or select the title to search YouTube. Queue history keeps up to 12 recent radio songs for the current player session.
-- Open the original YouTube video or Spotify track from search results, the queue, the player or recently played tracks. Following a link leaves playback unchanged.
-- The DJ console now mixes two queued tracks at once on the bundled audio engine. Set the overlap from 1 to 12 seconds in 0.01-second steps. The graph shows the two gain curves and follows the engine's mix position. A late start shortens the overlap to the time left in the outgoing track.
+- When a station provides song information, the player shows the artist and title. In the queue’s Now Playing section, copy both with one click or select the title to search YouTube. Queue history keeps up to 12 recent radio songs for the current player session.
+- The bottom player bar now shows a single link to the current track on YouTube, YouTube Music, Spotify, SoundCloud, Bandcamp, Vimeo or Niconico. It can also show a direct MP3 link supplied by the source. The link opens in a new tab and disappears when no suitable address is available.
+- Open the original YouTube video or Spotify track from search results, the queue or recently played tracks. Following a link leaves playback unchanged.
+- The DJ console now mixes two queued tracks at once on the bundled audio engine. Set the overlap from 1 to 12 seconds in 0.01-second steps. The graph shows each track’s share of the mix as you adjust the duration. With automation off, the lines stay separate until you start a manual mix. A late start shortens the overlap to the time left in the outgoing track.
 - You can turn on automatic transitions before adding a second track. The manual button stays visible when the graph is collapsed and explains what is missing. Live streams, tracks with an end marker and incoming tracks with a start offset are excluded. Older audio nodes retain sequential fades.
-- 8D is in the first row of the scrollable effects list. Set effect fade-in and fade-out separately from 0 to 5 seconds. Zero applies the change immediately.
+- OFF and all nine effects fit in two rows on a wide console. On smaller screens the tiles wrap without a separate scrollbar. Set effect fade-in and fade-out separately from 0 to 5 seconds. Zero applies the change immediately.
+- Spotify playlists now show who imported them on Discord and who owns them on Spotify when available. Choose tracks using the larger checkboxes and highlighted rows. The centered queue button shows how many you selected and confirms the result. Manual and daily sync keep selections for tracks still on the list.
 - The DJ controls now fit between the navigation and the queue on narrower screens. No Compose changes are required.
 
 ### Polski
 
-- Gdy stacja podaje dane piosenki, w odtwarzaczu widać wykonawcę i tytuł. Możesz skopiować je jednym kliknięciem lub kliknąć tytuł, żeby wyszukać nagranie na YouTube. Historia kolejki pokazuje do 12 ostatnich piosenek radiowych z bieżącej sesji odtwarzacza.
-- Z wyników wyszukiwania, kolejki, odtwarzacza i ostatnio granych utworów możesz otworzyć oryginalny film na YouTube lub utwór w Spotify. Kliknięcie odnośnika nie zmienia odtwarzania.
-- Wbudowany silnik miksuje dwa utwory z kolejki jednocześnie. Czas nakładania można ustawić od 1 do 12 s z dokładnością do 0,01 s. Wykres pokazuje głośność obu ścieżek i postęp miksu. Przy późnym starcie silnik skraca nakładanie do czasu, który pozostał do końca utworu.
+- Gdy stacja podaje dane piosenki, w odtwarzaczu widać wykonawcę i tytuł. W sekcji „Teraz gra” w kolejce możesz je skopiować lub kliknąć tytuł, żeby wyszukać nagranie na YouTube. Historia kolejki pokazuje do 12 ostatnich piosenek radiowych z bieżącej sesji odtwarzacza.
+- Dolny pasek pokazuje jeden link do bieżącego utworu na YouTube, YouTube Music, Spotify, SoundCloud, Bandcamp, Vimeo lub Niconico. Może też pokazać bezpośredni adres pliku MP3 przekazany przez źródło. Link otwiera się w nowej karcie i znika przy braku odpowiedniego adresu.
+- Z wyników wyszukiwania, kolejki i ostatnio granych utworów możesz otworzyć oryginalny film na YouTube lub utwór w Spotify. Kliknięcie odnośnika nie zmienia odtwarzania.
+- Wbudowany silnik miksuje dwa utwory z kolejki jednocześnie. Czas nakładania można ustawić od 1 do 12 s z dokładnością do 0,01 s. Wykres pokazuje udział obu ścieżek w miksie i reaguje na przesunięcie suwaka. Po wyłączeniu automatyki linie pozostają rozdzielone do chwili ręcznego uruchomienia miksu. Przy późnym starcie silnik skraca nakładanie do czasu, który pozostał do końca utworu.
 - Automatykę można włączyć przed dodaniem następnego utworu. Przycisk „Przejdź teraz” pozostaje widoczny po zwinięciu wykresu. Panel wyjaśnia, co blokuje miks. Wyłączone są transmisje na żywo, utwory z wyznaczonym końcem i kolejny utwór z przesuniętym początkiem. Starsze węzły zachowują przejście sekwencyjne.
-- 8D znajduje się w pierwszym rzędzie przewijanej listy efektów. Wejście i wyjście efektu mają osobne suwaki od 0 do 5 s. Zero oznacza zmianę natychmiastową.
+- Na playlistach Spotify widać osobno nick osoby importującej z Discorda i właściciela na Spotify, jeśli dane są dostępne. Większe pola wyboru podświetlają całe wiersze. Przycisk pośrodku pokazuje liczbę wybranych utworów i potwierdza wynik. Ręczna i codzienna synchronizacja zachowują zaznaczenie utworów, które nadal są na liście.
+- OFF i dziewięć efektów mieszczą się w dwóch rzędach na szerokiej konsoli. Na telefonie kafelki zawijają się bez osobnego przewijania. Wejście i wyjście efektu mają osobne suwaki od 0 do 5 s. Zero oznacza zmianę natychmiastową.
 - Konsola mieści się między menu i kolejką także na węższych ekranach. Konfiguracja Compose pozostaje bez zmian.
 
 ## 1.2.0 · 14 grudnia 2026

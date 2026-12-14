@@ -19,11 +19,41 @@ function isSpotifyOnlinePlaylist(playlist) {
         !!spotifyPlaylistLink(playlist.uri));
 }
 
+function spotifyPlaylistImporter(playlist) {
+    return typeof playlist.importedByName === "string" ? playlist.importedByName.trim() : "";
+}
+
+function spotifyPlaylistPeopleHtml(playlist) {
+    const copy = localeTexts.spotifyImport;
+    const name = typeof playlist.spotifyOwnerName === "string" ? playlist.spotifyOwnerName.trim() : "";
+    const href = /^https:\/\/open\.spotify\.com\/user\/([A-Za-z\d_.~%+-]+)\/?(?:[?#][^\s]*)?$/i.exec(playlist.spotifyOwnerUrl);
+    const profile = href && webUrl("https://open.spotify.com/user/" + href[1]);
+    const owner = profile?.startsWith("https://open.spotify.com/user/") && name
+        ? `<a href="${escapeHtml(profile)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a>`
+        : escapeHtml(name || copy.unknown);
+    return `<div><dt>${escapeHtml(copy.owner)}</dt><dd>${owner}</dd></div>
+        <div><dt>${escapeHtml(copy.importedBy)}</dt><dd>${escapeHtml(spotifyPlaylistImporter(playlist) || copy.unknown)}</dd></div>`;
+}
+
 function spotifyErrorText(code, reference, fallback = "SPOTIFY_IMPORT_FAILED") {
     if (code === IPC_RATE_LIMIT_CODE) return ipcRateLimitMessage(reference);
     const { errors } = localeTexts.spotifyImport;
     const knownCode = typeof code === "string" && Object.hasOwn(errors, code) ? code : fallback;
     return `${errors[knownCode]} (${errorReference(knownCode, reference)})`;
+}
+
+function updateAddSelected(button, count, enabled) {
+    const copy = localeTexts.spotifyImport;
+    button.textContent = count ? formatString(copy.addSelectedCount, count) : copy.addSelected;
+    button.disabled = !enabled || !count;
+}
+
+function updateSavedPlaylistSelection(page, busy) {
+    const button = page?.querySelector(".playlist-add-selected");
+    if (!button) return;
+    if (busy === undefined) busy = button.getAttribute("aria-busy") === "true";
+    button.setAttribute("aria-busy", String(busy));
+    updateAddSelected(button, page.querySelectorAll(".playlist-track-choice:checked").length, !busy);
 }
 
 function replaceUserPlaylistPage(id, playlist) {
@@ -32,9 +62,34 @@ function replaceUserPlaylistPage(id, playlist) {
     if (!page) return;
     const display = page.style.display;
     const scrollTop = page.scrollTop;
+    const wasBusy = page.querySelector(".playlist-add-selected")?.getAttribute("aria-busy") === "true";
+    const previousStatus = page.querySelector(".playlist-operation-status");
+    const savedChoices = new Map();
+    const selectionKey = ({ dataset }) => dataset.spotifyTrackId ? `spotify:${dataset.spotifyTrackId}` : dataset.id;
+    for (const row of page.querySelectorAll(".track-row:has(.playlist-track-choice)")) {
+        const input = row.querySelector(".playlist-track-choice");
+        const key = selectionKey(row);
+        const choices = savedChoices.get(key) ?? [];
+        choices.push({ checked: input.checked, focused: input === document.activeElement });
+        savedChoices.set(key, choices);
+    }
+
     page.outerHTML = buildPlaylistHtml(id, playlist, "user-playlist");
     const updated = document.getElementById(pageId);
     updated.style.display = display;
+    const status = updated.querySelector(".playlist-operation-status");
+    if (status && previousStatus?.textContent) {
+        status.textContent = previousStatus.textContent;
+        status.hidden = previousStatus.hidden;
+    }
+    for (const row of updated.querySelectorAll(".track-row:has(.playlist-track-choice)")) {
+        const choice = savedChoices.get(selectionKey(row))?.shift();
+        if (!choice) continue;
+        const input = row.querySelector(".playlist-track-choice");
+        input.checked = choice.checked;
+        if (choice.focused) input.focus({ preventScroll: true });
+    }
+    updateSavedPlaylistSelection(updated, wasBusy);
     updated.scrollTop = scrollTop;
 }
 
@@ -60,10 +115,11 @@ class DashboardSpotifyImport {
             query: canonical, input: this.search.inputContext(), dialog,
             title: control("title"), state: control("state"), tracks: control("tracks"),
             retry: control("retry"), save: control("save"), all: control("queue-all"), selected: control("queue-selected"),
+            cancel: control("cancel"), people: control("people"),
         };
         this.draft = draft;
         control("close").addEventListener("click", () => this.close(draft));
-        control("cancel").addEventListener("click", () => this.close(draft));
+        draft.cancel.addEventListener("click", () => this.close(draft));
         dialog.addEventListener("cancel", event => {
             event.preventDefault();
             this.close(draft);
@@ -78,9 +134,7 @@ class DashboardSpotifyImport {
             const indices = this.selectedIndices(draft);
             if (indices.length) this.commit(draft, "queue", indices);
         });
-        draft.tracks.addEventListener("change", () => {
-            draft.selected.disabled = !draft.previewId || !this.selectedIndices(draft).length;
-        });
+        draft.tracks.addEventListener("change", () => this.updateActions(draft));
         document.body.append(dialog);
         dialog.showModal();
         this.preview(draft);
@@ -99,6 +153,15 @@ class DashboardSpotifyImport {
         return Array.from(draft.tracks.querySelectorAll('input[type="checkbox"]:checked'), input => Number(input.value));
     }
 
+    updateActions(draft) {
+        const busy = this.pending?.draft === draft;
+        const enabled = Boolean(draft.previewId) && !busy;
+        draft.save.disabled = !enabled;
+        draft.all.disabled = !enabled;
+        updateAddSelected(draft.selected, this.selectedIndices(draft).length, enabled);
+        for (const input of draft.tracks.querySelectorAll('input[type="checkbox"]')) input.disabled = busy || Boolean(draft.finished);
+    }
+
     beginRequest(onTimeout) {
         const connection = this.player.socket.socket;
         const bot = this.player.selectedBot;
@@ -114,10 +177,9 @@ class DashboardSpotifyImport {
         if (this.draft !== draft || draft.request) return;
         draft.previewId = null;
         draft.tracks.replaceChildren();
+        draft.people.hidden = true;
         draft.retry.hidden = true;
-        draft.save.disabled = true;
-        draft.all.disabled = true;
-        draft.selected.disabled = true;
+        this.updateActions(draft);
         draft.state.textContent = localeTexts.spotifyImport.previewLoading;
         const request = this.beginRequest(() => this.previewError(draft, "SPOTIFY_IMPORT_TIMEOUT"));
         if (!request) return this.previewError(draft, "SPOTIFY_IMPORT_UNAVAILABLE");
@@ -133,10 +195,9 @@ class DashboardSpotifyImport {
         clearTimeout(draft.request?.timer);
         draft.request = null;
         draft.previewId = null;
-        draft.save.disabled = true;
-        draft.all.disabled = true;
-        draft.selected.disabled = true;
         draft.tracks.replaceChildren();
+        draft.people.hidden = true;
+        this.updateActions(draft);
         draft.state.textContent = spotifyErrorText(code, reference);
         draft.retry.hidden = false;
     }
@@ -150,6 +211,8 @@ class DashboardSpotifyImport {
 
         draft.previewId = data.previewId;
         draft.title.textContent = data.name;
+        draft.people.innerHTML = spotifyPlaylistPeopleHtml(data);
+        draft.people.hidden = false;
         draft.state.textContent = formatString(localeTexts.spotifyImport.previewReady, data.tracks.length, spotifyCount(data.skipped));
         data.tracks.forEach((encoded, index) => {
             let track;
@@ -168,8 +231,7 @@ class DashboardSpotifyImport {
             label.append(input, text);
             draft.tracks.append(label);
         });
-        draft.save.disabled = false;
-        draft.all.disabled = false;
+        this.updateActions(draft);
     }
 
     commit(draft, playlistId, indices) {
@@ -181,8 +243,7 @@ class DashboardSpotifyImport {
             draft.state.textContent = spotifyErrorText("SPOTIFY_IMPORT_BUSY");
             return;
         }
-        this.close(draft);
-        this.sendChange(operation, draft.input);
+        this.sendChange(operation, draft.input, false, draft);
     }
 
     sync(playlistId) {
@@ -205,16 +266,16 @@ class DashboardSpotifyImport {
         return this.sendChange(operation, undefined, needsVersion);
     }
 
-    async sendChange(operation, input, needsVersion = false) {
+    async sendChange(operation, input, needsVersion = false, draft = null) {
         const context = { destination: operation.op === "addTracks" ? "queue" : operation.playlistId,
-            input, sync: operation.type === "syncSpotify", playlistId: operation.playlistId };
+            input, draft, sync: operation.type === "syncSpotify", playlistId: operation.playlistId };
         const request = this.beginRequest(() => this.changeError(context, "SPOTIFY_IMPORT_TIMEOUT"));
         if (!request) return this.changeError(context, "SPOTIFY_IMPORT_UNAVAILABLE");
         const pending = { ...request, ...context };
         this.pending = pending;
         const copy = localeTexts.spotifyImport;
-        const loading = context.sync ? copy.syncLoading : operation.type === "queuePlaylist" ? copy.queueLoading : copy.loading;
-        this.showStatus(context, loading);
+        const loading = context.sync ? copy.syncLoading : context.destination === "queue" ? copy.queueLoading : copy.loading;
+        this.showStatus(context, loading, true);
         if (needsVersion) {
             try {
                 const page = document.getElementById(`playlist-page-${operation.playlistId}`);
@@ -239,9 +300,15 @@ class DashboardSpotifyImport {
         }
     }
 
-    showStatus(context, message) {
+    showStatus(context, message, busy = false) {
+        if (context.draft && this.draft === context.draft) {
+            context.draft.state.textContent = message;
+            this.updateActions(context.draft);
+            return;
+        }
         if (SPOTIFY_PLAYLIST_ID.test(context.playlistId)) {
             const page = document.getElementById(`playlist-page-${context.playlistId}`);
+            updateSavedPlaylistSelection(page, busy);
             const status = page?.querySelector(".playlist-operation-status");
             if (status) {
                 status.textContent = message;
@@ -257,7 +324,11 @@ class DashboardSpotifyImport {
         clearTimeout(this.pending?.timer);
         this.pending = null;
         const message = spotifyErrorText(code, reference);
-        this.showStatus(context, message);
+        if (context.draft && this.draft === context.draft && code === "SPOTIFY_IMPORT_EXPIRED") {
+            this.previewError(context.draft, code, reference);
+        } else {
+            this.showStatus(context, message);
+        }
         this.player.tm.showToast("error", message);
     }
 
@@ -307,9 +378,17 @@ class DashboardSpotifyImport {
         clearTimeout(pending.timer);
         this.pending = null;
         const copy = localeTexts.spotifyImport;
-        const message = formatString(pending.sync ? copy.syncSuccess : copy.success, spotifyCount(data.count), spotifyCount(data.skipped));
+        const summary = pending.sync ? copy.syncSuccess : pending.destination === "queue" ? copy.queueSuccess : copy.saveSuccess;
+        const message = formatString(summary, spotifyCount(data.count), spotifyCount(data.skipped));
+        if (pending.draft && this.draft === pending.draft) {
+            pending.draft.finished = true;
+            pending.draft.previewId = null;
+            pending.draft.cancel.textContent = copy.close;
+            this.showStatus(pending, message);
+        } else if (!pending.input) {
+            this.showStatus(pending, message);
+        }
         if (pending.input) this.search.clearUsedInput(pending.input);
-        else this.showStatus(pending, message);
         this.player.tm.showToast("success", message);
     }
 

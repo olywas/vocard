@@ -8,7 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, "../src/dashboard/assets/js/
 const spotifySource = fs.readFileSync(path.join(__dirname, "../src/dashboard/assets/js/spotify-import.js"), "utf8")
 const utilsSource = fs.readFileSync(path.join(__dirname, "../src/dashboard/assets/js/utils.js"), "utf8")
 
-function dashboard(t) {
+function dashboard(t, spotifyIdsByTrack = new Map()) {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
     const requests = []
     const input = Object.assign(new EventTarget(), { value: "", focus() {} })
@@ -27,14 +27,34 @@ function dashboard(t) {
     const refreshedPlaylists = []
     const displayedTrackIds = ["encoded+first", "później/", "third=="]
     let activeMenuItem = true
+    const playlistStatus = element()
+    const playlistSelection = element()
+    const playlistRows = tracks => tracks.map((id, index) => {
+        const input = { value: String(index), checked: false }
+        return { dataset: { id, spotifyTrackId: spotifyIdsByTrack.get(id) }, querySelector: () => input }
+    })
+    let rowsForPlaylist = playlistRows(displayedTrackIds)
+    let nextTrackIds
     let playlistPage = {
-        style: { display: "block" }, scrollTop: 16, querySelector: () => ({}),
-        querySelectorAll: () => displayedTrackIds.map(id => ({ dataset: { id } })),
-        set outerHTML(html) { playlistPage = { style: {}, html, querySelector: () => ({}) } },
+        style: { display: "block" }, scrollTop: 16,
+        querySelector: selector => selector === ".playlist-add-selected" ? playlistSelection : playlistStatus,
+        querySelectorAll(selector) {
+            if (selector === ".playlist-track-choice:checked") {
+                return rowsForPlaylist.map(row => row.querySelector()).filter(input => input.checked)
+            }
+            return rowsForPlaylist
+        },
+        set outerHTML(html) {
+            rowsForPlaylist = playlistRows(nextTrackIds)
+            playlistPage = { ...playlistPage, style: {}, html }
+        },
     }
     function element() {
         return Object.assign(new EventTarget(), {
-            children: [], textContent: "", hidden: false, disabled: false,
+            children: [], textContent: "", hidden: false, disabled: false, attrs: new Map(),
+            setAttribute(key, value) { this.attrs.set(key, value) },
+            getAttribute(key) { return this.attrs.get(key) ?? null },
+            querySelector(selector) { return this.children.find(child => child.type === "checkbox") ?? null },
             append(...children) { this.children.push(...children) },
             replaceChildren() { this.children.length = 0 },
             querySelectorAll() { return this.children.map(row => row.children[0]).filter(input => input.checked) },
@@ -43,7 +63,7 @@ function dashboard(t) {
     }
     const dialogTemplate = { content: { firstElementChild: { cloneNode() {
         const fields = Object.fromEntries(["title", "state", "tracks", "retry", "close", "cancel", "save", "queue-all",
-            "queue-selected"].map(name => [name, element()]))
+            "queue-selected", "people"].map(name => [name, element()]))
         return Object.assign(element(), {
             fields,
             querySelector: selector => fields[selector.slice("#spotify-import-".length)],
@@ -104,7 +124,7 @@ function dashboard(t) {
     const DashboardSearch = vm.runInNewContext([utilsSource, spotifySource, source, "DashboardSearch"].join("\n"), {
         document,
         WebSocket: { OPEN: 1 },
-        TextEncoder,
+        TextEncoder, URL,
         $: () => view,
         crypto: require("node:crypto").webcrypto,
         setTimeout: (...args) => setTimeout(...args),
@@ -116,8 +136,13 @@ function dashboard(t) {
             search: { results: "Results", loading: "Searching", empty: "No tracks", sourceError: "{0}: {1}",
                 queueUnconfirmed: "Check the queue before retrying.", queueBusy: "Wait for the current track.",
                 errors: { SEARCH_TIMEOUT: "Retry" } },
+            cancel: "Cancel",
             spotifyImport: {
-                success: "Imported {0}; skipped {1}.", loading: "Importing…", previewLoading: "Loading preview…",
+                addSelected: "Add selected", addSelectedCount: "Add selected ({0})",
+                close: "Close", owner: "Spotify owner", importedBy: "Imported by",
+                unknown: "Unknown", queueSuccess: "Added to the queue: {0}; skipped {1}.",
+                saveSuccess: "Playlist saved: {0}; skipped {1}.",
+                loading: "Importing…", previewLoading: "Loading preview…",
                 queueLoading: "Adding tracks to the queue…",
                 previewReady: "Available {0}; skipped {1}.", syncLoading: "Synchronizing…", syncSuccess: "Synchronized {0}; skipped {1}.",
                 errors: {
@@ -130,7 +155,10 @@ function dashboard(t) {
             resultsFoundCount: "Found",
         },
         decode: title => ({ title, author: "Artist", source: "youtube", length: 60_000 }),
-        buildPlaylistHtml: (_id, playlist) => playlist.name,
+        buildPlaylistHtml: (_id, playlist) => {
+            nextTrackIds = playlist.tracks
+            return playlist.name
+        },
     })
     const search = new DashboardSearch(player)
     const result = (data = {}, requestId = requests.at(-1)?.requestId) =>
@@ -148,12 +176,13 @@ function dashboard(t) {
         player, requests, query, enter, submit: () => submit.dispatchEvent(new Event("click")), rows, result, activateResult,
         dialogs, search, toasts, refreshedPlaylists, playlistPage: () => playlistPage, activeMenu: () => activeMenuItem,
         searchMessage: () => elements["search-message"].textContent, searchValue: () => input.value,
+        playlistStatus, playlistSelection, playlistRows: () => rowsForPlaylist,
         addAll: () => elements["add-all-tracks-btn"].click(), drag, openModal: () => { activeModal = true },
         queueAdded: (tracks, requesterId = player.userId) => search.selectionAdded?.({ requesterId, tracks }),
-        preview(name = "<Spotify playlist>") {
+        preview(name = "<Spotify playlist>", metadata = {}) {
             search.spotify.receive({
                 status: "spotifyPreview", userId: player.userId, requestId: requests.at(-1).requestId,
-                previewId: "a".repeat(32), name, tracks: ["First", "Second", "Third", "Fourth"], skipped: 2,
+                previewId: "a".repeat(32), name, tracks: ["First", "Second", "Third", "Fourth"], skipped: 2, ...metadata,
             })
         },
     }
@@ -491,6 +520,42 @@ test("the preview exposes plain-text metadata and only sends the selected track 
     })
 })
 
+test("the Spotify preview displays a safe owner link and the Discord account separately", t => {
+    const { dialogs, query, preview } = dashboard(t)
+    query(spotifyLink)
+    preview("Playlist", { spotifyOwnerName: "<Owner>", spotifyOwnerUrl: "https://open.spotify.com/user/profile",
+        importedByName: "<DJ>" })
+    const people = dialogs[0].fields.people
+    assert.match(people.innerHTML, /Spotify owner[\s\S]*href="https:\/\/open\.spotify\.com\/user\/profile"[^>]*>&lt;Owner&gt;<\/a>/)
+    assert.match(people.innerHTML, /Imported by[\s\S]*&lt;DJ&gt;/)
+})
+
+test("Spotify import shows its selection count, locks duplicate submissions and confirms in the dialog", t => {
+    const { dialogs, requests, query, preview, search } = dashboard(t)
+    query(spotifyLink)
+    preview()
+    const dialog = dialogs[0]
+    const selected = dialog.fields["queue-selected"]
+    assert.equal(selected.textContent, "Add selected")
+    dialog.fields.tracks.children[2].children[0].checked = true
+    dialog.fields.tracks.dispatchEvent(new Event("change"))
+    assert.equal(selected.textContent, "Add selected (1)")
+    selected.click()
+    assert.equal(dialogs.length, 1)
+    assert.equal(dialog.fields.state.textContent, "Adding tracks to the queue…")
+    assert.equal(selected.disabled, true)
+    assert.equal(dialog.fields["queue-all"].disabled, true)
+    assert.equal(dialog.fields.save.disabled, true)
+    selected.click()
+    assert.equal(requests.length, 2)
+    search.spotify.receive({ status: "spotifyImported", userId: "123", requestId: requests[1].requestId,
+        playlistId: "queue", count: 1, skipped: 0 })
+    assert.equal(dialog.fields.state.textContent, "Added to the queue: 1; skipped 0.")
+    assert.equal(dialog.fields.cancel.textContent, "Close")
+    dialog.fields.cancel.click()
+    assert.equal(dialogs.length, 0)
+})
+
 test("saving a Spotify playlist uses its remote name and only applies a matching reply", t => {
     const { dialogs, requests, query, search, player, refreshedPlaylists, preview, toasts } = dashboard(t)
     query(spotifyLink)
@@ -509,7 +574,8 @@ test("saving a Spotify playlist uses its remote name and only applies a matching
     search.spotify.receive(reply)
     assert.equal(refreshedPlaylists.length, 1)
     assert.deepEqual(player.playlists["205"], reply.data)
-    assert.deepEqual(toasts, [["success", "Imported 1; skipped 2."]])
+    assert.equal(dialogs[0].fields.state.textContent, "Playlist saved: 1; skipped 2.")
+    assert.deepEqual(toasts, [["success", "Playlist saved: 1; skipped 2."]])
 })
 
 test("manual and automatic synchronization refresh the visible playlist without replacing its screen", t => {
@@ -540,7 +606,7 @@ test("manual and automatic synchronization refresh the visible playlist without 
 })
 
 test("queue import delegates the queue update and surfaces a sanitized retryable error", t => {
-    const { dialogs, requests, query, search, enter, refreshedPlaylists, toasts, preview } = dashboard(t)
+    const { dialogs, requests, query, search, refreshedPlaylists, toasts, preview } = dashboard(t)
     query(spotifyLink)
     assert.equal(dialogs.length, 1)
     preview()
@@ -552,12 +618,48 @@ test("queue import delegates the queue update and surfaces a sanitized retryable
     search.spotify.receive({ ...reply, status: "spotifyError", code: "SPOTIFY_IMPORT_RATE_LIMIT", reference: "a".repeat(32) })
     assert.equal(refreshedPlaylists.length, 0)
     assert.deepEqual(toasts.pop(), ["error", `Try again later. (SPOTIFY_IMPORT_RATE_LIMIT · ${"a".repeat(32)})`])
-    enter()
-    preview()
+    assert.match(dialogs[0].fields.state.textContent, /SPOTIFY_IMPORT_RATE_LIMIT/)
     dialogs[0].fields["queue-all"].click()
-    search.spotify.receive({ ...reply, requestId: requests[3].requestId, status: "spotifyImported", count: 3, skipped: 0 })
+    search.spotify.receive({ ...reply, requestId: requests[2].requestId, status: "spotifyImported", count: 3, skipped: 0 })
     assert.equal(refreshedPlaylists.length, 0)
-    assert.deepEqual(toasts.pop(), ["success", "Imported 3; skipped 0."])
+    assert.deepEqual(toasts.pop(), ["success", "Added to the queue: 3; skipped 0."])
+})
+
+test("synchronization keeps a selected recording when Spotify reorders tracks", t => {
+    const { search, playlistRows, playlistSelection } = dashboard(t)
+    playlistRows()[0].querySelector().checked = true
+    playlistRows()[1].querySelector().checked = true
+    search.spotify.receive({
+        status: "spotifySynced", playlistId: "203",
+        data: { type: "link", spotifyId, uri: spotifyLink, name: "Reordered",
+            tracks: ["new", "third==", "encoded+first"], syncedAt: 1_800_000_001 },
+    })
+    assert.deepEqual(playlistRows().filter(row => row.querySelector().checked).map(row => row.dataset.id),
+        ["encoded+first"])
+    assert.equal(playlistSelection.textContent, "Add selected (1)")
+    assert.equal(playlistSelection.disabled, false)
+})
+
+test("Spotify sync keeps the selected occurrence when artwork changes and queues its new index", t => {
+    const identifier = "3n3Ppam7vgaVa1iaRUc9Lp"
+    const spotifyIdsByTrack = new Map(["encoded+first", "third==", "new-cover"].map(id => [id, identifier]))
+    const { search, requests, playlistRows } = dashboard(t, spotifyIdsByTrack)
+    playlistRows()[2].querySelector().checked = true
+    search.spotify.receive({
+        status: "spotifySynced", playlistId: "203",
+        data: { type: "link", spotifyId, uri: spotifyLink, name: "Refreshed",
+            tracks: ["new-cover", "new-cover", "p\u00f3\u017aniej/"], syncedAt: 1_800_000_001 },
+    })
+
+    const indices = playlistRows().flatMap(row => {
+        const choice = row.querySelector()
+        return choice.checked ? [Number(choice.value)] : []
+    })
+    assert.deepEqual(indices, [1])
+    search.spotify.queuePlaylist("203", indices)
+    const { requestId, ...operation } = requests[0]
+    assert.deepEqual(operation, { op: "addTracks", type: "queuePlaylist", playlistId: "203",
+        syncedAt: 1_800_000_001, indices: [1] })
 })
 
 test("queuing a saved playlist sends the selection and displayed synchronization version", t => {
@@ -569,9 +671,24 @@ test("queuing a saved playlist sends the selection and displayed synchronization
     const { requestId, ...selected } = requests[0]
     assert.deepEqual(selected, { op: "addTracks", type: "queuePlaylist", playlistId: "203", syncedAt: 1_800_000_000, indices: [0, 3] })
     search.spotify.receive({ status: "spotifyImported", userId: "123", requestId, playlistId: "queue", count: 2, skipped: 0 })
-    assert.deepEqual(toasts, [["success", "Imported 2; skipped 0."]])
+    assert.deepEqual(toasts, [["success", "Added to the queue: 2; skipped 0."]])
     search.spotify.queuePlaylist("203")
     assert.equal(Object.hasOwn(requests[1], "indices"), false)
+})
+
+test("a saved playlist reports the pending selection and confirmed queue result in place", t => {
+    const { search, requests, playlistSelection, playlistStatus, playlistRows } = dashboard(t)
+    playlistRows()[1].querySelector().checked = true
+    search.spotify.queuePlaylist("203", [1])
+    assert.equal(playlistSelection.disabled, true)
+    assert.equal(playlistSelection.getAttribute("aria-busy"), "true")
+    assert.equal(playlistStatus.textContent, "Adding tracks to the queue…")
+    search.spotify.receive({ status: "spotifyImported", userId: "123", requestId: requests[0].requestId,
+        playlistId: "queue", count: 1, skipped: 0 })
+    assert.equal(playlistSelection.disabled, false)
+    assert.equal(playlistSelection.textContent, "Add selected (1)")
+    assert.equal(playlistSelection.getAttribute("aria-busy"), "false")
+    assert.equal(playlistStatus.textContent, "Added to the queue: 1; skipped 0.")
 })
 
 test("indices for a legacy online playlist use the last loaded track version", t => {

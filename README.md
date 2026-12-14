@@ -13,9 +13,11 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 
 ## Co teraz gra
 
-W odtwarzaczu lub w sekcji **Teraz gra** kliknij tytuł, żeby otworzyć utwór na YouTube lub w Spotify. Przy pozycjach kolejki, w wynikach wyszukiwania i ostatnio granych utworach służy do tego ikona odnośnika. Ikona kopiowania zapisuje w schowku tekst „Wykonawca – Tytuł”.
+W dolnym pasku kliknij nazwę lub ikonę źródła, żeby otworzyć bieżący utwór w nowej karcie. Pasek pokazuje jeden link do YouTube, YouTube Music, Spotify, SoundCloud, Bandcamp, Vimeo lub Niconico. Jeśli źródło dostarczy bezpośredni adres HTTPS pliku MP3, pasek może też otworzyć ten plik. Wyszukiwarka nadal przyjmuje wyłącznie dozwolone źródła. Przy radiu i utworach bez takiego adresu link znika. Na telefonie widoczna jest sama ikona.
 
-W radiu kliknięcie rozpoznanego tytułu otwiera wyszukiwanie na YouTube. W panelu **Kolejka** przewiń do sekcji **Ostatnio w radiu**. Znajdziesz tam do 12 ostatnich piosenek z bieżącej sesji odtwarzacza. Lista jest wspólna dla słuchaczy na kanale. Podczas audycji lub przy braku danych nadawcy zobaczysz samą stację. Dotyczy to też TOK FM i Radia Plus Warszawa.
+W sekcji **Kolejka → Teraz gra** możesz skopiować tekst „Wykonawca – Tytuł”. Kliknięcie tytułu otwiera utwór na YouTube lub w Spotify. Przy pozycjach kolejki, w wynikach wyszukiwania i ostatnio granych utworach służy do tego ikona odnośnika.
+
+Jeśli radio podaje tytuł, kliknij go w sekcji **Teraz gra**, żeby wyszukać piosenkę na YouTube. W panelu **Kolejka** przewiń do sekcji **Ostatnio w radiu**. Znajdziesz tam do 12 ostatnich piosenek z bieżącej sesji odtwarzacza. Lista jest wspólna dla słuchaczy na kanale. Podczas audycji lub przy braku danych nadawcy zobaczysz samą stację. Dotyczy to też TOK FM i Radia Plus Warszawa.
 
 ## Instalacja na TrueNAS
 
@@ -91,6 +93,10 @@ Wklej w **Szukaj** pełny adres `https://open.spotify.com/playlist/…` lub URI 
 2. **Dodaj zaznaczone** dodaje tylko wybrane pozycje w kolejności z listy. Zaznaczanie działa też po otwarciu playlisty z lewego menu.
 3. **Dodaj do playlist** zapisuje playlistę online na Twoim koncie w panelu. Możesz też wybrać **Utwórz playlistę → Online** i podać własną nazwę.
 
+Pod nazwą zaimportowanej playlisty w lewym menu widać nick osoby, która zapisała ją z Discorda. Po otwarciu playlisty zobaczysz też właściciela w Spotify. Kliknij jego nazwę, żeby przejść do profilu, jeśli Spotify udostępnia identyfikator. Przy starszych zapisach może brakować nicku. Synchronizacja uzupełni dostępne dane właściciela.
+
+Zaznaczony wiersz zmienia kolor. Przycisk **Dodaj zaznaczone** pokazuje liczbę wybranych utworów, a po wysłaniu panel potwierdza wynik. Przy synchronizacji w otwartym widoku zaznaczenia pozostają przy swoich utworach, o ile wciąż są dostępne.
+
 Bot sprawdza aktualizacje co około 24 godziny. W otwartej playliście wybierz **⋯ → Synchronizuj teraz**, żeby odświeżyć ją od razu. Synchronizacja kopiuje bieżącą zawartość ze Spotify wraz z kolejnością i usunięciami. Zachowuje lokalną nazwę i nie zmienia odtwarzanej kolejki. Przy błędzie albo pustym wyniku pozostaje ostatnia udana kopia.
 
 Podgląd obejmuje do 1000 dostępnych utworów i jest ważny przez 10 minut. Zapisana lista mieści do 500 utworów. Do kolejki obowiązuje także pozostałe miejsce oraz ustawienia powtórzeń serwera. Panel podaje liczbę pominiętych pozycji, m.in. plików lokalnych i podcastów.
@@ -103,8 +109,8 @@ Dołącz do kanału głosowego z botem i otwórz **Konsola DJ**. Sterowanie wyma
 
 - Przeciągnij tempo lub tonację w poziomie. Przytrzymaj brzeg płyty i obracaj ją, żeby wykonać scratch. Etykieta na środku służy do przewijania. Punkty A, B i C przechowują pozycje w bieżącym utworze.
 - W **Korektorze** wybierz profil i reguluj 15 pasm albo trzy pokrętła. Wykres pokazuje wpływ filtra w dB. Ręczne podbicie może powodować przester.
-- W **Efektach** znajdziesz 8D w pierwszym rzędzie. Przewiń listę, aby zobaczyć pozostałe efekty. **Wejście** i **Wyjście** regulujesz niezależnie od 0 do 5 s. Ustaw 0 s, aby zmienić efekt od razu.
-- Włącz **Przejście automatyczne**, żeby połączyć końcówkę utworu z początkiem następnego, lub wybierz **Przejdź teraz**, żeby zacząć miks od razu. Ustaw od 1 do 12 s nakładania. Na wykresie widać, jak pierwszy utwór cichnie, a drugi staje się głośniejszy. Drugi utwór gra dalej od miejsca, do którego doszedł podczas miksu.
+- W **Efektach** wszystkie dziewięć efektów jest dostępnych bez przewijania listy. **OFF** w lewym górnym rogu wyłącza efekty z zachowaniem korektora, tempa i tonacji. **Wejście** i **Wyjście** regulujesz niezależnie od 0 do 5 s. Ustaw 0 s, aby zmienić efekt od razu.
+- Włącz **Przejście automatyczne**, żeby połączyć końcówkę utworu z początkiem następnego, lub wybierz **Przejdź teraz**, żeby zacząć miks od razu. Ustaw od 1 do 12 s nakładania. Suwak zmienia szerokość nakładania na wykresie. Przy wyłączonej automatyce widać dwie osobne linie. Po rozpoczęciu miksu wskaźnik podąża za pozycją silnika, także przy przejściu ręcznym. Drugi utwór gra dalej od miejsca, do którego doszedł podczas miksu.
 - Do miksu potrzebne są dwa utwory z możliwością przewijania. Dodaj do kolejki pełny utwór dłuższy niż czas nakładania przy wybranym tempie. Wyłącz powtarzanie pojedynczego utworu. Radio na żywo nie obsługuje scratchu ani przejść.
 - **Edytuj układ** pozwala przestawiać bloki i zmieniać ich rozmiar. Przeglądarka zapamiętuje układ dla Twojego konta.
 

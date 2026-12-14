@@ -764,6 +764,11 @@ const methods = {
             if (playlist.syncedAt > data.syncedAt) return;
             playlist.syncedAt = data.syncedAt;
         }
+        if (isSpotifyOnlinePlaylist(playlist)) {
+            for (const key of ["spotifyOwnerName", "spotifyOwnerUrl", "importedByName"]) {
+                if (typeof data[key] === "string") playlist[key] = data[key];
+            }
+        }
         playlist.tracksVersion = typeof data.tracksVersion === "string" && PLAYLIST_TRACK_VERSION.test(data.tracksVersion)
             ? data.tracksVersion : undefined;
         playlist.tracks = data.tracks;
@@ -1367,9 +1372,11 @@ class Player {
         let playlistSelector = $("#playlist-selector");
         playlistSelector.empty();
         Object.entries(this.playlists).forEach(([key, value]) => {
+            const importer = isSpotifyOnlinePlaylist(value) ? spotifyPlaylistImporter(value) : "";
             playlistSelector.append(
-                `<div class="menu-btn no-icon" id="menu-playlist-page-${escapeHtml(key)}" data-id="${escapeHtml(key)}">
+                `<div class="menu-btn no-icon${importer ? " has-playlist-importer" : ""}" id="menu-playlist-page-${escapeHtml(key)}" data-id="${escapeHtml(key)}">
                     <p>${escapeHtml(value.name)}</p>
+                    ${importer ? `<p class="playlist-menu-importer" title="${escapeHtml(localeTexts.spotifyImport.importedBy)} · ${escapeHtml(importer)}">Import · ${escapeHtml(importer)}</p>` : ""}
                 </div>`
             );
         });
@@ -1423,33 +1430,41 @@ class Player {
             this.currentTrack?.requester?.avatarUrl || '/static/img/notFound.png'
         );
 
-        const colorThief = new ColorThief();
-        const $img = $("#controller-img").clone();
-
-        $(".main-grid-container").css("box-shadow", ``);
-        if (this.currentTrack && this.currentTrack.source == "spotify") {
-            $img[0].crossOrigin = "anonymous";
-
-            $img.on("load", function () {
-                const dominantColor = colorThief.getColor(this);
-                let adjustedColor = dominantColor;
-
-                if (
-                    preferences.getItem("theme") != "light" &&
-                    !isDarkColor(dominantColor)
-                ) {
-                    adjustedColor = darkenColor(dominantColor, 0.3); // Darken by 30%
-                }
-
-                const rgbString = `rgba(${adjustedColor.join(",")}, 0.6)`;
-                $(".main-grid-container").css({
-                    "box-shadow": `inset 0 -90px 30px ${rgbString}`,
-                });
-            });
-        }
-
+        this.updateSpotifyArtworkColor();
         this.updateQueueList();
         return this.currentTrack;
+    }
+
+    updateSpotifyArtworkColor() {
+        const grid = $(".main-grid-container");
+        grid.css("box-shadow", "");
+        this.spotifyColorImage = null;
+        const track = this.currentTrack;
+        if (track?.source !== "spotify") return;
+        const src = imageUrl(track.artworkUrl);
+        if (!src || src === "/static/img/notFound.png") return;
+
+        const image = new Image();
+        this.spotifyColorImage = image;
+        image.crossOrigin = "anonymous";
+        image.referrerPolicy = "no-referrer";
+        image.onload = () => {
+            if (this.spotifyColorImage !== image || this.currentTrack !== track || !image.naturalWidth || !image.naturalHeight) return;
+            let color;
+            try {
+                color = new ColorThief().getColor(image);
+            } catch {
+                return;
+            }
+            if (!Array.isArray(color) || color.length !== 3 ||
+                color.some(channel => !Number.isInteger(channel) || channel < 0 || channel > 255)) return;
+
+            if (preferences.getItem("theme") !== "light" && !isDarkColor(color)) {
+                color = darkenColor(color, 0.3);
+            }
+            grid.css("box-shadow", `inset 0 -90px 30px rgba(${color.join(",")}, 0.6)`);
+        };
+        image.src = src;
     }
 
     updateInboxList() {
@@ -1581,8 +1596,11 @@ class Player {
         const titleMarkup = title && link ? trackLinkHtml(link, title) : escapeHtml(title);
         if (titleMarkup !== this.trackTitleMarkup) {
             this.trackTitleMarkup = titleMarkup;
-            $("#controller-title").html(titleMarkup);
             $("#now-playing-title").html(titleMarkup);
+        }
+        const controllerTitle = $("#controller-title");
+        if (controllerTitle.text() !== title) {
+            controllerTitle.text(title).attr("title", title);
         }
         const text = {
             "#controller-description": artist,
@@ -1599,12 +1617,14 @@ class Player {
         $("#now-playing-station").prop("hidden", !song);
         $("#now-playing-link-hint").prop("hidden", !song);
         $("#now-playing-radio-status").prop("hidden", !error);
-        $("#control-info").toggleClass?.("radio-song-playing", Boolean(song));
-
+        const controllerMarkup = controllerTrackLinkHtml(currentTrack);
+        if (controllerMarkup !== this.controllerTrackLinkMarkup) {
+            this.controllerTrackLinkMarkup = controllerMarkup;
+            $("#controller-track-actions").html(controllerMarkup);
+        }
         const trackMarkup = trackActionsHtml(currentTrack, song, { includeLink: false });
         if (trackMarkup !== this.trackActionMarkup) {
             this.trackActionMarkup = trackMarkup;
-            $("#controller-track-actions").html(trackMarkup);
             $("#now-playing-track-actions").html(trackMarkup);
         }
 

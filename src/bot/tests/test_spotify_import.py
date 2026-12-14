@@ -11,7 +11,7 @@ import test_history_storage
 from voicelink import Config, IPCClient, MongoDBHandler, Player, Track
 from voicelink.ipc.methods import RATELIMIT_COUNTER, process_methods
 from voicelink.queue import FairQueue, Queue
-from voicelink.spotify_playlist import SpotifyImportError
+from voicelink.spotify_playlist import SpotifyImportError, SpotifyPlaylist
 from voicelink.transformer import encode
 
 
@@ -70,7 +70,7 @@ class SpotifyImportTests(unittest.IsolatedAsyncioTestCase):
 
     async def preview(self, load=None):
         if load is None:
-            load = AsyncMock(return_value=("Road trip", [TRACK_A, TRACK_B], 2))
+            load = AsyncMock(return_value=SpotifyPlaylist("Road trip", [TRACK_A, TRACK_B], 2))
         with patch("voicelink.ipc.methods.load_spotify_playlist", load, create=True):
             await process_methods(self.ipc, self.bot, PREVIEW)
         self.assertIsNotNone(self.ipc.send.await_args, "the bot should return a preview")
@@ -127,7 +127,7 @@ class SpotifyImportTests(unittest.IsolatedAsyncioTestCase):
     async def test_queue_applies_player_duplicate_rule_before_capacity_check(self):
         player = self.set_player(capacity=1)
         result = await self.dispatch(
-            QUEUE_REQUEST, AsyncMock(return_value=("Repeated tracks", [TRACK_A, TRACK_A], 0)),
+            QUEUE_REQUEST, AsyncMock(return_value=SpotifyPlaylist("Repeated tracks", [TRACK_A, TRACK_A], 0)),
         )
         self.assertEqual((result["status"], result["count"], result["skipped"]), ("spotifyImported", 1, 1))
         self.assertEqual([track.track_id for track in player.queue.tracks()], [TRACK_A])
@@ -179,7 +179,7 @@ class SpotifyImportTests(unittest.IsolatedAsyncioTestCase):
         async def load(query, *, limit):
             started.set()
             await release.wait()
-            return "Road trip", [TRACK_A, TRACK_B], 0
+            return SpotifyPlaylist("Road trip", [TRACK_A, TRACK_B], 0)
 
         with patch("voicelink.ipc.methods.load_spotify_playlist", load, create=True):
             listener = asyncio.create_task(client._listen())
@@ -221,7 +221,7 @@ class SpotifyPlaylistStorageTests(unittest.IsolatedAsyncioTestCase):
             '202': external,
         }})
         bot = SimpleNamespace(ipc_client=self.ipc)
-        with patch.object(spotify_sync, 'load_spotify_playlist', return_value=('Remote', [TRACK_A], 0)) as load:
+        with patch.object(spotify_sync, 'load_spotify_playlist', return_value=SpotifyPlaylist('Remote', [TRACK_A], 0)) as load:
             await spotify_sync.sync_due_playlists(bot)
             await spotify_sync.sync_due_playlists(bot)
         load.assert_awaited_once()
@@ -239,9 +239,20 @@ class SpotifyPlaylistStorageTests(unittest.IsolatedAsyncioTestCase):
         reply = self.ipc.send.await_args.args[0]
         self.assertEqual((reply['status'], reply['playlistId']), ('spotifyError', '201'))
 
+    async def test_import_uses_verified_member_and_preview_owner_only(self):
+        await self.users.insert_one({"_id": USER_ID, "playlist": {}})
+        self.member.display_name = "Ola na Discordzie"
+        remote = SpotifyPlaylist("Mix", [TRACK_B], 0, "Inne studio", "https://open.spotify.com/user/studio")
+        result = await self.dispatch({**REQUEST, "importedByName": "spoof", "spotifyOwnerName": "spoof"},
+                                     AsyncMock(return_value=remote))
+        data = result["data"]
+        self.assertEqual(data["importedByName"], self.member.display_name)
+        self.assertEqual(data["spotifyOwnerName"], "Inne studio")
+        self.assertEqual(data["spotifyOwnerUrl"], remote.owner_url)
+
     async def test_new_playlist_saves_order_and_updates_cache(self):
         await self.users.insert_one({"_id": USER_ID, "playlist": {"200": {**PLAYLIST, "tracks": []}}, "history": ["keep"]})
-        result = await self.dispatch(REQUEST, AsyncMock(return_value=("  Summer\n& \u202esounds<>", [TRACK_B, TRACK_A], 2)))
+        result = await self.dispatch(REQUEST, AsyncMock(return_value=SpotifyPlaylist("  Summer\n& \u202esounds<>", [TRACK_B, TRACK_A], 2)))
         self.assertEqual((result["status"], result["playlistId"], result["count"], result["skipped"]), ("spotifyImported", "201", 2, 2))
         self.assertEqual(result["data"], {
             "name": "Summer & sounds", "tracks": [TRACK_B, TRACK_A], "type": "link", "perms": {"read": []},
@@ -266,7 +277,7 @@ class SpotifyPlaylistStorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_save_uses_count_limit_and_never_partially_creates(self):
         await self.users.insert_one({"_id": USER_ID, "playlist": {"200": {**PLAYLIST, "tracks": []}}})
-        load = AsyncMock(return_value=("Road trip", [TRACK_A, TRACK_B, TRACK_A, TRACK_B], 0))
+        load = AsyncMock(return_value=SpotifyPlaylist("Road trip", [TRACK_A, TRACK_B, TRACK_A, TRACK_B], 0))
         result = await self.dispatch(REQUEST, load)
         self.assertEqual(result["code"], "SPOTIFY_IMPORT_TOO_LARGE")
         self.assertEqual(list((await self.users.find_one({"_id": USER_ID}))["playlist"]), ["200"])
@@ -308,7 +319,7 @@ class SpotifyPlaylistStorageTests(unittest.IsolatedAsyncioTestCase):
             "op": "updatePlaylist", "type": "createPlaylist", "userId": str(USER_ID),
             "playlistName": "My favourites", "playlistUrl": QUERY,
         }
-        with patch("voicelink.ipc.methods.load_spotify_playlist", new=AsyncMock(return_value=("Spotify title", [TRACK_A], 0))):
+        with patch("voicelink.ipc.methods.load_spotify_playlist", new=AsyncMock(return_value=SpotifyPlaylist("Spotify title", [TRACK_A], 0))):
             await process_methods(self.ipc, self.bot, manual)
         result = self.ipc.send.await_args.args[0]
         self.assertEqual((result["status"], result["data"]["name"]), ("created", "My favourites"))
@@ -325,10 +336,11 @@ class SpotifyPlaylistStorageTests(unittest.IsolatedAsyncioTestCase):
             "_id": USER_ID, "playlist": {"200": {"type": "link", "name": "Online", "uri": QUERY}},
         })
         request = {"op": "getPlaylist", "userId": str(USER_ID), "playlistId": "200"}
-        loader = AsyncMock(side_effect=(("Spotify title", [TRACK_B], 0), SpotifyImportError("RATE_LIMIT")))
+        loader = AsyncMock(side_effect=(SpotifyPlaylist("Spotify title", [TRACK_B], 0, "DJ"), SpotifyImportError("RATE_LIMIT")))
         with patch("voicelink.ipc.methods.load_spotify_playlist", loader):
             await process_methods(self.ipc, self.bot, request)
             self.assertEqual(self.ipc.send.await_args.args[0]["tracks"], [TRACK_B])
+            self.assertEqual(self.ipc.send.await_args.args[0]["spotifyOwnerName"], "DJ")
             await process_methods(self.ipc, self.bot, request)
             result = self.ipc.send.await_args.args[0]
         self.assertEqual((result["status"], result["code"]), ("spotifyError", "SPOTIFY_IMPORT_RATE_LIMIT"))
@@ -339,7 +351,8 @@ class SpotifyPlaylistStorageTests(unittest.IsolatedAsyncioTestCase):
         await self.users.insert_one({
             "_id": USER_ID, "playlist": {"200": {"type": "link", "name": "Online", "uri": QUERY}},
         })
-        loader = AsyncMock(side_effect=(("Spotify title", [TRACK_B, TRACK_A], 0), ("Spotify title", [TRACK_A, TRACK_B], 0)))
+        loader = AsyncMock(side_effect=(SpotifyPlaylist("Spotify title", [TRACK_B, TRACK_A], 0),
+                                         SpotifyPlaylist("Spotify title", [TRACK_A, TRACK_B], 0)))
         with patch("voicelink.ipc.methods.load_spotify_playlist", loader):
             await process_methods(self.ipc, self.bot, {"op": "getPlaylist", "userId": str(USER_ID), "playlistId": "200"})
             version = self.ipc.send.await_args.args[0].get("tracksVersion")
@@ -373,7 +386,7 @@ class SpotifyPlaylistStorageTests(unittest.IsolatedAsyncioTestCase):
             "_id": USER_ID, "playlist": {"200": {"type": "link", "name": "Custom", "uri": QUERY}},
         })
         request = {**REQUEST, "type": "syncSpotify", "playlistId": "200"}
-        with patch("voicelink.spotify_sync.load_spotify_playlist", new=AsyncMock(return_value=("Spotify title", [TRACK_A], 2))):
+        with patch("voicelink.spotify_sync.load_spotify_playlist", new=AsyncMock(return_value=SpotifyPlaylist("Spotify title", [TRACK_A], 2))):
             await process_methods(self.ipc, self.bot, request)
         result = self.ipc.send.await_args.args[0]
         self.assertEqual((result["status"], result["data"]["name"], result["skipped"]), ("spotifyImported", "Custom", 2))

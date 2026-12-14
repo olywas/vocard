@@ -8,6 +8,8 @@ Kod bota znajduje się w `src/bot`, a panelu w `src/dashboard`. Zmiany wprowadza
 
 `initPlayer` i `trackUpdate` dostarczają stan początkowy. Aktualizacje `radioMetadata` obowiązują dla bieżących `guildId`, `playbackId` i stacji. Pole `radioStationId` pozwala rozpoznać stację po zatwierdzonym przekierowaniu. `AUDIO_RADIO_METADATA_FAILED` w raporcie audio pozwala znaleźć błąd po identyfikatorze z panelu. Brak piosenki w danych nadawcy jest prawidłowym stanem.
 
+W dolnym pasku `controllerTrackLinkHtml` wybiera pojedynczy adres na podstawie źródła nagrania. Dla MP3 panel sprawdza składnię adresu HTTPS, odrzuca m.in. strumienie, adresy IP, nazwy lokalne i parametry, bez pobierania pliku lub rozpoznawania DNS. Sam link w panelu nie zmienia listy źródeł dopuszczonych w bocie. Wyszukiwanie piosenek radiowych i kopiowanie ich danych pozostają w kolejce.
+
 ## Testy lokalne
 
 Docker pobiera pliki interfejsu przy budowie. `docker/dashboard_assets.py` sprawdza sumy SHA-512 archiwów z rejestru npm i kopiuje wskazane pliki bez uruchamiania skryptów pakietów. Przy uruchomieniu panelu poza Dockerem wykonaj `python ../../docker/dashboard_assets.py` z katalogu `src/dashboard`. Ustaw `VOCARD_RELEASE` na numer wydania, gdy udostępniasz panel poza środowiskiem testowym. Zmiana numeru odświeża odnośniki do skryptów i stylów w przeglądarce.
@@ -31,7 +33,7 @@ Po wdrożeniu sprawdź zewnętrzne HTTPS, OAuth, odmowę dla osoby spoza serwera
 
 Test w `tests/check-room.py` zastępuje odpowiedzi HTTP Spotify. Wysyła podgląd przekraczający 128 KiB, a potem przez dwa gniazda sprawdza izolację, zapis w MongoDB, zmianę listy, odświeżenie na żądanie, automat i dodawanie zaznaczonych utworów. W środowisku testowym bez sekretów nie sprawdzisz uprawnień rzeczywistej aplikacji Spotify.
 
-Opcjonalną parę kluczy Spotify dostają Lavalink i proces bota. Panel wysyła adres do bota i otrzymuje podgląd z krótkotrwałym identyfikatorem. Przy zatwierdzeniu przesyła identyfikator oraz opcjonalne indeksy. Zapis korzysta z dotychczasowych playlist online. Co 15 minut bot sprawdza, czy od ostatniej synchronizacji minęły 24 godziny. Nie pobiera ponownie każdej listy przy każdym otwarciu.
+Opcjonalną parę kluczy Spotify dostają Lavalink i proces bota. Panel wysyła adres do bota i otrzymuje podgląd z krótkotrwałym identyfikatorem. Przy zatwierdzeniu przesyła identyfikator oraz opcjonalne indeksy. Zapis korzysta z dotychczasowych playlist online. Co 15 minut bot sprawdza, czy od ostatniej synchronizacji minęły 24 godziny. Nie pobiera ponownie każdej listy przy każdym otwarciu. Bot odczytuje `owner(id,display_name)` z metadanych Spotify i buduje adres profilu z identyfikatora. `importedByName` pochodzi ze zweryfikowanego członkostwa na Discordzie. Przy synchronizacji zmienia się właściciel w Spotify, jeśli zwrócono nowe dane. Nick osoby importującej pozostaje taki jak przy zapisie.
 
 Każdy użytkownik ma dwie niezależne pule IPC po 500 punktów. Jedna obsługuje `getRecommendation` na stronie głównej i w widoku utworu. Druga obejmuje pozostałe operacje, w tym wyszukiwanie i sterowanie. Obie odnawiają się o 5 punktów na sekundę. Wyszukiwanie i rekomendacje kosztują po 5. Limity równoległych operacji pozostają niezależne.
 
@@ -51,7 +53,7 @@ Lokalny węzeł ogłasza `crossfade` przez `/v4/vocard/capabilities`. Przy braku
 
 Wtyczka wykorzystuje bufor przygotowanego utworu B. Rozgrzewa dekoder A i enkoder wyjścia poprzednimi pakietami. Dla każdej próbki pozycji t od 0 do 1 stosuje wzmocnienia `cos(πt/2)` oraz `sin(πt/2)`, sumuje kanały i ogranicza wynik do zakresu PCM. Długość wynika z ustawienia i pozostałego czasu A przy bieżącym tempie. Zegar liczy przetworzone ramki 20 ms. Po miksie przejęcie B zachowuje jego odtwarzacz i pozycję. Kodowanie wspólnego wyjścia trwa do końca przejętego utworu lub następnej zmiany. W trybie natywnym utwory z markerem końca oraz B z przesuniętym startem są wykluczone.
 
-Podczas miksu bot odczytuje postęp co około 100 ms. Panel dostaje krótką korektę zegara co około 300 ms oraz po zatrzymaniu i wznowieniu. Wskaźnik może wyprzedzić ostatnie potwierdzenie o najwyżej 450 ms. Wykres przedstawia sterowanie głośnością w silniku. Bufor wysyłki, sieć i klient Discorda mogą opóźniać odsłuch. Test `VocardCrossfadeCheck` obejmuje sygnał, czas, zmianę tempa, przerwy strumieni i przekazanie odtwarzania.
+Podczas miksu bot odczytuje postęp co około 100 ms. Panel dostaje krótką korektę zegara co około 300 ms oraz po zatrzymaniu i wznowieniu. Wskaźnik może wyprzedzić ostatnie potwierdzenie o najwyżej 450 ms. Wykres przedstawia względną moc obu torów wynikającą ze wzmocnienia w mikserze. Obwiednie cos² i sin² odpowiadają kwadratom współczynników amplitudy w `VocardCrossfadePcm`. Po rozpoczęciu miksu obowiązuje czas podany przez silnik, także przy wyłączonej automatyce. Starsze węzły realizują osobne wygaszenie i wejście. Bufor wysyłki, sieć i klient Discorda mogą opóźniać odsłuch. Test `VocardCrossfadeCheck` obejmuje sygnał, czas, zmianę tempa, przerwy strumieni i przekazanie odtwarzania.
 
 ## Publikacja
 

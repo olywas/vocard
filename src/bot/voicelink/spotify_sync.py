@@ -42,14 +42,17 @@ async def sync_playlist(user_id: int, playlist_id: str, *, only_due=False):
             return None
         link = f'https://open.spotify.com/playlist/{source_id}'
         limit = min(Config.get_playlist_config()[1], 500)
-        _, tracks, skipped = await load_spotify_playlist(link, limit=limit)
-        check_track_size(tracks)
-        # Keep the user's local name and access list, update the snapshot in one write.
-        updated = dict(entry, uri=link, spotifyId=source_id, tracks=tracks,
+        remote = await load_spotify_playlist(link, limit=limit)
+        check_track_size(remote.tracks)
+        # The local importer stays the same even when the Spotify owner changes.
+        updated = dict(entry, uri=link, spotifyId=source_id, tracks=remote.tracks,
                        syncedAt=max(int(time.time()), previous + 1))
+        updated.pop('spotifyOwnerName', None)
+        updated.pop('spotifyOwnerUrl', None)
+        updated.update(remote.owner_fields())
         if not await MongoDBHandler.compare_and_set_playlist(user_id, expected, playlist_id, updated):
             raise SpotifyImportError('CONFLICT')
-        return updated, skipped
+        return updated, remote.skipped
     finally:
         _active.discard(key)
 
