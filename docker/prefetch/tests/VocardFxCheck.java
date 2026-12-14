@@ -5,12 +5,18 @@ import com.github.natanbc.lavadsp.karaoke.KaraokePcmAudioFilter;
 import com.github.natanbc.lavadsp.lowpass.LowPassPcmAudioFilter;
 import com.github.natanbc.lavadsp.rotation.RotationPcmAudioFilter;
 import com.github.natanbc.lavadsp.tremolo.TremoloPcmAudioFilter;
+import com.github.natanbc.lavadsp.util.VectorSupport;
 import com.github.natanbc.lavadsp.vibrato.VibratoPcmAudioFilter;
 import com.sedmelluq.discord.lavaplayer.filter.FloatPcmAudioFilter;
+import com.sedmelluq.discord.lavaplayer.filter.UserProvidedAudioFilters;
 import com.sedmelluq.discord.lavaplayer.format.StandardAudioDataFormats;
+import com.sedmelluq.discord.lavaplayer.player.AudioConfiguration;
+import com.sedmelluq.discord.lavaplayer.player.AudioPlayerOptions;
 import com.sedmelluq.discord.lavaplayer.track.playback.AllocatingAudioFrameBuffer;
+import com.sedmelluq.discord.lavaplayer.track.playback.AudioProcessingContext;
 import com.sedmelluq.discord.lavaplayer.track.playback.ImmutableAudioFrame;
 import dev.arbjerg.lavalink.api.AudioFilterExtension;
+import java.util.List;
 import kotlinx.serialization.json.Json;
 import kotlinx.serialization.json.JsonElement;
 
@@ -33,6 +39,15 @@ public final class VocardFxCheck {
         } catch (ClassNotFoundException missing) {
             throw new AssertionError("The vocardFx extension is missing", missing);
         }
+        checkInterruptedFixedFade(extension);
+        checkStatefulHotSwap(extension, "tremolo", "{\"tremolo\":{\"frequency\":0.5,\"depth\":1}}", false);
+        checkStatefulHotSwap(extension, "rotation", "{\"rotation\":{\"rotationHz\":1}}", false);
+        checkStatefulHotSwap(extension, "vibrato", "{\"vibrato\":{\"frequency\":3,\"depth\":0.8}}", true);
+        checkStatefulHotSwap(extension, "low-pass", "{\"lowPass\":{\"smoothing\":20}}", true);
+        checkHotSwapUsesProcessedFrames(extension);
+        checkHotSwapUsesActualTimescale(extension);
+        checkDspHistoryDoesNotCrossPipelines(extension);
+        checkExtendedDurations(extension);
         checkConfiguration(extension);
         checkCrossfadeAndSeek(extension);
         checkFixedEffectOrder(extension);
@@ -40,6 +55,9 @@ public final class VocardFxCheck {
         checkTimescale(extension, "Nightcore out", NIGHTCORE, DRY, 572, 440, 1);
         checkTimescale(extension, "Vaporwave in", DRY, VAPORWAVE, 440, 352, 0.8);
         checkTimescale(extension, "Vaporwave out", VAPORWAVE, DRY, 352, 440, 1);
+        checkTimescale(extension, "Vaporwave ramp interrupted by Nightcore", """
+            {"timescale":{"speed":0.9,"pitch":0.9}}
+            """, NIGHTCORE, 396, 572, 1.25);
         checkTimescale(extension, "Independent rate", DRY, """
             {"timescale":{"speed":0.9,"pitch":0.95,"rate":1.2}}
             """, 440, 502, 1.08);
@@ -55,16 +73,188 @@ public final class VocardFxCheck {
         for (String invalid : new String[] {
             "{}", "[]",
             "{\"durationMs\":0,\"from\":{},\"to\":{}}",
-            "{\"durationMs\":3001,\"from\":{},\"to\":{}}",
+            "{\"durationMs\":5001,\"from\":{},\"to\":{\"tremolo\":{}}}",
             "{\"durationMs\":\"800\",\"from\":{},\"to\":{}}",
             "{\"durationMs\":500,\"from\":{},\"to\":{\"timescale\":{\"rate\":0}}}",
             "{\"durationMs\":500,\"from\":{},\"to\":{\"lowPass\":{\"smoothing\":1e100}}}",
-            "{\"durationMs\":500,\"from\":{},\"to\":{\"vibrato\":{\"frequency\":99}}}"
+            "{\"durationMs\":500,\"from\":{},\"to\":{\"vibrato\":{\"frequency\":99}}}",
+            "{\"durationMs\":500,\"from\":{},\"to\":{\"tremolo\":{}},\"fromMix\":[]}",
+            """
+                {"durationMs":500,"from":{},"to":{"tremolo":{}},
+                 "fromMix":[{"weight":0.5,"effects":{}}]}
+                """
         }) {
             var json = Json.Default.parseToJsonElement(invalid);
             require(!extension.isEnabled(json), "Invalid FX payload accepted: " + invalid);
             require(extension.build(json, StandardAudioDataFormats.DISCORD_OPUS, new Signal()) == null,
                 "Invalid FX payload built: " + invalid);
+        }
+    }
+
+    private static void checkInterruptedFixedFade(AudioFilterExtension extension) throws Exception {
+        String wet = "{\"distortion\":{\"offset\":0.1,\"scale\":0}}";
+        Signal output = new Signal();
+        var entry = build(extension, transition(1_000, DRY, wet), output);
+        try {
+            constant(entry, RATE / 2);
+            closeTo(output.left[output.size - 1], 0.25, 0.00002, "Entry fixture must reach half mix");
+        } finally {
+            entry.close();
+        }
+
+        var exit = build(extension, Json.Default.parseToJsonElement("""
+            {"durationMs":1000,"from":%s,"to":{},
+             "fromMix":[{"weight":0.5,"effects":{}},{"weight":0.5,"effects":%s}]}
+            """.formatted(wet, wet)), output);
+        try {
+            constant(exit, RATE + 1);
+            closeTo(output.left[RATE / 2], 0.25, 0.00002, "Exit jumped to the interrupted entry's target");
+            closeTo(output.left[RATE], 0.325, 0.00002, "Exit did not fade out the existing mix");
+            closeTo(output.left[RATE + RATE / 2], 0.4, 0.00002, "Exit did not restore dry audio");
+        } finally {
+            exit.close();
+        }
+    }
+
+    private static void checkExtendedDurations(AudioFilterExtension extension) throws Exception {
+        String wet = "{\"distortion\":{\"offset\":0.1,\"scale\":0}}";
+        for (int durationMs : new int[] {500, 1000, 1500, 2000, 3000, 4000, 5000}) {
+            var output = new Signal();
+            var filter = build(extension, transition(durationMs, wet, DRY), output);
+            int frames = durationMs * (RATE / 1_000);
+            try {
+                constant(filter, frames + 1);
+                closeTo(output.left[frames / 2], 0.25, 0.00002, "Fade midpoint at " + durationMs + " ms");
+                closeTo(output.left[frames], 0.4, 0.00002, "Fade end at " + durationMs + " ms");
+            } finally {
+                filter.close();
+            }
+        }
+    }
+
+    private static void checkStatefulHotSwap(AudioFilterExtension extension, String name, String wet,
+                                             boolean toneInput) throws Exception {
+        int boundary = RATE / 2;
+        var entry = transition(1_000, DRY, wet);
+        var output = new Signal();
+        var reference = new Signal();
+        var test = new HotSwap(extension, entry, output);
+        var uninterrupted = build(extension, entry, reference);
+        try {
+            if (toneInput) {
+                tone(test.pipeline, 0, boundary);
+                tone(uninterrupted, 0, boundary + 20);
+            } else {
+                constant(test.pipeline, boundary);
+                constant(uninterrupted, boundary + 20);
+            }
+            test.change(Json.Default.parseToJsonElement("""
+                {"durationMs":1000,"from":%s,"to":{},
+                 "fromMix":[{"weight":0.5,"effects":{}},{"weight":0.5,"effects":%s}]}
+                """.formatted(wet, wet)));
+            if (toneInput) {
+                tone(test.pipeline, boundary, 20);
+            } else {
+                constant(test.pipeline, 20);
+            }
+            closeTo(output.left[boundary], reference.left[boundary], 0.00005, name + " reset on a PCM hot swap");
+        } finally {
+            test.pipeline.close();
+            uninterrupted.close();
+        }
+    }
+
+    private static void checkHotSwapUsesProcessedFrames(AudioFilterExtension extension) throws Exception {
+        String wet = "{\"distortion\":{\"offset\":0.1,\"scale\":0}}";
+        var output = new Signal();
+        var test = new HotSwap(extension, transition(1_000, DRY, wet), output);
+        int boundary = RATE / 10;
+        try {
+            constant(test.pipeline, boundary);
+            // While output is stalled, the controller can outwait the ramp without feeding PCM.
+            test.change(transition(1_000, wet, DRY));
+            constant(test.pipeline, 20);
+            closeTo(output.left[boundary], 0.3916, 0.00005, "An interrupted ramp must use processed PCM");
+        } finally {
+            test.pipeline.close();
+        }
+    }
+
+    private static void checkHotSwapUsesActualTimescale(AudioFilterExtension extension) throws Exception {
+        var output = new Signal();
+        var test = new HotSwap(extension, transition(1_000, DRY, VAPORWAVE), output);
+        int boundary = RATE / 4;
+        try {
+            tone(test.pipeline, 0, boundary);
+            test.change(transition(1_000, VAPORWAVE, NIGHTCORE));
+            tone(test.pipeline, boundary, RATE * 2);
+            closeTo(frequency(output, 14_000, 17_000), 429, 24, "Hot swap used the previous target pitch");
+            closeTo(frequency(output, output.size - 14_400, output.size - 4_800), 572, 14, "Hot swap final pitch");
+        } finally {
+            test.pipeline.close();
+        }
+    }
+
+    private static void checkDspHistoryDoesNotCrossPipelines(AudioFilterExtension extension) throws Exception {
+        String wet = "{\"distortion\":{\"offset\":0.1,\"scale\":0}}";
+        var continuity = new VocardFxContinuity();
+        var first = new HotSwap(extension, transition(1_000, DRY, wet), new Signal(), continuity);
+        constant(first.pipeline, RATE / 2);
+        first.pipeline.close();
+
+        var output = new Signal();
+        var second = new HotSwap(extension, transition(1_000, wet, DRY), output, continuity);
+        try {
+            constant(second.pipeline, 20);
+            closeTo(output.left[0], 0.1, 0.00005, "Previous track's mix leaked into a different pipeline");
+
+            second.options.filterFactory.set(continuity.wrap(null));
+            constant(second.pipeline, 20);
+            closeTo(output.left[20], 0.4, 0.00005, "Disabling filters did not bypass the previous DSP");
+            second.change(transition(1_000, DRY, wet));
+            constant(second.pipeline, 20);
+            closeTo(output.left[40], 0.4, 0.00005, "A new filter used history left behind after disable");
+        } finally {
+            second.pipeline.close();
+        }
+
+        for (int track = 0; track < 64; track++) {
+            var restarted = new Signal();
+            var player = new HotSwap(extension, transition(1_000, wet, DRY), restarted, continuity);
+            try {
+                constant(player.pipeline, 20);
+                closeTo(restarted.left[0], 0.1, 0.00005, "Previous track's mix leaked across repeated restarts");
+            } finally {
+                player.pipeline.close();
+            }
+        }
+    }
+
+    private static final class HotSwap {
+        final AudioFilterExtension extension;
+        final AudioPlayerOptions options = new AudioPlayerOptions();
+        final VocardFxContinuity continuity;
+        final UserProvidedAudioFilters pipeline;
+
+        HotSwap(AudioFilterExtension extension, JsonElement configuration, Signal output) {
+            this(extension, configuration, output, new VocardFxContinuity());
+        }
+
+        HotSwap(AudioFilterExtension extension, JsonElement configuration, Signal output,
+                VocardFxContinuity continuity) {
+            this.extension = extension;
+            this.continuity = continuity;
+            change(configuration);
+            var settings = new AudioConfiguration();
+            settings.setFilterHotSwapEnabled(true);
+            var format = StandardAudioDataFormats.DISCORD_OPUS;
+            var context = new AudioProcessingContext(settings, null, options, format);
+            pipeline = new UserProvidedAudioFilters(context, VectorSupport.makeUniversal(output, format.channelCount));
+        }
+
+        void change(JsonElement configuration) {
+            options.filterFactory.set(continuity.wrap((track, format, sink) ->
+                List.of(extension.build(configuration, format, sink))));
         }
     }
 

@@ -22,6 +22,7 @@ from pymongo.errors import DocumentTooLarge
 from voicelink import Player, Track, Playlist, NodePool, LoopType, Filters, Config, MongoDBHandler, LangHandler, LYRICS_PLATFORMS, VoicelinkException
 from voicelink.audio_sources import validate_track_source
 from voicelink.exceptions import NodeNotAvailable, NoNodesAvailable, VoiceAccessError
+from voicelink.filters import MAX_EFFECT_FADE_MS
 from voicelink.panel_search import empty_artist_reply, panel_search
 from voicelink.poland_chart import PolandChart
 from voicelink.queue import FairQueue
@@ -505,7 +506,7 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
     fade_ms = 0
     if action in ("add", "remove", "resetEffects"):
         fade_ms = data.get("fadeMs", 0)
-        if type(fade_ms) is not int or not 0 <= fade_ms <= 3_000:
+        if type(fade_ms) is not int or not 0 <= fade_ms <= MAX_EFFECT_FADE_MS:
             return _dj_error("DJ_CONTROL_FAILED", "effect_fade_invalid", member, reply)
 
     try:

@@ -276,6 +276,7 @@
                 dj: {
                     semitones: {{ _('st') | tojson }},
                     noTrack: {{ _('No track') | tojson }},
+                    scratchUnavailable: {{ _('Scratch audio is unavailable. Allow sound in this browser and try again.') | tojson }},
                     fadeOut: {{ _('Fade out {0} s') | tojson }},
                     fadeIn: {{ _('Fade in {0} s') | tojson }},
                     saveCue: {{ _('Save current position') | tojson }},
@@ -309,6 +310,7 @@
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/spotify-import.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/search.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/library.min.js', v=asset_version) }}"></script>
+        <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/dj-scratch.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/dj-console.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/dj-layout.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/websocket.min.js', v=asset_version) }}"></script>

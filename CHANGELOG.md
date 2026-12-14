@@ -10,14 +10,14 @@
 - The player now shows the current volume as a percentage beside the slider. A longer slider on larger screens makes it easier to pick a precise level. Use the arrow keys to adjust it by one percentage point.
 - Audio diagnostics now show frame counts for the previous full minute and label Discord voice ping separately. The report also identifies the component and processing stage for frame statistics.
 - Today's picks and similar tracks have a separate allowance for each listener. Frequent searches leave it untouched. When history or recommendations hit a temporary limit, the dashboard retries the read once after the delay supplied by the bot. If it still fails, you can select “Try again”.
-- Open **DJ Console** in the sidebar. Use the controls to adjust tempo and pitch. Press A, B or C to save a cue point and press it again to jump back. Cue points clear when the track changes.
-- Turn the record with your mouse or finger. A quarter turn moves the playhead by 6 seconds. For larger jumps, drag the center label left or right. The time updates as you drag and the bot seeks when you release the record.
-- Under **Effects**, set **Fade in and out**. The default is 1 s. Choose 0.5 s, 2 s, 3 s or **Immediately** if you prefer. This setting applies both when you turn an effect on and when you turn it off. Your browser remembers the choice for your account.
+- Open **DJ Console** and drag the tempo or pitch number left or right. Use the buttons or arrow keys for fine adjustments. Press A, B or C to save a cue and press it again to jump back. Cues clear on track change.
+- Grab the highlighted outer ring to scratch. The sound follows your hand in the browser and the record glides to a stop on release. A quarter turn moves playback by six seconds. Drag the center label horizontally for larger jumps. The shared player seeks once, on release.
+- Choose separate **Fade in** and **Fade out** times for effects, from **Immediately** to 5 s. Both default to 1 s. The browser remembers them per account. Switching between mutually exclusive effects uses the longer time.
 - Vaporwave and Nightcore gradually change tempo and pitch. Turning the effect off restores your manual settings. Selecting either effect replaces the other.
 - Rotation and 8D replace each other. We fixed the karaoke, low-pass and distortion settings. Changes made while paused take effect immediately.
-- If you quickly reverse a tempo change, the bot estimates how far the transition has progressed. Adjusting the equalizer while the low-pass filter fades in can shorten its fade.
-- Switch between 15 equalizer bands and three knobs. Both views share the same settings. In layout editing mode you can move or resize blocks and restore the default layout. Your browser saves a separate layout for each account.
-- Expand the transition graph to see what's next. Half the duration fades out the current track and the other half fades in the next one. Transitions require another track in the queue and are unavailable for live radio.
+- Changing effects mid-fade reuses the mix already reached in the audio stream when the same processing chain is available. Tremolo and rotation keep their phase. The playback buffer can delay what listeners hear.
+- Turn the three EQ knobs by their rims or drag from the center. The pointers follow your hand and share settings with the 15 bands. Move and resize blocks in layout editing mode or restore the default layout. The browser saves a separate layout for each account.
+- Expand the transition graph to follow the playhead across the two curves. The player fades one track out, then fades the next one in. The two tracks do not overlap. This requires another track in the queue and is unavailable for live radio.
 - The visual demo uses a sample queue. The console is awaiting review and isn't included in `latest` yet.
 
 **Polski**
@@ -28,14 +28,14 @@
 - Przy suwaku głośności w odtwarzaczu widać aktualny procent. Na większym ekranie suwak jest dłuższy i łatwiej trafić w wybraną wartość. Strzałkami zmienisz głośność o jeden punkt procentowy.
 - W diagnostyce dźwięku alert o ramkach pokazuje liczniki z poprzedniej pełnej minuty. Ping głosowy Discorda ma osobną etykietę. W raporcie znajdziesz też nazwę komponentu i etap przetwarzania.
 - „Polecane na dziś” i podobne utwory mają osobny limit dla każdego słuchacza. Intensywne wyszukiwanie nie zużywa tej puli. Gdy zabraknie punktów na pobranie historii lub poleceń, panel raz ponowi odczyt po czasie wskazanym przez bota. Po kolejnej odmowie nadal możesz użyć „Spróbuj ponownie”.
-- Wybierz **Konsola DJ** w menu. Przyciskami zmienisz tempo i tonację. Zapisz pozycję pod A, B lub C i naciśnij ponownie, żeby do niej wrócić. Punkty znikają przy zmianie utworu.
-- Obracaj płytę myszą lub palcem. Ćwierć obrotu przesuwa pozycję o 6 sekund. Większy skok zrobisz, przeciągając środkową etykietę w bok. Czas zmienia się od razu, a bot przewija utwór po puszczeniu płyty.
-- W sekcji **Efekty** wybierz **Wejście i wyjście**. Domyślne przejście trwa 1 s. Możesz też wybrać 0,5 s, 2 s, 3 s lub **Od razu**. Ten sam czas dotyczy włączenia i wyłączenia efektu. Przeglądarka zapamiętuje wybór dla konta.
+- Wybierz **Konsola DJ** i przeciągnij liczbę tempa lub tonacji w lewo albo w prawo. Do drobnych zmian użyj przycisków lub strzałek. Naciśnij A, B lub C, żeby zapisać pozycję. Naciśnij ponownie, żeby do niej wrócić. Punkty znikają przy zmianie utworu.
+- Złap płytę za podświetlony brzeg. W przeglądarce usłyszysz scratch zależny od ruchu ręki. Po puszczeniu płyta miękko wyhamuje. Ćwierć obrotu przesuwa pozycję o sześć sekund. Większy skok zrobisz, przesuwając środkową etykietę w bok. Bot przewija utwór raz, po puszczeniu płyty.
+- W sekcji **Efekty** ustaw osobno czas wejścia i wyjścia, od **Od razu** do 5 s. Domyślnie oba trwają po 1 s. Przeglądarka zapamiętuje je dla Twojego konta. Przy zamianie dwóch wykluczających się efektów obowiązuje dłuższy czas.
 - Vaporwave i Nightcore stopniowo zmieniają tempo i tonację. Wyłączenie efektu przywraca ustawienia ręczne. Wybór jednego z tych efektów zastępuje drugi.
 - Obrót i 8D zastępują się wzajemnie. Poprawiliśmy ustawienia karaoke, filtra dolnoprzepustowego i przesteru. Podczas pauzy zmiana efektu działa od razu.
-- Gdy szybko odwrócisz zmianę tempa, bot oszacuje, jak daleko zaszło przejście. Regulacja korektora podczas włączania filtra dolnoprzepustowego może skrócić jego wejście.
-- Korektor ma 15 pasm i widok trzech pokręteł. Oba pokazują te same ustawienia. W trybie edycji możesz przesuwać bloki, zmieniać ich rozmiary i przywrócić układ domyślny. Przeglądarka zapamiętuje układ osobno dla każdego konta.
-- Rozwiń wykres przejścia, żeby sprawdzić, co zagra dalej. Połowa ustawionego czasu przypada na wyciszenie utworu, a druga połowa na wejście kolejnego. Funkcja wymaga następnego utworu w kolejce. Radio na żywo nie obsługuje przejść.
+- Gdy zmienisz efekt w trakcie przejścia, odtwarzacz kontynuuje od bieżącego miksu, jeśli nadal korzysta z tego samego toru dźwięku. Tremolo i obrót zachowują fazę. Bufor odtwarzania może opóźnić zmianę słyszaną na kanale.
+- Obracaj pokrętła korektora za krawędź lub przeciągaj od środka. Wskazówki reagują od razu. Trzy pokrętła i 15 pasm współdzielą ustawienia. W trybie edycji możesz przesuwać bloki, zmieniać ich rozmiary i przywrócić układ domyślny. Przeglądarka zapamiętuje układ osobno dla każdego konta.
+- Rozwiń wykres przejścia, żeby śledzić ruch wskaźnika po dwóch krzywych. Odtwarzacz najpierw wycisza jeden utwór, potem wprowadza kolejny. Utwory nie nakładają się. Funkcja wymaga następnego utworu w kolejce. Radio na żywo nie obsługuje przejść.
 - Widok demonstracyjny używa przykładowej kolejki. Konsola czeka na ocenę i nie jest jeszcze dostępna w `latest`.
 
 ---

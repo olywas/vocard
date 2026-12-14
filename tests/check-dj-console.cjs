@@ -22,6 +22,7 @@ const dj = vm.runInNewContext(source + "\n" + playerSource + `\n;({
 })`, {
     setTimeout(callback) { timers.set(++timerId, callback); return timerId },
     clearTimeout(id) { timers.delete(id) },
+    performance: { now: () => 10_000 },
     msToReadableTime: position => `${position} ms`,
     localeTexts: { effects: { tags: {} } },
     preferences: {
@@ -429,12 +430,17 @@ function bindEffectControls(messages, user) {
     deck.page = { dataset: { djUser: user }, addEventListener: (type, listener) => listeners.set(type, listener) }
     deck.bands = []
     deck.knobs = []
+    const exit = { value: "1000", addEventListener: (type, listener) => listeners.set(`exit-${type}`, listener) }
     const dummy = { addEventListener() {} }
-    deck.nodes = new Proxy({ "effect-fade-time": select }, { get: (nodes, key) => nodes[key] ?? dummy })
+    deck.nodes = new Proxy({ "effect-fade-time": select, "effect-exit-time": exit }, { get: (nodes, key) => nodes[key] ?? dummy })
     deck.bind()
     return {
         deck,
-        select,
+        select, exit,
+        exitTime(value) {
+            exit.value = value
+            listeners.get("exit-change")?.({ target: exit })
+        },
         change(value) {
             select.value = value
             listeners.get("select-change")?.({ target: select })
@@ -447,15 +453,15 @@ function bindEffectControls(messages, user) {
 
 test("the DJ sends the chosen fade once for enabling, removing, and clearing effects", () => {
     const messages = []
-    const { click, change, deck } = bindEffectControls(messages, "first-account")
+    const { click, change, exitTime, deck } = bindEffectControls(messages, "first-account")
     try {
         click({ djEffect: "vaporwave" })
         assert.deepEqual(messages.map(({ type, tag, fadeMs }) => [type, tag, fadeMs]), [["add", "vaporwave", 1000]])
         deck.writes.accept({ requestId: messages[0].requestId })
-        change("500")
+        exitTime("500")
         click({ djEffect: "vaporwave" }, true)
         deck.writes.accept({ requestId: messages[1].requestId })
-        change("0")
+        exitTime("0")
         click({ djPart: "reset-effects" })
         assert.deepEqual(messages.map(({ type, tag, fadeMs }) => [type, tag, fadeMs]), [
             ["add", "vaporwave", 1000], ["remove", "vaporwave", 500], ["resetEffects", undefined, 0],
@@ -492,4 +498,102 @@ test("six effects are featured and the others keep their server order", () => {
     const { primary, extra } = dj.effects(["8d", "rotation", "distortion", "vaporwave", "karaoke", "tremolo", "vibrato", "nightcore"])
     assert.deepEqual(Array.from(primary), ["karaoke", "tremolo", "vibrato", "rotation", "nightcore", "vaporwave"])
     assert.deepEqual(Array.from(extra), ["8d", "distortion"])
+})
+
+test("independent fade times migrate the previous shared preference and include longer releases", () => {
+    stored.set("vocard.dj.effectFade.legacy", "2000")
+    const messages = []
+    const controls = bindEffectControls(messages, "legacy")
+    try {
+        assert.equal(controls.exit.value, "2000")
+        controls.change("1500")
+        controls.exitTime("5000")
+        controls.click({ djEffect: "nightcore" })
+        controls.deck.writes.accept({ requestId: messages[0].requestId })
+        controls.click({ djEffect: "nightcore" }, true)
+        assert.deepEqual(messages.map(m => m.fadeMs), [1500, 5000])
+        const replay = bindEffectControls([], "legacy")
+        assert.equal(replay.select.value, "1500")
+        assert.equal(replay.exit.value, "5000")
+        assert.equal(bindEffectControls([], "someone-else").exit.value, "1000")
+    } finally { controls.deck.writes.reset() }
+})
+
+test("transition keeps the outgoing and incoming titles through handoff and releases the snapshot on cancel", () => {
+    const deck = makeDeck([])
+    const first = deck.currentTrack
+    const second = { trackId: "two", length: 10_000 }
+    const third = { trackId: "three", length: 10_000 }
+    deck.player.queue = [first, second, third]
+    deck.player.currentQueuePosition = 0
+    deck.transition = { duration: 4, active: true, phase: "out" }
+    assert.equal(deck.graphTracks().next, second)
+    deck.player.currentTrack = second
+    deck.player.currentQueuePosition = 1
+    deck.transition.phase = "in"
+    assert.equal(deck.graphTracks().current, first)
+    assert.equal(deck.graphTracks().next, second)
+    deck.transition.active = false
+    assert.equal(deck.graphTracks().current, second)
+    assert.equal(deck.graphTracks().next, third)
+})
+
+test("replacing an exclusive effect respects the longer fade without slowing unrelated changes", () => {
+    const messages = []
+    const { click, change, exitTime, deck } = bindEffectControls(messages, "swap")
+    try {
+        change("0")
+        exitTime("5000")
+        for (const [from, to, time] of [["nightcore", "vaporwave", 5000], ["8d", "rotation", 5000], ["karaoke", "rotation", 0]]) {
+            deck.player.filters = [{ tag: from }]
+            click({ djEffect: to })
+            assert.equal(messages.at(-1).fadeMs, time)
+            deck.writes.accept({ requestId: messages.at(-1).requestId })
+        }
+    } finally { deck.writes.reset() }
+})
+
+test("short automatic fade and delayed player update keep the playhead in the right half", () => {
+    const deck = makeDeck([])
+    const first = deck.currentTrack
+    const next = { trackId: "two", length: 60_000 }
+    deck.player.queue = [first, next]
+    deck.player.currentQueuePosition = 0
+    const props = {}
+    deck.page = { dataset: {} }
+    const graph = { dataset: {}, style: { setProperty: (k, v) => { props[k] = v } } }
+    deck.nodes = { graph }
+    deck.render = () => deck.renderEnvelope(8)
+    deck.receive({ op: "initPlayer", playbackId: "old", mixer: {}, transition: {
+        duration: 8, active: true, phase: "out", elapsedMs: 200, phaseDurationMs: 1000, playbackId: "old" } })
+    assert.equal(props["--dj-half"], "1000ms")
+    assert.equal(props["--dj-elapsed"], "-200ms")
+    deck.receive({ op: "updateFilter", transition: {
+        duration: 8, active: true, phase: "in", elapsedMs: 350, phaseDurationMs: 4000, playbackId: "new" } })
+    assert.equal(graph.dataset.phase, "handoff")
+    deck.player.currentTrack = next
+    deck.player.currentQueuePosition = 1
+    deck.receive({ op: "trackUpdate", playbackId: "new", trackId: "two" })
+    assert.equal(graph.dataset.phase, "in")
+    assert.equal(props["--dj-half"], "4000ms")
+    assert.equal(props["--dj-elapsed"], "-350ms")
+})
+
+test("joining between fade-in and trackUpdate keeps the outgoing and incoming titles", () => {
+    const deck = makeDeck([])
+    const first = deck.currentTrack
+    const next = { trackId: "new", length: 60_000 }
+    deck.player.queue = [first, next]
+    deck.player.currentQueuePosition = 0
+    deck.transition = { duration: 2, active: true, phase: "in", playbackId: "new-playback" }
+    deck.playbackTrack = first
+    deck.playbackToken = "old-playback"
+    assert.equal(deck.graphTracks().current, first)
+    assert.equal(deck.graphTracks().next, next)
+    deck.player.currentTrack = next
+    deck.player.currentQueuePosition = 1
+    deck.playbackTrack = next
+    deck.playbackToken = "new-playback"
+    assert.equal(deck.graphTracks().current, first)
+    assert.equal(deck.graphTracks().next, next)
 })

@@ -250,6 +250,7 @@ public class TrackPrefetchPlugin {
 
     private final class PrefetchPlayer extends DefaultAudioPlayer {
         final ExecutionManager manager;
+        private final VocardFxContinuity fxContinuity = new VocardFxContinuity();
         volatile AudioPlayerOptions options;
         Preparation claimed;
 
@@ -364,7 +365,7 @@ public class TrackPrefetchPlugin {
             if (factory != null) {
                 cancelCurrentPreparation();
             }
-            super.setFilterFactory(factory);
+            super.setFilterFactory(fxContinuity.wrap(factory));
         }
 
         @Override

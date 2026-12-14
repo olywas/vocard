@@ -1,7 +1,8 @@
 const DJ_MIN_GAIN = -0.25;
 const DJ_MAX_GAIN = 1;
+const DJ_ALTERNATIVE = { nightcore: "vaporwave", vaporwave: "nightcore", rotation: "8d", "8d": "rotation" };
 const DJ_PRIMARY_EFFECTS = ["karaoke", "tremolo", "vibrato", "rotation", "nightcore", "vaporwave"];
-const DJ_EFFECT_FADE_TIMES = ["0", "500", "1000", "2000", "3000"];
+const DJ_EFFECT_FADE_TIMES = ["0", "500", "1000", "1500", "2000", "3000", "4000", "5000"];
 const DJ_EQ_PRESETS = {
     bass: [0.18, 0.21, 0.2, 0.15, 0.08, 0.03, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     voice: [-0.08, -0.06, -0.04, -0.02, 0, 0.03, 0.06, 0.09, 0.12, 0.14, 0.12, 0.09, 0.03, 0, 0],
@@ -10,6 +11,76 @@ const DJ_EQ_PRESETS = {
 
 function djClamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
+}
+
+const DJ_MIXER_RANGES = {
+    speed: { min: 50, max: 200, pixelsPerStep: 8 },
+    pitch: { min: -12, max: 12, pixelsPerStep: 12 },
+    equalizer: { min: -100, max: 100, pixelsPerStep: 2 },
+};
+
+function djGainToSlider(gain) {
+    return Math.round(gain < 0 ? gain * 400 : gain * 100);
+}
+
+function djSliderToGain(value) {
+    return value < 0 ? value / 400 : value / 100;
+}
+
+class DjMixerGesture {
+    constructor(event, control, field, index, value) {
+        this.id = event.pointerId;
+        this.control = control;
+        this.field = field;
+        this.index = index;
+        this.start = value;
+        this.raw = value;
+        this.range = DJ_MIXER_RANGES[field];
+        this.x = event.clientX;
+        this.y = event.clientY;
+        this.axis = field === "equalizer" ? null : "x";
+        if (field === "equalizer") {
+            const bounds = control.getBoundingClientRect();
+            this.centerX = bounds.left + bounds.width / 2;
+            this.centerY = bounds.top + bounds.height / 2;
+            this.radius = Math.min(bounds.width, bounds.height) / 2;
+            this.turn = Math.hypot(this.x - this.centerX, this.y - this.centerY) >= this.radius * 0.6;
+            this.angle = this.angleAt(event);
+        }
+    }
+
+    angleAt({ clientX, clientY }) {
+        const x = clientX - this.centerX;
+        const y = clientY - this.centerY;
+        return Math.hypot(x, y) >= this.radius * 0.25 ? Math.atan2(y, x) * 180 / Math.PI : null;
+    }
+
+    move(event) {
+        const x = event.clientX - this.x;
+        const y = this.y - event.clientY;
+        const distance = this.field === "equalizer" ? Math.hypot(x, y) : Math.abs(x);
+        if (!this.moved && distance < 3) return;
+        this.moved = true;
+        this.x = event.clientX;
+        this.y = event.clientY;
+
+        let steps;
+        if (this.turn) {
+            const previous = this.angle;
+            this.angle = this.angleAt(event);
+            if (previous === null || this.angle === null) return;
+            const degrees = (this.angle - previous + 540) % 360 - 180;
+            steps = degrees / 1.35;
+        } else {
+            this.axis ??= Math.abs(x) >= Math.abs(y) ? "x" : "y";
+            steps = (this.axis === "x" ? x : y) / this.range.pixelsPerStep;
+        }
+        this.raw = djClamp(this.raw + steps, this.range.min, this.range.max);
+    }
+
+    get value() {
+        return Math.round(this.raw);
+    }
 }
 
 class DjMixer {
@@ -105,6 +176,8 @@ class DjScrubGesture {
         this.centerX = bounds.left + bounds.width / 2;
         this.centerY = bounds.top + bounds.height / 2;
         this.lastAngle = this.angleAt(event);
+        this.lastMotion = event.timeStamp;
+        this.velocity = 0;
     }
 
     angleAt({ clientX, clientY }) {
@@ -128,10 +201,22 @@ class DjScrubGesture {
 
         const previous = this.lastAngle;
         this.lastAngle = this.angleAt(event);
-        if (previous === null || this.lastAngle === null) return;
+        if (previous === null || this.lastAngle === null) {
+            this.velocity = 0;
+            this.lastMotion = event.timeStamp;
+            return;
+        }
         const delta = (this.lastAngle - previous + 540) % 360 - 180;
         this.rotation += delta;
         this.position = djClamp(this.position + delta / 360 * DJ_MILLISECONDS_PER_TURN, 0, this.length - 1);
+        if (Math.abs(delta) < 0.15 || !Number.isFinite(event.timeStamp)) return;
+        this.velocity = delta / Math.max(4, event.timeStamp - this.lastMotion);
+        this.lastMotion = event.timeStamp;
+        return true;
+    }
+
+    velocityAt(time) {
+        return this.velocity * djClamp(1 - (time - this.lastMotion - 35) / 55, 0, 1);
     }
 }
 
@@ -261,7 +346,7 @@ class DjConsole {
         this.transition = { enabled: false, duration: 4, active: false };
         this.previewGain = null;
         this.previewDuration = null;
-        this.gesture = null;
+        this.cancelDeck();
         this.scrubRotation = 0;
         this.clearSeek();
         this.writes.reset();
@@ -326,8 +411,8 @@ class DjConsole {
         } else if (trackChanged) {
             this.writes.discard("transitionNow");
         }
-        if (!canControl || trackChanged) {
-            this.gesture = null;
+        if (!canControl || trackChanged || !djSeekable(track)) {
+            this.cancelDeck();
             this.clearSeek();
         }
         if (trackChanged) this.scrubRotation = 0;
@@ -352,7 +437,12 @@ class DjConsole {
             }
         }
         if (data.mixer) this.mixer = new DjMixer(data.mixer);
-        if (data.transition) this.transition = data.transition;
+        if (data.transition) {
+            this.transition = data.transition;
+            if (data.transition.active) {
+                this.phaseStart = performance.now() - (data.transition.elapsedMs || 0);
+            }
+        }
         this.syncPlayback();
         if (data.op === "updateFilter") {
             const ownEvent = String(data.requesterId) === this.page.dataset.djUser;
@@ -378,7 +468,11 @@ class DjConsole {
 
     submitEffect(tag, active = false) {
         const { type, ...fields } = djEffectChange(tag, active);
-        this.submit(type, { ...fields, fadeMs: this.effectFadeMs });
+        // Mutually exclusive presets share a single DSP ramp.
+        const replacing = type === "add" && this.player.filters?.some(effect => effect.tag === DJ_ALTERNATIVE[tag]);
+        const fadeMs = replacing ? Math.max(this.effectFadeMs, this.effectExitMs)
+            : type === "add" ? this.effectFadeMs : this.effectExitMs;
+        this.submit(type, { ...fields, fadeMs });
     }
 
     bind() {
@@ -418,7 +512,7 @@ class DjConsole {
                 const index = Number(control.dataset.djBand ?? control.dataset.djKnob);
                 const update = () => {
                     const value = Number(control.value);
-                    const gain = value < 0 ? value * 0.25 / 100 : value / 100;
+                    const gain = djSliderToGain(value);
                     const mixer = this.mixerDraft;
                     return selector === "band" ? mixer.changeBand(index, gain) : mixer.changeGroup(index, gain);
                 };
@@ -434,8 +528,16 @@ class DjConsole {
             }
         }
 
+        this.bindMixerDrag(this.nodes.speed, "speed");
+        this.bindMixerDrag(this.nodes.pitch, "pitch");
+        for (const [index, knob] of this.knobs.entries()) this.bindMixerDrag(knob, "equalizer", index);
+
         this.nodes["eq-mode"].addEventListener("change", event => {
             const knobs = event.target.value === "knobs";
+            if (!knobs && this.mixerDrag?.field === "equalizer") {
+                this.releaseMixerDrag();
+                this.renderEq();
+            }
             this.nodes.bands.hidden = knobs;
             this.nodes.knobs.hidden = !knobs;
         });
@@ -461,58 +563,202 @@ class DjConsole {
         this.bindDeck();
     }
 
+    get canDragMixer() {
+        return this.canControl && !this.page.classList.contains("is-dj-editing");
+    }
+
+    releaseMixerDrag() {
+        const drag = this.mixerDrag;
+        this.mixerDrag = null;
+        drag.control.classList.toggle("is-dj-adjusting", false);
+        if (drag.control.hasPointerCapture(drag.id)) drag.control.releasePointerCapture(drag.id);
+        return drag;
+    }
+
+    bindMixerDrag(control, field, index) {
+        const knob = field === "equalizer";
+        const render = () => knob ? this.renderEq() : this.renderTuning();
+        const ownsPointer = event => this.mixerDrag?.control === control && this.mixerDrag.id === event.pointerId;
+        const cancel = () => {
+            this.releaseMixerDrag();
+            render();
+        };
+        const read = mixer => field === "speed" ? Math.round(mixer.speed * 100) : mixer.semitones;
+        const commit = value => {
+            const mixer = this.mixerDraft;
+            if (!knob) {
+                const next = mixer.step(field, value - read(mixer));
+                if (next !== mixer[field]) return this.submit("mixer", { [field]: next });
+            } else {
+                const equalizer = mixer.changeGroup(index, djSliderToGain(value));
+                if (equalizer.some((gain, band) => gain !== mixer.equalizer[band])) {
+                    return this.submit("mixer", { equalizer });
+                }
+            }
+            render();
+        };
+        const move = event => {
+            if (this.mixerDrag.turn) {
+                for (const sample of event.getCoalescedEvents?.() ?? []) this.mixerDrag.move(sample);
+            }
+            this.mixerDrag.move(event);
+        };
+
+        control.addEventListener("pointerdown", event => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            if (!this.canDragMixer || this.mixerDrag) {
+                if (knob) event.preventDefault();
+                return;
+            }
+            event.preventDefault();
+            control.focus({ preventScroll: true });
+            control.setPointerCapture(event.pointerId);
+            const mixer = this.mixerDraft;
+            const start = knob ? djGainToSlider(mixer.groupGain(index)) : read(mixer);
+            this.mixerDrag = new DjMixerGesture(event, control, field, index, start);
+            control.classList.toggle("is-dj-adjusting", true);
+        });
+        control.addEventListener("pointermove", event => {
+            if (!ownsPointer(event)) return;
+            if (!this.canDragMixer) return cancel();
+            const before = this.mixerDrag.value;
+            move(event);
+            if (before !== this.mixerDrag.value) render();
+        });
+        control.addEventListener("pointerup", event => {
+            if (!ownsPointer(event)) return;
+            if (!this.canDragMixer) return cancel();
+            move(event);
+            const { value, start } = this.releaseMixerDrag();
+            if (value !== start) commit(value);
+            else render();
+        });
+        for (const type of ["pointercancel", "lostpointercapture"]) {
+            control.addEventListener(type, event => {
+                if (ownsPointer(event)) cancel();
+            });
+        }
+        control.addEventListener("blur", () => {
+            if (this.mixerDrag?.control === control) cancel();
+        });
+        control.addEventListener("keydown", event => {
+            if (event.key === "Escape" && this.mixerDrag?.control === control) {
+                event.preventDefault();
+                event.stopPropagation();
+                return cancel();
+            }
+            if (knob || !this.canControl || this.mixerDrag || event.altKey || event.ctrlKey || event.metaKey) return;
+            const current = read(this.mixerDraft);
+            const { min, max } = DJ_MIXER_RANGES[field];
+            const values = { ArrowRight: current + 1, ArrowUp: current + 1,
+                ArrowLeft: current - 1, ArrowDown: current - 1, Home: min, End: max };
+            if (!Object.hasOwn(values, event.key)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            commit(djClamp(values[event.key], min, max));
+        });
+    }
+
     bindEffectFade() {
-        const select = this.nodes["effect-fade-time"];
         const user = this.page.dataset?.djUser;
         const key = user ? `vocard.dj.effectFade.${user}` : null;
-        const saved = key ? preferences.getItem(key) : null;
-        select.value = DJ_EFFECT_FADE_TIMES.includes(saved) ? saved : "1000";
-        this.effectFadeMs = Number(select.value);
-        select.addEventListener("change", () => {
-            if (!DJ_EFFECT_FADE_TIMES.includes(select.value)) return;
-            this.effectFadeMs = Number(select.value);
-            if (key) preferences.setItem(key, select.value);
-        });
+        const legacy = key ? preferences.getItem(key) : null;
+        const initial = DJ_EFFECT_FADE_TIMES.includes(legacy) ? legacy : "1000";
+        for (const [part, field] of [["effect-fade-time", "effectFadeMs"], ["effect-exit-time", "effectExitMs"]]) {
+            const select = this.nodes[part];
+            const name = key && `${key}.${part}`;
+            const saved = name ? preferences.getItem(name) : null;
+            select.value = DJ_EFFECT_FADE_TIMES.includes(saved) ? saved : initial;
+            this[field] = Number(select.value);
+            select.addEventListener("change", () => {
+                if (!DJ_EFFECT_FADE_TIMES.includes(select.value)) return;
+                this[field] = Number(select.value);
+                if (name) preferences.setItem(name, select.value);
+            });
+        }
     }
 
     bindDeck() {
         const record = this.nodes.record;
+        const ownerDocument = record.ownerDocument;
+        const view = ownerDocument?.defaultView;
+        const isCurrent = gesture => this.canSeek && gesture.playback === (this.playbackId ?? this.currentTrack);
+        const cancel = () => {
+            if (!this.gesture && this.coastFrame == null) return this.scratch?.stop();
+            this.cancelDeck();
+            this.renderPosition();
+        };
+        if (typeof DjScratch !== "undefined") {
+            this.scratch = new DjScratch((code, reference) => {
+                this.showIssue(`${localeTexts.dj.scratchUnavailable} ${code} · ${reference}`);
+            });
+        }
+        ownerDocument?.getElementById?.("menu-dj-page")?.addEventListener("click", () => {
+            // The browser may require this click even if the initial player state is still in flight.
+            this.scratch?.prepare();
+        });
+        this.player.volumeBar?.on("input", () => this.updateScratchVolume());
+        view?.addEventListener("blur", cancel);
+        ownerDocument?.addEventListener("visibilitychange", () => {
+            if (ownerDocument.hidden) cancel();
+        });
         record.addEventListener("dragstart", event => event.preventDefault());
         record.addEventListener("pointerdown", event => {
-            if (event.button !== 0 || !event.isPrimary || !this.canSeek) return;
+            if (event.button !== 0 || !event.isPrimary || !this.canSeek || this.gesture) return;
             const bounds = record.getBoundingClientRect();
             if (!bounds.width) return;
+            this.scratch?.stop();
+            this.stopDeckCoast();
             record.focus({ preventScroll: true });
             record.setPointerCapture(event.pointerId);
-            this.gesture = new DjScrubGesture(event, bounds, this.playback, this.deckPosition, this.currentTrack.length);
+            this.gesture = new DjScrubGesture(event, bounds, this.playbackId ?? this.currentTrack,
+                this.deckPosition, this.currentTrack.length);
             this.renderPosition();
+            if (!this.gesture.label) this.scratch?.prepare();
         });
         record.addEventListener("pointermove", event => {
-            if (this.gesture?.id !== event.pointerId || !this.canSeek) return;
-            if (!this.gesture.label) {
-                for (const sample of event.getCoalescedEvents?.() ?? []) this.gesture.move(sample);
+            const gesture = this.gesture;
+            if (gesture?.id !== event.pointerId) return;
+            if (!isCurrent(gesture)) return cancel();
+            let moved = false;
+            if (!gesture.label) {
+                for (const sample of event.getCoalescedEvents?.() ?? []) moved = gesture.move(sample) || moved;
             }
-            this.gesture.move(event);
+            moved = gesture.move(event) || moved;
             this.renderPosition();
+            if (moved) this.scratch?.move(gesture.velocityAt(event.timeStamp));
         });
         record.addEventListener("pointerup", event => {
             const gesture = this.gesture;
             if (gesture?.id !== event.pointerId) return;
             this.gesture = null;
-            if (this.canSeek && gesture.playback === (this.playbackId ?? this.currentTrack)) {
-                gesture.move(event);
-                this.scrubRotation = ((this.scrubRotation ?? 0) + gesture.rotation) % 360;
-                if (Math.round(gesture.position) !== Math.round(gesture.startPosition)) {
-                    return this.seek(Math.round(gesture.position));
-                }
+            if (!isCurrent(gesture)) {
+                this.scratch?.stop();
+                return this.renderPosition();
+            }
+            const moved = gesture.move(event);
+            const velocity = gesture.velocityAt(event.timeStamp);
+            this.scrubRotation = ((this.scrubRotation ?? 0) + gesture.rotation) % 360;
+            if (!gesture.label && event.pointerType !== "mouse" && view) {
+                // Touch may unlock audio on release. Keep its final motion only while fresh.
+                const releasedAt = view.performance.now();
+                this.scratch?.release(velocity, moved, () => {
+                    const elapsed = view.performance.now() - releasedAt;
+                    return elapsed <= 65 && !ownerDocument.hidden && isCurrent(gesture)
+                        && gesture.velocityAt(event.timeStamp + elapsed) !== 0;
+                });
+            } else {
+                this.scratch?.stop();
+            }
+            if (!gesture.label) this.coastDeck(velocity);
+            if (Math.round(gesture.position) !== Math.round(gesture.startPosition)) {
+                return this.seek(Math.round(gesture.position));
             }
             this.renderPosition();
         });
         for (const type of ["pointercancel", "lostpointercapture"]) {
             record.addEventListener(type, event => {
-                if (this.gesture?.id !== event.pointerId) return;
-                this.gesture = null;
-                this.renderPosition();
+                if (this.gesture?.id === event.pointerId) cancel();
             });
         }
         record.addEventListener("keydown", event => {
@@ -526,6 +772,52 @@ class DjConsole {
             event.stopPropagation();
             this.seek(djClamp(positions[event.key], 0, length - 1));
         });
+    }
+
+    updateScratchVolume() {
+        if (!this.scratch) return;
+        this.scratch.setVolume(Number(this.player.volumeBar?.val() ?? this.player.volume));
+    }
+
+    cancelDeck() {
+        const gesture = this.gesture;
+        this.gesture = null;
+        this.scratch?.stop();
+        this.stopDeckCoast();
+        if (gesture && this.nodes.record.hasPointerCapture?.(gesture.id)) {
+            this.nodes.record.releasePointerCapture(gesture.id);
+        }
+    }
+
+    stopDeckCoast() {
+        if (this.coastFrame == null) return;
+        this.nodes.record.ownerDocument.defaultView.cancelAnimationFrame(this.coastFrame);
+        this.coastFrame = null;
+    }
+
+    coastDeck(velocity) {
+        if (!Number.isFinite(velocity) || Math.abs(velocity) < 0.025) return;
+        const record = this.nodes.record;
+        const view = record.ownerDocument?.defaultView;
+        if (!view) return;
+        const reducedMotion = view.matchMedia("(prefers-reduced-motion: reduce)");
+        if (reducedMotion.matches) return;
+        const start = view.performance.now();
+        const rotation = this.scrubRotation;
+        const distance = djClamp(velocity * 85, -23, 23);
+        const advance = time => {
+            const progress = djClamp((time - start) / 215, 0, 1);
+            if (!reducedMotion.matches) this.scrubRotation = rotation + distance * (1 - (1 - progress) ** 3);
+            if (progress === 1 || reducedMotion.matches) {
+                this.scrubRotation %= 360;
+                this.coastFrame = null;
+                this.renderPosition();
+                return;
+            }
+            record.style.setProperty("--dj-scrub", `${this.scrubRotation}deg`);
+            this.coastFrame = view.requestAnimationFrame(advance);
+        };
+        this.coastFrame = view.requestAnimationFrame(advance);
     }
 
     showPads(show) {
@@ -544,6 +836,7 @@ class DjConsole {
         this.nodes.graph.closest("[data-dj-block]").classList.toggle("is-expanded", show);
         this.nodes.graph.hidden = !show;
         this.nodes["transition-now"].hidden = !show;
+        this.renderTransition();
     }
 
     render() {
@@ -576,12 +869,14 @@ class DjConsole {
     }
 
     renderPosition() {
+        this.updateScratchVolume();
         const length = this.currentTrack?.length || 0;
         const preview = this.gesture?.position;
         const position = Math.round(djClamp(preview ?? this.deckPosition, 0, length));
         const text = msToReadableTime(position);
         const max = String(Math.floor(length / 1000));
-        const spinning = Boolean(this.currentTrack && this.player.isConnected && !this.player.isPaused && !this.gesture);
+        const spinning = Boolean(this.currentTrack && this.player.isConnected && !this.player.isPaused
+            && !this.gesture && this.coastFrame == null);
         this.nodes.record.setAttribute("data-dj-spinning", String(spinning));
         this.nodes.record.setAttribute("aria-valuemax", max);
         this.nodes.record.setAttribute("aria-valuenow", String(Math.floor(position / 1000)));
@@ -593,9 +888,24 @@ class DjConsole {
     }
 
     renderTuning() {
-        const mixer = this.mixerDraft;
-        this.nodes.speed.textContent = `${this.tempoNumber.format(mixer.speed)}×`;
-        this.nodes.pitch.textContent = `${mixer.semitones > 0 ? "+" : ""}${mixer.semitones} ${localeTexts.dj.semitones}`;
+        if (this.mixerDrag && !this.canDragMixer) this.releaseMixerDrag();
+        const saved = this.mixerDraft;
+        const drag = this.mixerDrag;
+        const speed = drag?.field === "speed" ? drag.value / 100 : saved.speed;
+        const pitch = drag?.field === "pitch" ? drag.value : saved.semitones;
+        for (const [field, value, text] of [
+            ["speed", speed, `${this.tempoNumber.format(speed)}×`],
+            ["pitch", pitch, `${pitch > 0 ? "+" : ""}${pitch} ${localeTexts.dj.semitones}`],
+        ]) {
+            const control = this.nodes[field];
+            control.textContent = text;
+            control.setAttribute("aria-valuenow", String(value));
+            control.setAttribute("aria-valuetext", text);
+            control.setAttribute("aria-disabled", String(!this.canControl));
+            control.tabIndex = this.canControl ? 0 : -1;
+        }
+        const mixer = drag && drag.field !== "equalizer"
+            ? new DjMixer({ ...saved, speed, pitch: 2 ** (pitch / 12) }) : saved;
         for (const button of this.steps) {
             const field = button.dataset.djField;
             button.disabled = !this.canControl || mixer.step(field, Number(button.dataset.djStep)) === mixer[field];
@@ -607,8 +917,10 @@ class DjConsole {
         const { primary, extra } = djEffectGroups(all);
         const active = this.player.filters;
         const change = this.writes.effectChange;
-        this.renderEffectList(this.nodes.effects, primary, active, change);
-        this.renderEffectList(this.nodes["effects-extra"], extra, active, change);
+        const previous = this.activeEffectTags;
+        this.activeEffectTags = new Set(active.map(effect => effect.tag));
+        this.renderEffectList(this.nodes.effects, primary, previous, change);
+        this.renderEffectList(this.nodes["effects-extra"], extra, previous, change);
         const more = this.nodes["effects-more"];
         const visible = Boolean(extra.length && !this.nodes.effects.hidden);
         const expanded = visible && Boolean(this.moreEffects);
@@ -625,7 +937,7 @@ class DjConsole {
         reset.setAttribute("aria-busy", String(change?.type === "resetEffects"));
     }
 
-    renderEffectList(list, tags, active, change) {
+    renderEffectList(list, tags, previous, change) {
         const key = tags.join(";");
         if (list.dataset.filters !== key) {
             list.dataset.filters = key;
@@ -646,7 +958,14 @@ class DjConsole {
         }
         for (const button of list.children) {
             const tag = button.dataset.djEffect;
-            const pressed = active.some(filter => filter.tag === tag);
+            const pressed = this.activeEffectTags.has(tag);
+            const old = button.getAttribute("aria-pressed");
+            if (old !== null && old !== String(pressed)) {
+                const replacing = (pressed ? previous : this.activeEffectTags)?.has(DJ_ALTERNATIVE[tag]);
+                const duration = replacing ? Math.max(this.effectFadeMs, this.effectExitMs)
+                    : pressed ? this.effectFadeMs : this.effectExitMs;
+                button.style.setProperty("--dj-effect-duration", `${duration}ms`);
+            }
             button.setAttribute("aria-pressed", String(pressed));
             button.setAttribute("aria-busy", String(change?.tag === tag || (pressed && change?.type === "resetEffects")));
             button.disabled = !this.canControl || Boolean(change);
@@ -665,18 +984,21 @@ class DjConsole {
     }
 
     renderEq() {
-        const mixer = new DjMixer({ equalizer: this.previewGain ?? this.mixerDraft.equalizer });
+        const saved = this.mixerDraft;
+        const drag = this.mixerDrag;
+        const equalizer = drag?.field === "equalizer" && drag.value !== drag.start
+            ? saved.changeGroup(drag.index, djSliderToGain(drag.value)) : this.previewGain ?? saved.equalizer;
+        const mixer = new DjMixer({ equalizer });
         for (const [controls, gains] of [[this.bands, mixer.equalizer], [this.knobs, this.knobs.map((_, index) => mixer.groupGain(index))]]) {
             for (const [index, input] of controls.entries()) {
                 const gain = gains[index];
-                const value = Math.round(gain < 0 ? gain * 400 : gain * 100);
+                const value = djGainToSlider(gain);
                 input.value = value;
                 input.disabled = !this.canControl;
                 const text = `${gain > 0 ? "+" : ""}${Math.round(gain * 100)}%`;
                 input.setAttribute("aria-valuetext", text);
                 if (input.dataset.djKnob !== undefined) {
-                    input.parentElement.style.setProperty("--dj-gain-angle", `${value * 1.35}deg`);
-                    input.parentElement.style.setProperty("--dj-fill-angle", `${(value + 100) * 1.35}deg`);
+                    input.nextElementSibling.style.setProperty("--dj-gain-angle", `${value * 1.35}deg`);
                     input.parentElement.querySelector("output").textContent = text;
                 } else {
                     input.style.setProperty("--dj-band-level", `${(value + 100) / 2}%`);
@@ -693,24 +1015,64 @@ class DjConsole {
             && djSeekable(djNextTrack(this.player));
     }
 
+    get graphPhase() {
+        const { active, playbackId, phase = "out" } = this.transition;
+        if (!active) return "";
+        // A start event can arrive before the dashboard's queue update.
+        if (playbackId && playbackId !== this.playbackId && (phase === "in" || phase === "starting")) return "handoff";
+        return phase;
+    }
+
+    graphTracks() {
+        const current = this.currentTrack;
+        const phase = this.graphPhase;
+        const incoming = phase === "in" || phase === "starting";
+        if (!this.transition.active) this.transitionPair = null;
+        if (this.transitionPair) return this.transitionPair;
+        const pair = incoming && this.transition.active
+            ? { current: this.player.queue[this.player.currentQueuePosition - 1], next: current }
+            : { current, next: current ? djNextTrack(this.player) : null };
+        if (this.transition.active && pair.current && pair.next) this.transitionPair = pair;
+        return pair;
+    }
+
+    renderEnvelope(seconds) {
+        const graph = this.nodes.graph;
+        const phase = this.graphPhase;
+        const { phaseDurationMs } = this.transition;
+        if (graph.hidden || !phase) {
+            delete graph.dataset.phase;
+            return;
+        }
+        if (phase === graph.dataset.phase) return;
+        // Only advance past the centre when the player confirms the new track.
+        const halfMs = phaseDurationMs || seconds * 500;
+        const elapsed = djClamp(performance.now() - this.phaseStart, 0, halfMs);
+        graph.style.setProperty("--dj-half", `${halfMs}ms`);
+        graph.style.setProperty("--dj-elapsed", `${-elapsed}ms`);
+        graph.dataset.phase = phase;
+    }
+
     renderTransition() {
         const { enabled, duration } = this.transitionDraft;
         const seconds = this.previewDuration ?? duration;
         this.nodes["transition-enabled"].checked = enabled;
         this.nodes["transition-enabled"].disabled = !this.canControl;
         this.nodes.duration.value = seconds;
-        this.nodes.duration.disabled = !this.canControl;
+        this.nodes.duration.disabled = !this.canControl || this.transition.active;
         this.nodes.duration.style.setProperty("--dj-duration", `${(seconds - 1) * 100 / 11}%`);
         this.nodes["duration-value"].textContent = `${seconds} s`;
         this.nodes["transition-now"].disabled = !this.canTransition();
-        const current = this.currentTrack;
-        const next = current ? djNextTrack(this.player) : null;
+        this.renderEnvelope(seconds);
+        const { current, next } = this.graphTracks();
         for (const [key, track] of [["current", current], ["next", next]]) {
             this.renderCover(this.nodes[`${key}-cover`], track);
             this.nodes[`${key}-title`].textContent = track?.title || localeTexts.dj.noTrack;
         }
         const half = this.durationNumber.format(seconds / 2);
-        this.nodes["fade-out"].textContent = formatString(localeTexts.dj.fadeOut, half);
+        const out = this.transition.active && this.transition.outDurationMs
+            ? this.durationNumber.format(this.transition.outDurationMs / 1000) : half;
+        this.nodes["fade-out"].textContent = formatString(localeTexts.dj.fadeOut, out);
         this.nodes["fade-in"].textContent = formatString(localeTexts.dj.fadeIn, half);
     }
 }

@@ -135,7 +135,7 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([patch["filters"] for patch in self.patches if "filters" in patch], [
             {"timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1}}, {},
         ])
-        self.assertIsNone(self.player._timescale_fade)
+        self.assertIsNone(self.player._active_effect_fade)
         self.assertTrue(self.player.is_paused)
 
     async def test_karaoke_fade_preserves_the_filter_band_and_mono_settings(self):
@@ -384,7 +384,7 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
     async def test_effect_fade_rejects_invalid_durations_before_changing_audio(self):
         for action in ({"type": "add", "tag": "rotation"},
                        {"type": "remove", "tag": "rotation"}, {"type": "resetEffects"}):
-            for value in (True, None, "650", 0.5, -1, 3_001):
+            for value in (True, None, "650", 0.5, -1, 5_001):
                 with self.subTest(action=action, value=value):
                     with self.assertLogs("vocard.ipc_client", logging.WARNING) as logs:
                         response = await self.change(**action, fadeMs=value, requestId="bad-fade")
@@ -392,6 +392,37 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response["requestId"], "bad-fade")
                     self.assertIn("reason=effect_fade_invalid", logs.output[0])
         self.assertEqual(self.patches, [])
+
+    async def test_reset_uses_the_mix_audible_during_overlapping_fixed_effect_changes(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        low_pass = {"lowPass": {"smoothing": 20}}
+        rotation = {"rotation": {"rotationHz": 5}}
+
+        with patch("voicelink.player.monotonic", return_value=100) as clock:
+            await self.change(type="add", tag="lowpass", fadeMs=1_000)
+            clock.return_value = 100.5
+            await self.change(type="add", tag="rotation", fadeMs=1_000)
+            clock.return_value = 101
+            self.assertIsNone(await self.change(type="resetEffects", fadeMs=1_000))
+
+        fade = self.patches[-2]["filters"]["pluginFilters"]["vocardFx"]
+        self.assertEqual(fade.get("fromMix"), [
+            {"effects": {}, "weight": 0.25},
+            {"effects": low_pass, "weight": 0.25},
+            {"effects": {**low_pass, **rotation}, "weight": 0.5},
+        ])
+        self.assertEqual(fade["to"], {})
+        self.assertEqual((await self.state())["filters"], [])
+
+    async def test_effect_fade_accepts_all_panel_durations(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        for duration in (500, 1000, 1500, 2000, 3000, 4000, 5000):
+            with self.subTest(duration=duration):
+                self.assertIsNone(await self.change(type="add", tag="lowpass", fadeMs=duration))
+                self.assertEqual(self.patches[-2]["filters"]["pluginFilters"]["vocardFx"]["durationMs"], duration)
+                self.assertIsNone(await self.change(type="remove", tag="lowpass", fadeMs=0))
 
     async def test_invalid_controls_leave_playback_unchanged(self):
         for data in [
@@ -445,6 +476,20 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fade_volumes()[-1], 80)
         self.assertEqual(self.player.volume, 80)
         self.assertNotIn("updateVolume", [msg.args[0]["op"] for msg in self.player._ipc_client.send.await_args_list])
+
+    async def test_panel_knows_new_playback_before_updating_discord_controller(self):
+        await self.start_queue()
+        sent_at_controller = []
+
+        async def controller(*_):
+            sent_at_controller.extend(message.args[0]["playbackId"] for message in
+                                      self.player._ipc_client.send.await_args_list
+                                      if message.args[0]["op"] == "trackUpdate")
+
+        with patch.object(Player, "invoke_controller", controller):
+            await self.end_track("finished")
+            await asyncio.gather(*self.pending)
+        self.assertIn(self.player._playback_id, sent_at_controller)
 
     async def test_automatic_transition_waits_for_the_natural_end(self):
         _, second = await self.start_queue(position=59_550)

@@ -54,7 +54,7 @@ from . import events
 from .config import Config
 from .pool import Node, NodePool, sync_cadence
 from .objects import Track, Playlist
-from .filters import EFFECT_FADE_RANGES, TIMESCALE_DEFAULTS, Filter, Filters, TimescaleFade, supports_effect_fade
+from .filters import EFFECT_FADE_RANGES, TIMESCALE_DEFAULTS, EffectFade, Filter, Filters, supports_effect_fade
 from .dj_transition import DjTransition
 from .enums import SearchType, LoopType, RequestMethod, TrackRecType
 from .events import VoicelinkEvent, TrackEndEvent, TrackStartEvent, TrackExceptionEvent
@@ -208,7 +208,7 @@ class Player(VoiceProtocol):
         self._last_voice = None
         self._pending_voice = False
         self._filters: Filters = Filters()
-        self._timescale_fade: TimescaleFade | None = None
+        self._active_effect_fade: EffectFade | None = None
         self._restore_filters_on_play = False
         self._tempo = 1.0
         self._dj_transition = DjTransition(self)
@@ -712,11 +712,13 @@ class Player(VoiceProtocol):
                 }))
             break
 
-        await self.invoke_controller()
-        await self.update_voice_status()
-
-        if track is self._current:
-            await self._send_track_update()
+        # A short fade-in can finish while Discord is still updating the controller.
+        try:
+            if track is self._current:
+                await self._send_track_update()
+        finally:
+            await self.invoke_controller()
+            await self.update_voice_status()
 
     async def _send_track_update(self, *, position=None):
         if not self.is_ipc_connected:
@@ -946,7 +948,7 @@ class Player(VoiceProtocol):
                     transition.schedule()
                 raise
             self._restore_filters_on_play = False
-            self._timescale_fade = None
+            self._active_effect_fade = None
             self._invalidate_recommendations()
             self._current = track
             self._playback_id = playback
@@ -1201,55 +1203,61 @@ class Player(VoiceProtocol):
             payload["filter"] = filter
         await self.send_ws(payload, requester)
 
-    def _effect_fade(self, previous, filters, playback, fade_ms, continue_timescale):
+    def _effect_fade(self, previous, filters, playback, fade_ms, continue_fade):
         now = monotonic()
         before = {name: value for name, value in previous.items() if name in EFFECT_FADE_RANGES}
         after = {name: value for name, value in filters.items() if name in EFFECT_FADE_RANGES}
-        active = getattr(self, "_timescale_fade", None)
+        fixed_before = {name: value for name, value in before.items() if name != "timescale"}
+        fixed_after = {name: value for name, value in after.items() if name != "timescale"}
+        single_source = [(fixed_before, 1)]
+        source_mix = single_source
+        active = self._active_effect_fade
         if active and active.playback_id == playback:
-            remaining_ms, current = active.at(now)
+            remaining_ms, current, mix = active.at(now)
             if remaining_ms:
                 if current == TIMESCALE_DEFAULTS and "timescale" not in after:
                     before.pop("timescale", None)
                 else:
                     before["timescale"] = current
-                if continue_timescale:
+                source_mix = mix
+                if continue_fade:
                     fade_ms = remaining_ms
-        if not fade_ms or before == after or not (supports_effect_fade(before) and supports_effect_fade(after)):
+        if not fade_ms or not (supports_effect_fade(before) and supports_effect_fade(after)):
             return None, None
 
-        payload = {name: value for name, value in filters.items() if name not in EFFECT_FADE_RANGES}
-        payload["pluginFilters"] = {
-            **payload.get("pluginFilters", {}),
-            "vocardFx": {"durationMs": fade_ms, "from": before, "to": after},
-        }
         start = {**TIMESCALE_DEFAULTS, **before.get("timescale", {})}
         end = {**TIMESCALE_DEFAULTS, **after.get("timescale", {})}
-        timescale_fade = TimescaleFade(playback, now, fade_ms, start, end) if start != end else None
-        return payload, timescale_fade
+        if start == end and source_mix == [(fixed_after, 1)]:
+            return None, None
+        fx = {"durationMs": fade_ms, "from": before, "to": after}
+        if source_mix != single_source:
+            fx["fromMix"] = [{"effects": effects, "weight": weight} for effects, weight in source_mix]
+        payload = {name: value for name, value in filters.items() if name not in EFFECT_FADE_RANGES}
+        payload["pluginFilters"] = {**payload.get("pluginFilters", {}), "vocardFx": fx}
+        return payload, EffectFade(playback, now, fade_ms, start, end, source_mix, fixed_after)
 
-    async def _apply_filters(self, change, fast_apply, *, fade_ms=0, continue_timescale=False):
+    async def _apply_filters(self, change, fast_apply, *, fade_ms=0, continue_fade=False):
         async with self._play_lock:
             candidate = self._filters.copy()
             change(candidate)
             node, track, playback = self._node, self._current, self._playback_id
             previous_position = self.position
             filters = candidate.get_all_payloads()
-            fade_payload = timescale_fade = None
+            fade_payload = effect_fade = None
             # A paused player has no audible timeline for an effect transition.
-            if (fade_ms or continue_timescale) and fast_apply and playback and self.is_playing and not self.is_paused:
+            if (fade_ms or continue_fade) and fast_apply and playback and self.is_playing and not self.is_paused:
                 previous = self._filters.get_all_payloads()
                 if fade_ms and previous == filters:
                     self._filters = candidate
                     return
-                fade_payload, timescale_fade = self._effect_fade(previous, filters, playback, fade_ms, continue_timescale)
+                fade_payload, effect_fade = self._effect_fade(previous, filters, playback, fade_ms, continue_fade)
             result = await self.send(method=RequestMethod.PATCH, data={"filters": fade_payload or filters})
             self._restore_filters_on_play = fade_payload is not None
-            self._timescale_fade = None
+            self._active_effect_fade = None
             if fade_payload is not None:
                 match result:
                     case {"filters": {"pluginFilters": {"vocardFx": dict()}}}:
-                        self._timescale_fade = timescale_fade
+                        self._active_effect_fade = effect_fade
                     case _:
                         self._logger.warning("AUDIO_EFFECT_FADE_UNAVAILABLE id=%s version=%s component=player reason=plugin_missing",
                                              uuid4().hex, RELEASE)
@@ -1294,7 +1302,7 @@ class Player(VoiceProtocol):
 
     async def set_mixer(self, values, requester, reply):
         await self._apply_filters(lambda filters: filters.set_mixer(values), fast_apply=True,
-                                  continue_timescale=values.keys() == {"equalizer"})
+                                  continue_fade=values.keys() == {"equalizer"})
         await self.send_filter_state("mixer", requester, reply=reply)
 
     async def add_filter(self, filter: Filter, requester: Member = None, fast_apply: bool = True,

@@ -1721,3 +1721,27 @@ msgstr "0,5 s"
 
 msgid "Sets how gradually effects are turned on and off. Track transitions have their own duration."
 msgstr "Ustawia czas łagodnego włączania i wyłączania efektów. Przejścia między utworami mają osobne ustawienie czasu."
+
+msgid "Fade in"
+msgstr "Wejście"
+
+msgid "Fade out"
+msgstr "Wyjście"
+
+msgid "1.5 s"
+msgstr "1,5 s"
+
+msgid "The current track fades out, then the next track fades in."
+msgstr "Bieżący utwór cichnie, potem stopniowo wchodzi następny."
+
+msgid "Drag left or right to adjust."
+msgstr "Przeciągnij w lewo lub w prawo, aby zmienić wartość."
+
+msgid "Turn the rim or drag from the center to adjust."
+msgstr "Obróć obrzeże lub przeciągnij od środka, aby zmienić wartość."
+
+msgid "Grab the outer ring and turn the record to seek. Drag the center label left or right for larger jumps. You can also use the arrow keys."
+msgstr "Chwyć zewnętrzny pierścień i obróć płytę, aby zmienić pozycję odtwarzania. Przeciągnij środkową etykietę w lewo lub w prawo, aby przeskoczyć dalej. Możesz też użyć klawiszy strzałek."
+
+msgid "Scratch audio is unavailable. Allow sound in this browser and try again."
+msgstr "Nie udało się odtworzyć scratchu. Zezwól na dźwięk w przeglądarce i spróbuj ponownie."

@@ -4,61 +4,120 @@ import com.github.natanbc.lavadsp.timescale.TimescalePcmAudioFilter;
 import com.sedmelluq.discord.lavaplayer.filter.FloatPcmAudioFilter;
 import com.sedmelluq.discord.lavaplayer.format.AudioDataFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
+import static vocard.prefetch.VocardFxExtension.MAX_SOURCE_BRANCHES;
 import vocard.prefetch.VocardFxExtension.Effects;
 import vocard.prefetch.VocardFxExtension.FixedEffect;
 import vocard.prefetch.VocardFxExtension.Kind;
 import vocard.prefetch.VocardFxExtension.Timescale;
+import vocard.prefetch.VocardFxExtension.WeightedEffects;
 
 final class VocardFxFilter implements FloatPcmAudioFilter {
-    private final FixedCrossfade beforeTimescale;
-    private final FixedCrossfade afterTimescale;
-    private final TimescalePcmAudioFilter timescale;
-    private final Timescale from;
-    private final Timescale to;
+    private FixedCrossfade beforeTimescale;
+    private FixedCrossfade afterTimescale;
+    private TimescalePcmAudioFilter timescale;
+    private Timescale from;
+    private List<WeightedEffects> fromMix;
+    private final Effects to;
+    private final AudioDataFormat format;
+    private final FloatPcmAudioFilter downstream;
     private final int durationFrames;
     private final int timescaleStep;
-    private final float[][] flushInput;
+    private float[][] flushInput;
     private int untilNextUpdate;
     private double elapsed;
+    private boolean keepChainsForRebuild;
+    private Timescale retiredTimescale;
 
-    VocardFxFilter(Effects from, Effects to, int durationFrames,
+    VocardFxFilter(Timescale from, List<WeightedEffects> fromMix, Effects to, int durationFrames,
                    AudioDataFormat format, FloatPcmAudioFilter downstream) {
-        this.from = from.timescale();
-        this.to = to.timescale();
+        this.from = from;
+        this.fromMix = fromMix;
+        this.to = to;
+        this.format = format;
+        this.downstream = downstream;
         this.durationFrames = durationFrames;
         this.timescaleStep = Math.max(1, format.sampleRate / 200);
         this.untilNextUpdate = timescaleStep;
+    }
 
-        if (this.from.equals(Timescale.IDENTITY) && this.to.equals(Timescale.IDENTITY)) {
-            timescale = null;
-            afterTimescale = null;
-            flushInput = null;
-            beforeTimescale = new FixedCrossfade(from.fixed(), to.fixed(), durationFrames, format, downstream);
+    private void initialize(Map<List<FixedEffect>, FixedChain> chains) {
+        if (from.equals(Timescale.IDENTITY) && to.timescale().equals(Timescale.IDENTITY)) {
+            beforeTimescale = new FixedCrossfade(fromMix, to.fixed(), durationFrames, format, downstream, chains);
         } else {
             // Lavalink applies karaoke after timescale and the other fixed effects before it.
-            afterTimescale = new FixedCrossfade(karaoke(from), karaoke(to), durationFrames, format, downstream);
+            afterTimescale = new FixedCrossfade(selectStages(fromMix, true), selectEffects(to.fixed(), true),
+                durationFrames, format, downstream, chains);
             timescale = new TimescalePcmAudioFilter(afterTimescale, format.channelCount, format.sampleRate);
             applyTimescale(0);
             flushInput = new float[format.channelCount][1];
-            beforeTimescale = new FixedCrossfade(preTimescaleEffects(from), preTimescaleEffects(to),
-                durationFrames, format, timescale);
+            beforeTimescale = new FixedCrossfade(selectStages(fromMix, false), selectEffects(to.fixed(), false),
+                durationFrames, format, timescale, chains);
         }
     }
 
-    private static List<FixedEffect> karaoke(Effects effects) {
-        return effects.fixed().stream().filter(effect -> effect.kind() == Kind.KARAOKE).toList();
+    void continueAfter(VocardFxFilter prior) {
+        keepChainsForRebuild = true;
+        if (prior == null || prior.retiredTimescale == null || prior.beforeTimescale == null
+                || !format.equals(prior.format)) {
+            return;
+        }
+        from = prior.retiredTimescale;
+        fromMix = prior.currentFixedMix();
+        var chains = new LinkedHashMap<List<FixedEffect>, FixedChain>();
+        prior.beforeTimescale.takeChains(chains);
+        if (prior.afterTimescale != null) {
+            prior.afterTimescale.takeChains(chains);
+        }
+        try {
+            initialize(chains);
+        } finally {
+            chains.values().forEach(FixedChain::close);
+        }
     }
 
-    private static List<FixedEffect> preTimescaleEffects(Effects effects) {
-        return effects.fixed().stream().filter(effect -> effect.kind() != Kind.KARAOKE).toList();
+    private List<WeightedEffects> currentFixedMix() {
+        double mix = smoothstep(Math.min(1, elapsed / durationFrames));
+        if (mix == 1) {
+            return List.of(new WeightedEffects(1, to.fixed()));
+        }
+        var weights = new LinkedHashMap<List<FixedEffect>, Double>();
+        for (WeightedEffects branch : fromMix) {
+            weights.merge(branch.fixed(), branch.weight() * (1 - mix), Double::sum);
+        }
+        if (mix > 0) {
+            weights.merge(to.fixed(), mix, Double::sum);
+        }
+        var branches = new ArrayList<>(weights.entrySet());
+        if (branches.size() > MAX_SOURCE_BRANCHES) {
+            branches.sort(Map.Entry.comparingByValue(Comparator.reverseOrder()));
+            branches.subList(MAX_SOURCE_BRANCHES, branches.size()).clear();
+        }
+        double total = branches.stream().mapToDouble(Map.Entry::getValue).sum();
+        return branches.stream().map(branch -> new WeightedEffects(branch.getValue() / total, branch.getKey())).toList();
+    }
+
+    private static List<WeightedEffects> selectStages(List<WeightedEffects> mix, boolean karaoke) {
+        return mix.stream().map(branch -> new WeightedEffects(branch.weight(), selectEffects(branch.fixed(), karaoke)))
+            .toList();
+    }
+
+    private static List<FixedEffect> selectEffects(List<FixedEffect> effects, boolean karaoke) {
+        return effects.stream().filter(effect -> (effect.kind() == Kind.KARAOKE) == karaoke).toList();
     }
 
     @Override
     public void process(float[][] input, int offset, int length) throws InterruptedException {
+        if (beforeTimescale == null) {
+            initialize(new LinkedHashMap<>());
+        }
         double outputFramesPerInputFrame = outputFramesPerInputFrame();
-        if (timescale != null && !from.equals(to)) {
+        if (timescale != null && !from.equals(to.timescale())) {
             while (length > 0 && elapsed < durationFrames) {
                 int remaining = (int) Math.ceil((durationFrames - elapsed) / outputFramesPerInputFrame);
                 int block = Math.min(length, Math.min(remaining, untilNextUpdate));
@@ -76,6 +135,7 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
         }
         if (length > 0) {
             beforeTimescale.process(input, offset, length, outputFramesPerInputFrame);
+            elapsed = Math.min(durationFrames, elapsed + length * outputFramesPerInputFrame);
         }
     }
 
@@ -86,9 +146,9 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
     }
 
     private void applyTimescale(double mix) {
-        double speed = interpolate(from.speed(), to.speed(), mix);
-        double pitch = interpolate(from.pitch(), to.pitch(), mix);
-        double rate = interpolate(from.rate(), to.rate(), mix);
+        double speed = interpolate(from.speed(), to.timescale().speed(), mix);
+        double pitch = interpolate(from.pitch(), to.timescale().pitch(), mix);
+        double rate = interpolate(from.rate(), to.timescale().rate(), mix);
         if (timescale.getSpeed() != speed) {
             timescale.setSpeed(speed);
         }
@@ -111,6 +171,9 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
     @Override
     public void seekPerformed(long requested, long provided) {
         // A seek resets the native histories without rewinding the envelopes.
+        if (beforeTimescale == null) {
+            return;
+        }
         beforeTimescale.seekPerformed(requested, provided);
         if (timescale != null) {
             timescale.seekPerformed(requested, provided);
@@ -120,6 +183,9 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
 
     @Override
     public void flush() {
+        if (beforeTimescale == null) {
+            return;
+        }
         try {
             beforeTimescale.flush();
             if (timescale != null) {
@@ -136,9 +202,28 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
 
     @Override
     public void close() {
-        beforeTimescale.close();
+        if (retiredTimescale != null) {
+            return;
+        }
+        retiredTimescale = timescale == null ? Timescale.IDENTITY
+            : new Timescale(timescale.getSpeed(), timescale.getPitch(), timescale.getRate());
         if (timescale != null) {
             timescale.close();
+        }
+        // Fixed LavaDSP stages are Java-only. The replacement can take over their history.
+        if (!keepChainsForRebuild) {
+            releaseRetiredChains();
+        }
+    }
+
+    void releaseRetiredChains() {
+        if (retiredTimescale == null) {
+            return;
+        }
+        if (beforeTimescale != null) {
+            beforeTimescale.close();
+        }
+        if (afterTimescale != null) {
             afterTimescale.close();
         }
     }
@@ -147,20 +232,63 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
         // ConverterPcmAudioFilter can emit multiple blocks above 4096 frames.
         private static final int BLOCK_FRAMES = 1024;
         private final FloatPcmAudioFilter downstream;
-        private final FixedChain target;
+        private final List<FixedEffect> targetEffects;
+        private FixedChain target;
         private final int durationFrames;
-        private FixedChain source;
+        private final float targetWeight;
+        private List<WeightedChain> sources;
         private float[][] scratch;
+        private float[][] sourceMix;
         private double elapsed;
 
-        FixedCrossfade(List<FixedEffect> from, List<FixedEffect> to, int durationFrames,
-                       AudioDataFormat format, FloatPcmAudioFilter downstream) {
+        FixedCrossfade(List<WeightedEffects> from, List<FixedEffect> to, int durationFrames,
+                       AudioDataFormat format, FloatPcmAudioFilter downstream,
+                       Map<List<FixedEffect>, FixedChain> reusable) {
             this.downstream = downstream;
             this.durationFrames = durationFrames;
-            target = new FixedChain(to, format);
-            if (!from.equals(to)) {
-                source = new FixedChain(from, format);
+            targetEffects = to;
+            target = takeChain(reusable, to, format);
+            var weights = new LinkedHashMap<List<FixedEffect>, Float>();
+            for (WeightedEffects branch : from) {
+                weights.merge(branch.fixed(), (float) branch.weight(), Float::sum);
+            }
+            targetWeight = weights.getOrDefault(to, 0f);
+            weights.remove(to);
+            if (!weights.isEmpty()) {
+                sources = new ArrayList<>(weights.size());
+                weights.forEach((effects, weight) -> sources.add(
+                    new WeightedChain(effects, takeChain(reusable, effects, format), weight)));
                 scratch = new float[format.channelCount][BLOCK_FRAMES];
+                sourceMix = new float[format.channelCount][BLOCK_FRAMES];
+            }
+        }
+
+        private static FixedChain takeChain(Map<List<FixedEffect>, FixedChain> reusable, List<FixedEffect> effects,
+                                            AudioDataFormat format) {
+            var chain = reusable.remove(effects);
+            return chain == null ? new FixedChain(effects, format) : chain;
+        }
+
+        void takeChains(Map<List<FixedEffect>, FixedChain> reusable) {
+            if (sources != null) {
+                for (WeightedChain source : sources) {
+                    retainChain(reusable, source.effects, source.chain);
+                }
+                sources = null;
+            }
+            if (target != null) {
+                retainChain(reusable, targetEffects, target);
+                target = null;
+            }
+        }
+
+        private static void retainChain(Map<List<FixedEffect>, FixedChain> reusable, List<FixedEffect> effects,
+                                        FixedChain chain) {
+            chain.output = null;
+            if (effects.isEmpty()) {
+                chain.close();
+            } else {
+                reusable.put(effects, chain);
             }
         }
 
@@ -171,34 +299,31 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
 
         void process(float[][] input, int offset, int length, double outputFramesPerInputFrame)
                 throws InterruptedException {
-            while (source != null && length > 0) {
+            while (sources != null && length > 0) {
                 int remaining = (int) Math.ceil((durationFrames - elapsed) / outputFramesPerInputFrame);
                 int block = Math.min(length, Math.min(BLOCK_FRAMES, remaining));
-                for (int channel = 0; channel < scratch.length; channel++) {
-                    System.arraycopy(input[channel], offset, scratch[channel], 0, block);
-                }
-                source.first.process(scratch, 0, block);
+                mixSources(input, offset, block);
                 target.first.process(input, offset, block);
-
                 for (int frame = 0; frame < block; frame++) {
                     double progress = (elapsed + frame * outputFramesPerInputFrame) / durationFrames;
                     float mix = (float) smoothstep(progress);
+                    float targetMix = mix + (1 - mix) * targetWeight;
                     for (int channel = 0; channel < scratch.length; channel++) {
-                        int position = source.offset + frame;
-                        float[] samples = source.output[channel];
-                        samples[position] += (target.output[channel][target.offset + frame] - samples[position]) * mix;
+                        int position = target.offset + frame;
+                        float[] samples = target.output[channel];
+                        samples[position] = (1 - mix) * sourceMix[channel][frame] + targetMix * samples[position];
                     }
                 }
-                downstream.process(source.output, source.offset, block);
-                source.output = null;
+                downstream.process(target.output, target.offset, block);
                 target.output = null;
                 elapsed = block == remaining ? durationFrames : elapsed + block * outputFramesPerInputFrame;
                 offset += block;
                 length -= block;
                 if (elapsed >= durationFrames) {
-                    source.close();
-                    source = null;
+                    closeSources();
+                    sources = null;
                     scratch = null;
+                    sourceMix = null;
                 }
             }
 
@@ -212,29 +337,60 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
             }
         }
 
+        private void mixSources(float[][] input, int offset, int block) throws InterruptedException {
+            for (float[] samples : sourceMix) {
+                Arrays.fill(samples, 0, block, 0f);
+            }
+            for (WeightedChain source : sources) {
+                for (int channel = 0; channel < scratch.length; channel++) {
+                    System.arraycopy(input[channel], offset, scratch[channel], 0, block);
+                }
+                FixedChain chain = source.chain;
+                chain.first.process(scratch, 0, block);
+                for (int channel = 0; channel < scratch.length; channel++) {
+                    for (int frame = 0; frame < block; frame++) {
+                        sourceMix[channel][frame] += source.weight * chain.output[channel][chain.offset + frame];
+                    }
+                }
+                chain.output = null;
+            }
+        }
+
         @Override
         public void seekPerformed(long requested, long provided) {
-            if (source != null) {
-                source.seekPerformed(requested, provided);
+            if (sources != null) {
+                sources.forEach(source -> source.chain.seekPerformed(requested, provided));
             }
             target.seekPerformed(requested, provided);
         }
 
         @Override
         public void flush() throws InterruptedException {
-            if (source != null) {
-                source.flush();
+            if (sources != null) {
+                for (WeightedChain source : sources) {
+                    source.chain.flush();
+                }
             }
             target.flush();
         }
 
         @Override
         public void close() {
-            if (source != null) {
-                source.close();
+            closeSources();
+            sources = null;
+            if (target != null) {
+                target.close();
+                target = null;
             }
-            target.close();
         }
+
+        private void closeSources() {
+            if (sources != null) {
+                sources.forEach(source -> source.chain.close());
+            }
+        }
+
+        private record WeightedChain(List<FixedEffect> effects, FixedChain chain, float weight) {}
     }
 
     private static final class FixedChain implements FloatPcmAudioFilter {

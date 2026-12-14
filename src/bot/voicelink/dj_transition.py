@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from time import monotonic
 from uuid import uuid4
 
 from .enums import LoopType, RequestMethod
@@ -30,10 +31,19 @@ class DjTransition:
         self.task = None
         self.wake = asyncio.Event()
         self.half_duration = 0
+        self.out_duration = 0
+        self.phase_started = 0.0
 
     @property
     def state(self):
-        return {"enabled": self.enabled, "duration": self.duration, "active": self.phase is not None}
+        state = {"enabled": self.enabled, "duration": self.duration, "active": self.phase is not None}
+        if self.phase:
+            duration = self.out_duration if self.phase == "out" else self.half_duration
+            elapsed = max(0, min(duration, monotonic() - self.phase_started))
+            state.update(phase=self.phase, elapsedMs=round(elapsed * 1000),
+                         phaseDurationMs=round(duration * 1000), outDurationMs=round(self.out_duration * 1000),
+                         playbackId=self.player._playback_id)
+        return state
 
     def _candidate(self):
         player = self.player
@@ -111,13 +121,15 @@ class DjTransition:
             self._cancel_task()
             self._begin(target)
             self.task = asyncio.create_task(self._run("out", manual=True))
-            await self.player.send_filter_state("transitionNow", requester, reply=reply)
-            return None
+        await self.player.send_filter_state("transitionNow", requester, reply=reply)
+        return None
 
-    def _begin(self, target):
+    def _begin(self, target, *, remaining=None):
         self.target = target
         self.phase = "out"
+        self.phase_started = monotonic()
         self.half_duration = self.duration / 2
+        self.out_duration = self.half_duration if remaining is None else max(0.01, min(self.half_duration, remaining))
         self.attempted_playback = self.player._playback_id
 
     async def ended(self, reason):
@@ -152,6 +164,7 @@ class DjTransition:
     def started(self):
         if self.phase == "starting":
             self.phase = "in"
+            self.phase_started = monotonic()
             self._cancel_task()
             self.task = asyncio.create_task(self._run("in"))
 
@@ -182,10 +195,10 @@ class DjTransition:
                 target = self._candidate()
                 if not self.enabled or not target or self.attempted_playback == player._playback_id:
                     return False
-                delay = self._remaining() - self.duration / 2
+                remaining = self._remaining()
+                delay = remaining - self.duration / 2
                 if delay <= 0:
-                    self._begin(target)
-                    await player.send_filter_state("transitionNow")
+                    self._begin(target, remaining=remaining)
                     return True
             try:
                 async with asyncio.timeout(min(delay, 30)):
@@ -210,6 +223,16 @@ class DjTransition:
                     return True
             await asyncio.sleep(min(interval, max(0, duration - (clock() - start))))
 
+    async def _announced_ramp(self, duration, *, fade_in):
+        # Share the audio clock with the graph without holding the playback lock for IPC.
+        notice = asyncio.create_task(self.player.send_filter_state("transitionNow"))
+        try:
+            return await self._ramp(duration, fade_in=fade_in)
+        finally:
+            if not notice.done():
+                notice.cancel()
+            await asyncio.gather(notice, return_exceptions=True)
+
     async def _run(self, phase, *, manual=False):
         player = self.player
         try:
@@ -218,8 +241,8 @@ class DjTransition:
                     return
                 phase = "out"
             if phase == "out":
-                duration = self.half_duration if manual else max(0.01, min(self.half_duration, self._remaining()))
-                if not await self._ramp(duration, fade_in=False):
+                ramp = self._ramp if manual else self._announced_ramp
+                if not await ramp(self.out_duration, fade_in=False):
                     return
                 if manual:
                     async with player._play_lock:
@@ -229,7 +252,7 @@ class DjTransition:
                         async with asyncio.timeout(2):
                             await player._stop_locked("transition", origin="user")
             if phase == "in":
-                await self._ramp(self.half_duration, fade_in=True)
+                await self._announced_ramp(self.half_duration, fade_in=True)
             else:
                 await asyncio.sleep(HANDOFF_TIMEOUT)
                 raise TimeoutError

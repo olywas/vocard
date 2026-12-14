@@ -31,6 +31,8 @@ from typing import (
 )
 
 TIMESCALE_DEFAULTS = {"speed": 1, "pitch": 1, "rate": 1}
+MAX_EFFECT_FADE_MS = 5_000
+MAX_EFFECT_FADE_BRANCHES = 16  # Match the extension's PCM work limit.
 _FLOAT_MAX = float.fromhex("0x1.fffffep127")
 _FLOAT_MIN_NORMAL = float.fromhex("0x1p-126")
 _FLOAT_RANGE = (-_FLOAT_MAX, _FLOAT_MAX)
@@ -59,22 +61,35 @@ def supports_effect_fade(effects):
 
 
 @dataclass(frozen=True)
-class TimescaleFade:
+class EffectFade:
     playback_id: str
     started: float
     duration_ms: int
-    before: dict
-    after: dict
+    timescale_before: dict
+    timescale_after: dict
+    fixed_before: list[tuple[dict, float]]
+    fixed_after: dict
 
     def at(self, now):
         elapsed_ms = max(0, (now - self.started) * 1_000)
         remaining_ms = self.duration_ms - elapsed_ms
         if remaining_ms <= 0:
-            return 0, self.after
+            return 0, self.timescale_after, [(self.fixed_after, 1)]
         t = elapsed_ms / self.duration_ms
         mix = t * t * (3 - 2 * t)
-        current = {name: start + (self.after[name] - start) * mix for name, start in self.before.items()}
-        return max(1, round(remaining_ms)), current
+        timescale = {name: start + (self.timescale_after[name] - start) * mix
+                     for name, start in self.timescale_before.items()}
+        branches = [(effects, weight * (1 - mix) + (mix if effects == self.fixed_after else 0))
+                    for effects, weight in self.fixed_before]
+        if mix > 0 and not any(effects == self.fixed_after for effects, _ in branches):
+            branches.append((self.fixed_after, mix))
+        # Bound the CPU spent rendering repeated, overlapping changes.
+        branches = [branch for branch in branches if branch[1] > 0]
+        if len(branches) > MAX_EFFECT_FADE_BRANCHES:
+            branches = sorted(branches, key=lambda branch: branch[1], reverse=True)[:MAX_EFFECT_FADE_BRANCHES]
+            weight_sum = sum(weight for _, weight in branches)
+            branches = [(effects, weight / weight_sum) for effects, weight in branches]
+        return max(1, round(remaining_ms)), timescale, branches
 
 
 class Filter:

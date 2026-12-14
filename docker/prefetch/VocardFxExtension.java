@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
+import kotlinx.serialization.json.JsonArray;
 import kotlinx.serialization.json.JsonElement;
 import kotlinx.serialization.json.JsonObject;
 import kotlinx.serialization.json.JsonPrimitive;
@@ -28,7 +29,8 @@ import static kotlinx.serialization.json.JsonElementKt.getIntOrNull;
 @Component
 public final class VocardFxExtension implements AudioFilterExtension {
     private static final Logger LOG = LoggerFactory.getLogger(VocardFxExtension.class);
-    private static final int MAX_DURATION_MS = 3_000;
+    private static final int MAX_DURATION_MS = 5_000;
+    static final int MAX_SOURCE_BRANCHES = 16;
     private static final String VERSION = version();
 
     @Override
@@ -59,7 +61,8 @@ public final class VocardFxExtension implements AudioFilterExtension {
             return null;
         }
         int frames = Math.max(1, (int) ((long) transition.durationMs * format.sampleRate / 1_000));
-        return new VocardFxFilter(transition.from, transition.to, frames, format, downstream);
+        return new VocardFxFilter(transition.from.timescale(), transition.fromMix, transition.to,
+            frames, format, downstream);
     }
 
     private static String version() {
@@ -74,7 +77,7 @@ public final class VocardFxExtension implements AudioFilterExtension {
         return properties.getProperty("version", "dev");
     }
 
-    private record Transition(int durationMs, Effects from, Effects to) {
+    private record Transition(int durationMs, Effects from, Effects to, List<WeightedEffects> fromMix) {
         static Transition parse(JsonElement config) {
             if (!(config instanceof JsonObject payload)) {
                 throw new IllegalArgumentException("vocardFx");
@@ -85,12 +88,42 @@ public final class VocardFxExtension implements AudioFilterExtension {
             if (duration == null || duration < 1 || duration > MAX_DURATION_MS) {
                 throw new IllegalArgumentException("durationMs");
             }
-            return new Transition(duration, Effects.parse(payload.get("from"), "from"),
-                Effects.parse(payload.get("to"), "to"));
+            Effects from = Effects.parse(payload.get("from"), "from");
+            Effects to = Effects.parse(payload.get("to"), "to");
+            JsonElement mix = payload.get("fromMix");
+            return new Transition(duration, from, to, mix == null
+                ? List.of(new WeightedEffects(1, from.fixed)) : WeightedEffects.parse(mix));
         }
 
         boolean enabled() {
-            return from.enabled() || to.enabled();
+            return !from.timescale.equals(Timescale.IDENTITY) || to.enabled()
+                || fromMix.stream().anyMatch(branch -> !branch.fixed.isEmpty());
+        }
+    }
+
+    record WeightedEffects(double weight, List<FixedEffect> fixed) {
+        static List<WeightedEffects> parse(JsonElement value) {
+            if (!(value instanceof JsonArray branches) || branches.isEmpty() || branches.size() > MAX_SOURCE_BRANCHES) {
+                throw new IllegalArgumentException("fromMix");
+            }
+            var mix = new ArrayList<WeightedEffects>(branches.size());
+            double totalWeight = 0;
+            for (JsonElement element : branches) {
+                if (!(element instanceof JsonObject branch)) {
+                    throw new IllegalArgumentException("fromMix");
+                }
+                double weight = setting(branch, "weight", 0, Double.MIN_VALUE, 1);
+                Effects effects = Effects.parse(branch.get("effects"), "fromMix.effects");
+                if (weight == 0 || !effects.timescale.equals(Timescale.IDENTITY)) {
+                    throw new IllegalArgumentException("fromMix");
+                }
+                mix.add(new WeightedEffects(weight, effects.fixed));
+                totalWeight += weight;
+            }
+            if (Math.abs(totalWeight - 1) > 1e-6) {
+                throw new IllegalArgumentException("fromMix.weight");
+            }
+            return List.copyOf(mix);
         }
     }
 
