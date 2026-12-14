@@ -1,6 +1,6 @@
 # Release notes / Zmiany w tym forku
 
-## 1.3.0-dev.1 · Unreleased / W przygotowaniu
+## 1.3.0-beta.1 · 2026-12-14
 
 ### English
 
@@ -11,7 +11,13 @@
 - You can turn on automatic transitions before adding a second track. The manual button stays visible when the graph is collapsed and explains what is missing. Live streams, tracks with an end marker and incoming tracks with a start offset are excluded. Older audio nodes retain sequential fades.
 - OFF and all nine effects fit in two rows on a wide console. On smaller screens the tiles wrap without a separate scrollbar. Set effect fade-in and fade-out separately from 0 to 5 seconds. Zero applies the change immediately.
 - Spotify playlists now show who imported them on Discord and who owns them on Spotify when available. Choose tracks using the larger checkboxes and highlighted rows. The centered queue button shows how many you selected and confirms the result. Manual and daily sync keep selections for tracks still on the list.
-- The DJ controls now fit between the navigation and the queue on narrower screens. No Compose changes are required.
+- The DJ controls now fit between the navigation and the queue on narrower screens.
+
+**Testing this beta.** Listen for a brief dip at the start of a mix. One earlier local test caught a quieter 20 ms frame. The final local run passed. Playback in a real Discord channel and imports with live Spotify accounts still need testing. This beta keeps the existing dashboard session limit.
+
+**Update and rollback.** Save the audio report before replacing the container. In your existing TrueNAS app, set only the image to `ghcr.io/olywas/vocard:1.3.0-beta.1` and redeploy with the same `/config` mount. Use `ghcr.io/olywas/vocard:beta` to follow future betas. Switch back to `ghcr.io/olywas/vocard:latest` and redeploy to return to the stable channel.
+
+[Source code](https://github.com/olywas/vocard/tree/v1.3.0-beta.1) · [Installation](https://github.com/olywas/vocard/blob/v1.3.0-beta.1/README.md) · [Tests](https://github.com/olywas/vocard/blob/v1.3.0-beta.1/docs/development.md)
 
 ### Polski
 
@@ -22,7 +28,13 @@
 - Automatykę można włączyć przed dodaniem następnego utworu. Przycisk „Przejdź teraz” pozostaje widoczny po zwinięciu wykresu. Panel wyjaśnia, co blokuje miks. Wyłączone są transmisje na żywo, utwory z wyznaczonym końcem i kolejny utwór z przesuniętym początkiem. Starsze węzły zachowują przejście sekwencyjne.
 - Na playlistach Spotify widać osobno nick osoby importującej z Discorda i właściciela na Spotify, jeśli dane są dostępne. Większe pola wyboru podświetlają całe wiersze. Przycisk pośrodku pokazuje liczbę wybranych utworów i potwierdza wynik. Ręczna i codzienna synchronizacja zachowują zaznaczenie utworów, które nadal są na liście.
 - OFF i dziewięć efektów mieszczą się w dwóch rzędach na szerokiej konsoli. Na telefonie kafelki zawijają się bez osobnego przewijania. Wejście i wyjście efektu mają osobne suwaki od 0 do 5 s. Zero oznacza zmianę natychmiastową.
-- Konsola mieści się między menu i kolejką także na węższych ekranach. Konfiguracja Compose pozostaje bez zmian.
+- Konsola mieści się między menu i kolejką także na węższych ekranach.
+
+**Testy bety.** Zwróć uwagę na głośność na początku miksu. W jednej z wcześniejszych prób lokalnych pojedyncza ramka 20 ms była cichsza. Ostatnia próba przeszła pomyślnie. Pozostaje odsłuch na kanale Discorda i sprawdzenie importu na rzeczywistych kontach Spotify. Limit czasu sesji panelu pozostaje bez zmian.
+
+**Aktualizacja i powrót.** Przed wymianą kontenera pobierz raport audio. W obecnej aplikacji TrueNAS zmień tylko obraz na `ghcr.io/olywas/vocard:1.3.0-beta.1` i wdróż aplikację ponownie z tym samym katalogiem `/config`. Aby pobierać kolejne bety, użyj `ghcr.io/olywas/vocard:beta`. Powrót do stabilnego kanału wymaga ustawienia `ghcr.io/olywas/vocard:latest` i ponownego wdrożenia.
+
+[Kod źródłowy](https://github.com/olywas/vocard/tree/v1.3.0-beta.1) · [Instalacja](https://github.com/olywas/vocard/blob/v1.3.0-beta.1/README.md) · [Testy](https://github.com/olywas/vocard/blob/v1.3.0-beta.1/docs/development.md)
 
 ## 1.2.0 · 14 grudnia 2026
 

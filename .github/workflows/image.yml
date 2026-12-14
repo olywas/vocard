@@ -1,9 +1,9 @@
-name: Test and publish Vocard
+name: Test and publish Vocard 1.3 beta
 
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [codex/vocard-1.3.0-beta.1]
   workflow_dispatch:
 
 permissions:
@@ -43,19 +43,35 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
       - name: Test the image with synthetic credentials
         run: sh tests/verify.sh vocard:check
-      - name: Publish the tested image
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Publish only the tested beta
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/vocard-1.3.0-beta.1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version=1.3.0-beta.1
+          # A published prerelease freezes its version, even on a manual rerun.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref')
+          if grep -Fqx "refs/tags/v$version" <<< "$existing"; then
+            echo "Version $version has already been released. Bump the beta number before publishing."
+            exit 1
+          fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
+          if result=$(docker buildx imagetools inspect "$image:$version" 2>&1); then
+            echo "Image $image:$version already exists. Refusing to overwrite it."
+            exit 1
+          elif ! grep -Eq '(: not found$|manifest unknown)' <<< "$result"; then
+            echo "Unable to verify that the version tag is free."
+            exit 1
+          fi
           docker tag vocard:check "$image:$GITHUB_SHA"
           docker push "$image:$GITHUB_SHA"
           # A rerun of an old workflow must never replace a newer release.
-          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
           if [ "$current" = "$GITHUB_SHA" ]; then
-            docker tag vocard:check "$image:latest"
-            docker push "$image:latest"
+            docker tag vocard:check "$image:$version"
+            docker push "$image:$version"
+            docker tag vocard:check "$image:beta"
+            docker push "$image:beta"
           fi
