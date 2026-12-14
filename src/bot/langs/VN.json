@@ -148,7 +148,14 @@
         "title1": "Thông Tin Bot:",
         "title2": "Thông Tin Trình Phát:",
         "field1": "```ID Shard: {0}/{1}\nĐộ Trễ Shard: {2:.3f}s {3}\nKhu Vực: {4}```",
-        "field2": "```Node: {0} - {1:.3f}s\nTrình Phát: {2}\nKhu Vực Voice: {3}```"
+        "field2": "```Node: {0} - {1:.3f}s\nTrình Phát: {2}\nKhu Vực Voice: {3}```",
+        "gateway": "Ping cổng Discord: {0}",
+        "voice": "Ping kết nối thoại: {0}\nKhu vực được đặt cho kênh: {1}",
+        "automatic": "Tự động (Discord)",
+        "unavailable": "Không có dữ liệu",
+        "disconnected": "Chưa kết nối với kênh thoại",
+        "node": "Node: {0}",
+        "players": "Trình phát: {0}"
     },
     "effects": {
         "added": "Đã áp dụng hiệu ứng `{0}`.",

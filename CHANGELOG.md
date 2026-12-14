@@ -4,6 +4,7 @@
 
 ### English
 
+- `/ping` shows separate bot and voice gateway readings in milliseconds and the channel’s actual region setting, including Automatic. Removed the hard-coded US location.
 - In Up next, use the trash button to remove one track. Open the three-dot menu to copy the song details or open and copy its source link when available. Moving or removing a repeated track now targets the selected occurrence.
 - Linux audio reports can include a snapshot of the active UDP sender thread during a gap. This helps investigate stalls without changing playback or recording audio.
 - The bot leaves voice after one full minute without people, even during playback or in 24/7 mode. Anyone returning cancels the countdown. The audio report lists the reason.
@@ -16,6 +17,7 @@
 
 ### Polski
 
+- `/ping` pokazuje osobno opóźnienie bramy bota i bramy głosowej w milisekundach oraz ustawienie regionu kanału, w tym tryb automatyczny. Usunęliśmy wpisaną na stałe lokalizację w USA.
 - W sekcji „Dalej w kolejce” kosz usuwa jeden utwór. Menu pod trzema kropkami pozwala skopiować dane utworu oraz otworzyć lub skopiować dostępny link. Przy powtórkach przenoszenie i usuwanie dotyczy wskazanej pozycji.
 - W Linuksie raport audio może pokazać stan aktywnego wątku wysyłającego UDP podczas przerwy. Pomiar nie zmienia odtwarzania i nie nagrywa dźwięku.
 - Bot opuszcza kanał po minucie bez ludzi, także podczas odtwarzania i w trybie 24/7. Powrót słuchacza anuluje odliczanie. Raport audio pokazuje przyczynę rozłączenia.

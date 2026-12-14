@@ -150,7 +150,14 @@
         "title1": "Bot Info:",
         "title2": "Player Info:",
         "field1": "```Shard ID: {0}/{1}\nShard Latency: {2:.3f}s {3}\nRegion: {4}```",
-        "field2": "```Node: {0} - {1:.3f}s\nPlayers: {2}\nVoice Region: {3}```"
+        "field2": "```Node: {0} - {1:.3f}s\nPlayers: {2}\nVoice Region: {3}```",
+        "gateway": "Discord Gateway ping: {0}",
+        "voice": "Voice connection ping: {0}\nChannel region setting: {1}",
+        "automatic": "Automatic (Discord)",
+        "unavailable": "Unavailable",
+        "disconnected": "Not connected to a voice channel",
+        "node": "Node: {0}",
+        "players": "Players: {0}"
     },
     "effects": {
         "added": "Applied the `{0}` effect.",

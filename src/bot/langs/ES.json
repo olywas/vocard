@@ -148,7 +148,14 @@
         "title1": "Información del bot:",
         "title2": "Información del reproductor:",
         "field1": "```ID de fragmento: {0}/{1}\nLatencia de fragmento: {2:.3f}s {3}\nRegión: {4}```",
-        "field2": "```Nodo: {0} - {1:.3f}s\nReproductores: {2}\nRegión de voz: {3}```"
+        "field2": "```Nodo: {0} - {1:.3f}s\nReproductores: {2}\nRegión de voz: {3}```",
+        "gateway": "Ping de la puerta de enlace de Discord: {0}",
+        "voice": "Ping de la conexión de voz: {0}\nRegión configurada en el canal: {1}",
+        "automatic": "Automática (Discord)",
+        "unavailable": "No disponible",
+        "disconnected": "Sin conexión a un canal de voz",
+        "node": "Nodo: {0}",
+        "players": "Reproductores: {0}"
     },
     "effects": {
         "added": "plica el efecto `{0}` filtro.",

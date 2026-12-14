@@ -26,10 +26,13 @@ import discord
 import voicelink
 
 from io import StringIO
+from math import inf
+from time import time
 from validators import url
 from discord import app_commands
 from discord.ext import commands
 from voicelink.player import ensure_command_voice_access
+from voicelink.pool import AUDIO_PING_MAX_AGE_MS
 from function import (
     cooldown_check,
     get_aliases,
@@ -874,28 +877,54 @@ class Basic(commands.Cog):
 
     @commands.hybrid_command(name="ping", aliases=get_aliases("ping"))
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
-    async def ping(self, ctx: commands.Context):
-        "Test if the bot is alive, and see the delay between your commands and my response."
+    async def ping(self, ctx: commands.Context) -> None:
+        "Show the Discord Gateway and voice connection latency."
         player: voicelink.Player = ctx.guild.voice_client
+        (
+            bot_title, player_title, gateway_text, voice_text, automatic, unavailable, disconnected,
+            node_text, players_text,
+        ) = await LangHandler.get_lang(
+            ctx.guild.id, "ping.title1", "ping.title2", "ping.gateway", "ping.voice",
+            "ping.automatic", "ping.unavailable", "ping.disconnected", "ping.node", "ping.players",
+        )
 
-        value = await LangHandler.get_lang(ctx.guild.id, "ping.title1", "ping.field1", "ping.title2", "ping.field2")
+        websocket = getattr(self.bot, "ws", None)
+        gateway = self.bot.latency if getattr(websocket, "open", False) else None
+        gateway_ms = gateway * 1000 if type(gateway) in (int, float) else None
+        gateway_ping = f"{round(gateway_ms)} ms" if gateway_ms is not None and 0 <= gateway_ms < inf else unavailable
+
+        channel = getattr(player, "channel", None) if getattr(player, "is_connected", False) is True else None
+        voice_details = disconnected
+        if channel is not None:
+            region = getattr(channel, "rtc_region", unavailable)
+            if region is None:
+                region = automatic
+            elif not isinstance(region, str) or not region:
+                region = unavailable
+
+            voice_ms = getattr(player, "_ping", None)
+            updated = getattr(player, "_last_ping_update", None)
+            now_ms = time() * 1000
+            voice_ping = unavailable
+            # The voice stack returns zero before it has received a heartbeat ACK.
+            if (type(voice_ms) is int and voice_ms > 0 and type(updated) in (int, float)
+                    and 0 < updated <= now_ms and now_ms - updated <= AUDIO_PING_MAX_AGE_MS):
+                voice_ping = f"{voice_ms} ms"
+            details = [voice_text.format(voice_ping, region)]
+            node = getattr(player, "node", None)
+            node_identifier = getattr(node, "_identifier", None)
+            player_count = getattr(node, "player_count", None)
+            if isinstance(node_identifier, str) and node_identifier.strip():
+                details.append(node_text.format(discord.utils.escape_markdown(node_identifier)))
+            if type(player_count) is int and player_count >= 0:
+                details.append(players_text.format(player_count))
+            voice_details = "\n".join(details)
 
         embed = discord.Embed(color=Config().embed_color)
-        embed.add_field(
-            name=value[0],
-            value=value[1].format(
-                "0", "0", self.bot.latency, '😭' if self.bot.latency > 5 else ('😨' if self.bot.latency > 1 else '👌'), "St Louis, MO, United States"
-        ))
-
-        if player:
-            embed.add_field(
-                name=value[2],
-                value=value[3].format(
-                    player.node._identifier, player.ping, player.node.player_count, player.channel.rtc_region),
-                    inline=False
-            )
-
+        embed.add_field(name=bot_title, value=gateway_text.format(gateway_ping), inline=False)
+        embed.add_field(name=player_title, value=voice_details, inline=False)
         await dispatch_message(ctx, embed)
+
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(Basic(bot))

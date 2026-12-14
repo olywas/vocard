@@ -147,7 +147,14 @@
         "title1": "Bot-Info:",
         "title2": "Player Info:",
         "field1": "```Shard-ID: {0}/{1}\nShard-Latenz: {2:.3f}s {3}\nRegion: {4}```",
-        "field2": "```Node: {0} - {1:.3f}s\nPlayer: {2}\nSprachregion: {3}```"
+        "field2": "```Node: {0} - {1:.3f}s\nPlayer: {2}\nSprachregion: {3}```",
+        "gateway": "Discord-Gateway-Ping: {0}",
+        "voice": "Ping der Sprachverbindung: {0}\nRegionseinstellung des Kanals: {1}",
+        "automatic": "Automatisch (Discord)",
+        "unavailable": "Nicht verfügbar",
+        "disconnected": "Mit keinem Sprachkanal verbunden",
+        "node": "Knoten: {0}",
+        "players": "Player: {0}"
     },
     "effects": {
         "added": "Wende den Effekt `{0}` Filter an.",
