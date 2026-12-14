@@ -19,6 +19,8 @@
 - Vaporwave and Nightcore gradually change tempo and pitch. Turning the effect off restores your manual settings. Selecting either effect replaces the other.
 - Rotation and 8D replace each other. We fixed the karaoke, low-pass and distortion settings. Changes made while paused take effect immediately.
 - Changing effects mid-fade reuses the mix already reached in the audio stream when the same processing chain is available. Tremolo and rotation keep their phase. The playback buffer can delay what listeners hear.
+- Choose Flat or one of six calculated EQ profiles. The curve shows the filter response in dB across 20 Hz to 20 kHz. Hover over the curve or focus a band for its value. Profiles cut surrounding frequencies, so playback can sound quieter. Loud peaks and manual boosts can still clip.
+- The three knobs now preserve individual band settings. Moving a knob back from its limit restores the original contour in the same session, unless someone has edited those bands.
 - Turn the three EQ knobs by their rims or drag from the center. The pointers follow your hand and share settings with the 15 bands. Move and resize blocks in layout editing mode or restore the default layout. The browser saves a separate layout for each account.
 - Expand the transition graph to follow the playhead across the two curves. The player fades one track out, then fades the next one in. The two tracks do not overlap. This requires another track in the queue and is unavailable for live radio.
 - The visual demo uses a sample queue. The console is awaiting review and isn't included in `latest` yet.
@@ -40,6 +42,8 @@
 - Vaporwave i Nightcore stopniowo zmieniają tempo i tonację. Wyłączenie efektu przywraca ustawienia ręczne. Wybór jednego z tych efektów zastępuje drugi.
 - Obrót i 8D zastępują się wzajemnie. Poprawiliśmy ustawienia karaoke, filtra dolnoprzepustowego i przesteru. Podczas pauzy zmiana efektu działa od razu.
 - Gdy zmienisz efekt w trakcie przejścia, odtwarzacz kontynuuje od bieżącego miksu, jeśli nadal korzysta z tego samego toru dźwięku. Tremolo i obrót zachowują fazę. Bufor odtwarzania może opóźnić zmianę słyszaną na kanale.
+- Wybierz ustawienie neutralne lub jeden z sześciu profili korektora. Na wykresie od 20 Hz do 20 kHz sprawdzisz wpływ filtra w dB. Najedź na krzywą lub wybierz suwak. Profile ściszają sąsiednie częstotliwości, więc utwór może zabrzmieć ciszej. Głośne szczyty i ręczne podbicie nadal mogą powodować przester.
+- Trzy pokrętła zachowują różnice między pasmami. Powrót ze skrajnego położenia w tej samej sesji przywraca poprzedni kształt krzywej, o ile nikt nie zmienił tych pasm.
 - Obracaj pokrętła korektora za krawędź lub przeciągaj od środka. Wskazówki reagują od razu. Trzy pokrętła i 15 pasm współdzielą ustawienia. W trybie edycji możesz przesuwać bloki, zmieniać ich rozmiary i przywrócić układ domyślny. Przeglądarka zapamiętuje układ osobno dla każdego konta.
 - Rozwiń wykres przejścia, żeby śledzić ruch wskaźnika po dwóch krzywych. Odtwarzacz najpierw wycisza jeden utwór, potem wprowadza kolejny. Utwory nie nakładają się. Funkcja wymaga następnego utworu w kolejce. Radio na żywo nie obsługuje przejść.
 - Widok demonstracyjny używa przykładowej kolejki. Konsola czeka na ocenę i nie jest jeszcze dostępna w `latest`.

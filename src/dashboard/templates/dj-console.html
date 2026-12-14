@@ -138,15 +138,47 @@
                 <div class="dj-panel-actions">
                     <select aria-label="{{ _('Equalizer preset') }}" data-dj-part="eq-preset" disabled>
                         <option value="custom" disabled selected>{{ _('Custom') }}</option>
+                        <option value="flat">{{ _('Flat') }}</option>
                         <option value="bass">{{ _('Bass') }}</option>
                         <option value="voice">{{ _('Voice') }}</option>
                         <option value="vCurve">{{ _('V shape') }}</option>
+                        <option value="warm">{{ _('Warmth') }}</option>
+                        <option value="clarity">{{ _('Clarity') }}</option>
+                        <option value="soft">{{ _('Soft highs') }}</option>
                     </select>
                     <select aria-label="{{ _('Equalizer controls') }}" data-dj-part="eq-mode">
                         <option value="bands">{{ _('15 bands') }}</option>
                         <option value="knobs">{{ _('3 knobs') }}</option>
                     </select>
                     <button type="button" data-dj-part="reset-eq" disabled>{{ _('Zero gains') }}</button>
+                </div>
+            </div>
+            <div class="dj-response">
+                <div class="dj-response-caption">
+                    <span title="{{ _('The curve shows the filter response before clipping. Loud peaks may still distort.') }}">{{ _('EQ response') }}</span>
+                    <span class="dj-response-hot" data-dj-part="eq-hot" hidden>{{ _('Boost may cause clipping') }}</span>
+                    <span data-dj-part="eq-readout"></span>
+                </div>
+                <div class="dj-response-plot">
+                    <div class="dj-response-scale" aria-hidden="true">
+                        <span data-dj-part="eq-upper">+8</span><span>0</span><span data-dj-part="eq-lower">−8</span>
+                    </div>
+                    <div class="dj-response-chart" data-dj-part="eq-chart" aria-hidden="true">
+                        <svg viewBox="0 0 300 100" preserveAspectRatio="none">
+                            <defs>
+                                <linearGradient id="dj-response-fill" x1="0" x2="0" y1="0" y2="100" gradientUnits="userSpaceOnUse">
+                                    <stop stop-color="var(--dj-accent)" stop-opacity=".58"/>
+                                    <stop offset="1" stop-color="var(--dj-accent)" stop-opacity=".04"/>
+                                </linearGradient>
+                            </defs>
+                            <path data-dj-part="eq-area" fill="url(#dj-response-fill)"/>
+                            <path data-dj-part="eq-line" fill="none" stroke="var(--dj-highlight)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+                        </svg>
+                        <span class="dj-response-cursor" data-dj-part="eq-cursor" hidden></span>
+                    </div>
+                    <div class="dj-response-labels" aria-hidden="true">
+                        <span>20 Hz</span><span>200 Hz</span><span>2 kHz</span><span>20 kHz</span>
+                    </div>
                 </div>
             </div>
             <div class="dj-eq-plot" data-dj-part="bands">
@@ -159,6 +191,7 @@
                     </label>
                     {% endfor %}
                 </div>
+                <span class="dj-eq-scroll-hint">{{ _('Scroll sideways for more bands') }}</span>
             </div>
             <div class="dj-knobs" data-dj-part="knobs" hidden>
                 {% for label in (_('Bass'), _('Mid'), _('Treble')) %}

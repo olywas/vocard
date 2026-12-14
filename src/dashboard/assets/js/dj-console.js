@@ -3,10 +3,73 @@ const DJ_MAX_GAIN = 1;
 const DJ_ALTERNATIVE = { nightcore: "vaporwave", vaporwave: "nightcore", rotation: "8d", "8d": "rotation" };
 const DJ_PRIMARY_EFFECTS = ["karaoke", "tremolo", "vibrato", "rotation", "nightcore", "vaporwave"];
 const DJ_EFFECT_FADE_TIMES = ["0", "500", "1000", "1500", "2000", "3000", "4000", "5000"];
+// Lavaplayer 2.2.7 Equalizer, 48 kHz. Each row is [beta, alpha, gamma]
+// from the running float filter. Low bands are sensitive to rounding.
+const DJ_EQ_COEFFICIENTS = [
+    [0.9984754920005798, 0.0007622666889801621, 1.998464822769165],
+    [0.9975618720054626, 0.001219076686538756, 1.9975345134735107],
+    [0.9961625933647156, 0.0019186930730938911, 1.9960947036743164],
+    [0.9939157962799072, 0.0030421072151511908, 1.993744969367981],
+    [0.9902830719947815, 0.004858464002609253, 1.9898465871810913],
+    [0.9848589897155762, 0.007570513524115086, 1.983796238899231],
+    [0.9758851528167725, 0.012057436630129814, 1.973177194595337],
+    [0.9622852206230164, 0.01885739155113697, 1.9556164741516113],
+    [0.9408093094825745, 0.029595334082841873, 1.9242054224014282],
+    [0.9070205688476562, 0.04648970440030098, 1.8653476238250732],
+    [0.8586800694465637, 0.07065998017787933, 1.7600401639938354],
+    [0.7840961217880249, 0.10795194655656815, 1.5450725555419922],
+    [0.6833286285400391, 0.15833570063114166, 1.1426447629928589],
+    [0.552675187587738, 0.22366240620613098, 0.40186190605163574],
+    [0.4181188941001892, 0.2909405529499054, -0.7090594172477722],
+];
+const DJ_EQ_HZ = [25, 40, 63, 100, 160, 250, 400, 630, 1000, 1600, 2500, 4000, 6300, 10000, 16000];
+
+// For each parallel IIR section, divide numerator and denominator by z^-1.
+// Sum complex amplitudes with the dry signal BEFORE converting to decibels.
+function djEqWeights(hz) {
+    const omega = 2 * Math.PI * hz / 48000;
+    const cos = Math.cos(omega), sin = Math.sin(omega);
+    return DJ_EQ_COEFFICIENTS.map(([beta, alpha, gamma]) => {
+        const d = (1 + beta) * cos - gamma;
+        const e = (1 - beta) * sin;
+        const scale = 8 * alpha * sin / (d * d + e * e);
+        return [scale * e, scale * d];
+    });
+}
+
+function djEqDb(gains, weights) {
+    let real = 1, imaginary = 0;
+    for (let i = 0; i < gains.length; i++) {
+        real += gains[i] * weights[i][0];
+        imaginary += gains[i] * weights[i][1];
+    }
+    return 20 * Math.log10(Math.max(1e-6, Math.hypot(real, imaginary)));
+}
+
+// Start with broad shapes on an octave scale. Cut the other bands instead
+// of boosting the loudest one. Account for adjacent filters at each center.
+function djEqProfile(shape) {
+    const target = DJ_EQ_HZ.map(hz => shape(hz));
+    const peak = Math.max(...target);
+    return target.map((db, i) => {
+        const overlap = djEqWeights(DJ_EQ_HZ[i]).reduce((sum, [real]) => sum + real, 0);
+        const gain = (10 ** ((db - peak) / 20) - 1) / overlap;
+        return Math.round(gain * 10000) / 10000;
+    });
+}
+
+function djBell(hz, center, width) {
+    return Math.exp(-0.5 * (Math.log2(hz / center) / width) ** 2);
+}
+
 const DJ_EQ_PRESETS = {
-    bass: [0.18, 0.21, 0.2, 0.15, 0.08, 0.03, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    voice: [-0.08, -0.06, -0.04, -0.02, 0, 0.03, 0.06, 0.09, 0.12, 0.14, 0.12, 0.09, 0.03, 0, 0],
-    vCurve: [0.2, 0.16, 0.12, 0.08, 0.04, 0, -0.03, -0.05, -0.06, -0.04, 0, 0.04, 0.08, 0.12, 0.15],
+    flat: Array(15).fill(0),
+    bass: djEqProfile(hz => 5.5 / (1 + (hz / 165) ** 3)),
+    voice: djEqProfile(hz => 4.5 * djBell(hz, 1800, 1.5) - 2 / (1 + (hz / 140) ** 3)),
+    vCurve: djEqProfile(hz => -5 * djBell(hz, 850, 1.95)),
+    warm: djEqProfile(hz => 3.5 * djBell(hz, 240, 1.65) - 1.5 * djBell(hz, 9000, 1.45)),
+    clarity: djEqProfile(hz => 3.8 * djBell(hz, 4700, 1.28) - 1.4 * djBell(hz, 340, 1.1)),
+    soft: djEqProfile(hz => -5.5 * djBell(hz, 7200, 1.16)),
 };
 
 function djClamp(value, min, max) {
@@ -18,6 +81,10 @@ const DJ_MIXER_RANGES = {
     pitch: { min: -12, max: 12, pixelsPerStep: 12 },
     equalizer: { min: -100, max: 100, pixelsPerStep: 2 },
 };
+
+function djGroupMean(bands) {
+    return Math.round(bands.reduce((sum, gain) => sum + gain, 0) / bands.length * 1000) / 1000;
+}
 
 function djGainToSlider(gain) {
     return Math.round(gain < 0 ? gain * 400 : gain * 100);
@@ -103,8 +170,7 @@ class DjMixer {
     }
 
     groupGain(group) {
-        const bands = this.equalizer.slice(group * 5, group * 5 + 5);
-        return Math.round(bands.reduce((sum, gain) => sum + gain, 0) / bands.length * 1000) / 1000;
+        return djGroupMean(this.equalizer.slice(group * 5, group * 5 + 5));
     }
 
     changeBand(band, gain) {
@@ -113,9 +179,20 @@ class DjMixer {
         return equalizer;
     }
 
-    changeGroup(group, gain) {
+    changeGroup(group, gain, shape) {
         const equalizer = this.equalizer.slice();
-        equalizer.fill(djClamp(gain, DJ_MIN_GAIN, DJ_MAX_GAIN), group * 5, group * 5 + 5);
+        const start = group * 5;
+        const bands = shape ?? equalizer.slice(start, start + 5);
+        const mean = bands.reduce((sum, value) => sum + value, 0) / bands.length;
+        const target = djClamp(gain, DJ_MIN_GAIN, DJ_MAX_GAIN);
+        // Keep the five offsets. Compress them together only at a hard limit.
+        const above = Math.max(...bands) - mean;
+        const below = mean - Math.min(...bands);
+        const scale = Math.min(1, above > 0 ? (DJ_MAX_GAIN - target) / above : 1,
+            below > 0 ? (target - DJ_MIN_GAIN) / below : 1);
+        for (const [i, value] of bands.entries()) {
+            equalizer[start + i] = Math.round((target + (value - mean) * scale) * 1e6) / 1e6;
+        }
         return equalizer;
     }
 
@@ -126,6 +203,75 @@ class DjMixer {
 
     applyPreset(name) {
         return Object.hasOwn(DJ_EQ_PRESETS, name) ? DJ_EQ_PRESETS[name].slice() : null;
+    }
+}
+
+class DjEqResponse {
+    constructor(page, nodes, bands, language) {
+        this.page = page;
+        this.nodes = nodes;
+        this.dbNumber = new Intl.NumberFormat(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+        this.hzNumber = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
+        // Three decades, equal spacing per octave. Precompute once per console.
+        // Include band centers explicitly so a deep, narrow cut isn't skipped.
+        const frequencies = Array.from({ length: 301 }, (_, i) => 20 * 10 ** (i / 100));
+        this.points = [...frequencies, ...DJ_EQ_HZ].sort((a, b) => a - b).map(hz => ({
+            x: Number((100 * Math.log10(hz / 20)).toFixed(3)), weights: djEqWeights(hz),
+        }));
+        const chart = nodes["eq-chart"];
+        chart.addEventListener("pointermove", event => {
+            const rect = chart.getBoundingClientRect();
+            if (rect.width) this.inspect(20 * 1000 ** djClamp((event.clientX - rect.left) / rect.width, 0, 1));
+        });
+        for (const type of ["pointerleave", "pointercancel"]) chart.addEventListener(type, () => this.inspect(null));
+        for (const [i, band] of bands.entries()) {
+            for (const type of ["focus", "input"]) band.addEventListener(type, () => this.inspect(DJ_EQ_HZ[i]));
+            band.addEventListener("blur", () => this.inspect(null));
+        }
+    }
+
+    db(value) {
+        const rounded = Math.round(value * 10) / 10 || 0;
+        return (rounded > 0 ? "+" : "") + this.dbNumber.format(rounded) + " dB";
+    }
+
+    inspect(hz) {
+        this.hz = hz;
+        if (!this.gains) return;
+        const cursor = this.nodes["eq-cursor"];
+        cursor.hidden = !hz;
+        let text = this.summary;
+        if (hz) {
+            const db = djEqDb(this.gains, djEqWeights(hz));
+            const label = hz >= 1000 ? this.hzNumber.format(hz / 1000) + " kHz" : Math.round(hz) + " Hz";
+            text = label + " · " + this.db(db);
+            cursor.style.setProperty("--dj-eq-x", Math.log10(hz / 20) / 3 * 100 + "%");
+            cursor.style.setProperty("--dj-eq-y", this.y(db) + "%");
+        }
+        this.nodes["eq-readout"].textContent = text;
+    }
+
+    y(db) {
+        return djClamp(50 - db * 50 / this.limit, 0, 100);
+    }
+
+    update(gains) {
+        if (this.gains && gains.every((gain, i) => gain === this.gains[i])) return;
+        this.gains = gains.slice();
+        const levels = this.points.map(({ weights }) => djEqDb(gains, weights));
+        const high = Math.max(...levels), low = Math.min(...levels);
+        this.limit = Math.max(high, -low) <= 8 ? 8 : 20;
+        const line = levels.map((db, i) => (i ? "L" : "M") + this.points[i].x + " " + Number(this.y(db).toFixed(2))).join("");
+        this.nodes["eq-line"].setAttribute("d", line);
+        this.nodes["eq-area"].setAttribute("d", line + "V100H0Z");
+        this.nodes["eq-upper"].textContent = "+" + this.limit;
+        this.nodes["eq-lower"].textContent = (low < -this.limit ? "≤" : "") + "−" + this.limit;
+        this.nodes["eq-hot"].hidden = high < 0.1;
+        // The sampled graph cannot resolve the depth of a sub-pixel notch.
+        const lower = low < -this.limit ? "≤−" + this.limit + " dB" : this.db(low);
+        this.summary = low === high ? this.db(high) : lower + " … " + this.db(high);
+        this.inspect(this.hz);
+        this.page.dispatchEvent(new CustomEvent("dj-eq-preview", { detail: gains.slice() }));
     }
 }
 
@@ -328,6 +474,8 @@ class DjConsole {
         this.pads = Array.from(page.querySelectorAll("[data-dj-pad]"));
         this.steps = Array.from(page.querySelectorAll("[data-dj-step]"));
         const language = document.documentElement.lang;
+        this.response = new DjEqResponse(page, this.nodes, this.bands, language);
+        this.gainNumber = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
         this.tempoNumber = new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         this.durationNumber = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
         this.cues = new DjCues();
@@ -344,6 +492,7 @@ class DjConsole {
         this.playbackToken = null;
         this.playbackTrack = null;
         this.mixer = new DjMixer();
+        this.eqShapes = [];
         this.transition = { enabled: false, duration: 4, active: false };
         this.previewGain = null;
         this.previewDuration = null;
@@ -502,6 +651,7 @@ class DjConsole {
                 this.submitEffect("none");
             } else if (djPart === "reset-eq") {
                 this.previewGain = null;
+                this.eqShapes = [];
                 this.submit("mixer", { equalizer: Array(15).fill(0) });
             } else if (djPart === "switch-mode") {
                 this.showPads(this.nodes["pads-panel"].hidden);
@@ -518,18 +668,25 @@ class DjConsole {
         for (const [controls, selector] of [[this.bands, "band"], [this.knobs, "group"]]) {
             for (const control of controls) {
                 const index = Number(control.dataset.djBand ?? control.dataset.djKnob);
-                const update = () => {
+                const update = (commit = false) => {
                     const value = Number(control.value);
-                    const gain = djSliderToGain(value);
                     const mixer = this.mixerDraft;
-                    return selector === "band" ? mixer.changeBand(index, gain) : mixer.changeGroup(index, gain);
+                    if (selector === "group") return this.adjustGroup(mixer, index, value, commit);
+                    if (commit && this.eqShapes) this.eqShapes[Math.floor(index / 5)] = null;
+                    return mixer.changeBand(index, djSliderToGain(value));
                 };
                 control.addEventListener("input", () => {
                     this.previewGain = update();
                     this.renderEq();
                 });
+                control.addEventListener("pointercancel", () => {
+                    if (this.previewGain) {
+                        this.previewGain = null;
+                        this.renderEq();
+                    }
+                });
                 control.addEventListener("change", () => {
-                    const equalizer = update();
+                    const equalizer = update(true);
                     this.previewGain = null;
                     this.submit("mixer", { equalizer });
                 });
@@ -552,6 +709,7 @@ class DjConsole {
         this.nodes["eq-preset"].addEventListener("change", event => {
             const equalizer = this.mixerDraft.applyPreset(event.target.value);
             if (!equalizer) return;
+            this.eqShapes = [];
             this.previewGain = null;
             this.submit("mixer", { equalizer });
         });
@@ -598,7 +756,7 @@ class DjConsole {
                 const next = mixer.step(field, value - read(mixer));
                 if (next !== mixer[field]) return this.submit("mixer", { [field]: next });
             } else {
-                const equalizer = mixer.changeGroup(index, djSliderToGain(value));
+                const equalizer = this.adjustGroup(mixer, index, value, true);
                 if (equalizer.some((gain, band) => gain !== mixer.equalizer[band])) {
                     return this.submit("mixer", { equalizer });
                 }
@@ -1035,11 +1193,31 @@ class DjConsole {
         }
     }
 
+    adjustGroup(mixer, index, value, commit = false) {
+        // A knob at its limit sends five identical values. Keep its original
+        // offsets locally until a band edit, reset or another DJ supersedes it.
+        const start = index * 5;
+        const shape = this.eqShapes?.[index]?.shape ?? mixer.equalizer.slice(start, start + 5);
+        const initial = djGainToSlider(djGroupMean(shape));
+        const result = mixer.changeGroup(index, djSliderToGain(value), shape);
+        if (value === initial) result.splice(start, 5, ...shape);
+        if (commit) {
+            this.eqShapes ??= [];
+            this.eqShapes[index] = { shape, expected: result.slice(start, start + 5) };
+        }
+        return result;
+    }
+
     renderEq() {
         const saved = this.mixerDraft;
+        this.eqShapes?.forEach((group, i) => {
+            if (group && group.expected.some((gain, j) => Math.abs(gain - saved.equalizer[i * 5 + j]) > 1e-6)) {
+                this.eqShapes[i] = null;
+            }
+        });
         const drag = this.mixerDrag;
         const equalizer = drag?.field === "equalizer" && drag.value !== drag.start
-            ? saved.changeGroup(drag.index, djSliderToGain(drag.value)) : this.previewGain ?? saved.equalizer;
+            ? this.adjustGroup(saved, drag.index, drag.value) : this.previewGain ?? saved.equalizer;
         const mixer = new DjMixer({ equalizer });
         for (const [controls, gains] of [[this.bands, mixer.equalizer], [this.knobs, this.knobs.map((_, index) => mixer.groupGain(index))]]) {
             for (const [index, input] of controls.entries()) {
@@ -1047,7 +1225,8 @@ class DjConsole {
                 const value = djGainToSlider(gain);
                 input.value = value;
                 input.disabled = !this.canControl;
-                const text = `${gain > 0 ? "+" : ""}${Math.round(gain * 100)}%`;
+                const percent = Math.round(gain * 10000) / 100;
+                const text = (percent > 0 ? "+" : "") + (this.gainNumber?.format(percent) ?? percent) + "%";
                 input.setAttribute("aria-valuetext", text);
                 if (input.dataset.djKnob !== undefined) {
                     input.nextElementSibling.style.setProperty("--dj-gain-angle", `${value * 1.35}deg`);
@@ -1058,6 +1237,7 @@ class DjConsole {
             }
         }
         this.nodes["reset-eq"].disabled = !this.canControl || mixer.equalizer.every(value => value === 0);
+        this.response?.update(mixer.equalizer);
         this.nodes["eq-preset"].value = mixer.preset;
         this.nodes["eq-preset"].disabled = !this.canControl;
     }

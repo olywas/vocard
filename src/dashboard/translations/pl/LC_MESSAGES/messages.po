@@ -1817,3 +1817,27 @@ msgstr "DJ_SCRATCH_BUSY ({0}) · Scratch jest już używany. Spróbuj ponownie z
 
 msgid "DJ_SCRATCH_RENDER_FAILED ({0}) · Scratch audio failed. Wait five seconds and try again."
 msgstr "DJ_SCRATCH_RENDER_FAILED ({0}) · Nie udało się odtworzyć scratchu. Odczekaj pięć sekund i spróbuj ponownie."
+
+msgid "EQ response"
+msgstr "Charakterystyka EQ"
+
+msgid "Boost may cause clipping"
+msgstr "Podbicie może powodować przester"
+
+msgid "Flat"
+msgstr "Neutralny"
+
+msgid "Warmth"
+msgstr "Ciepło"
+
+msgid "Clarity"
+msgstr "Wyrazistość"
+
+msgid "Soft highs"
+msgstr "Łagodna góra"
+
+msgid "Scroll sideways for more bands"
+msgstr "Przesuń w bok, aby zobaczyć pozostałe pasma"
+
+msgid "The curve shows the filter response before clipping. Loud peaks may still distort."
+msgstr "Krzywa pokazuje działanie filtra przed ograniczeniem sygnału. Głośne szczyty nadal mogą ulec zniekształceniu."

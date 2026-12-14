@@ -4,8 +4,9 @@ const test = require("node:test")
 const vm = require("node:vm")
 
 const source = fs.readFileSync("src/dashboard/assets/js/dj-console.js", "utf8")
-const { DjConsole, DjMixer, DjWrites, DjCues } = vm.runInNewContext(`${source}
-    ;({ DjConsole, DjMixer, DjWrites, DjCues })`, {
+const { DjConsole, DjMixer, DjWrites, DjCues, DjEqResponse } = vm.runInNewContext(`${source}
+    ;({ DjConsole, DjMixer, DjWrites, DjCues, DjEqResponse: typeof DjEqResponse === "undefined" ? null : DjEqResponse })`, {
+    CustomEvent: class { constructor(type, options) { this.detail = options.detail } },
     setTimeout() {},
     clearTimeout() {},
     localeTexts: { dj: { semitones: "st" }, effects: { tags: {} } },
@@ -253,4 +254,81 @@ test("layout editing blocks pointer adjustments and loss of DJ access cancels an
     assert.equal(speed.attributes.get("aria-disabled"), "true")
     assert.equal(speed.hasPointerCapture(1), false)
     assert.deepEqual(messages, [])
+})
+
+test("frequency graph traces the active band, keeps the stored curve on cancel and skips redundant draws", () => {
+    const { panel, nodes, page, bands, messages } = makeConsole()
+    for (const id of ["eq-chart", "eq-area", "eq-line", "eq-upper", "eq-lower", "eq-cursor", "eq-readout", "eq-hot"]) {
+        nodes[id] = new Control()
+    }
+    const draws = []
+    page.dispatchEvent = event => draws.push(event.detail)
+    panel.response = new DjEqResponse(page, nodes, bands, "en")
+    panel.renderEq()
+    const original = nodes["eq-line"].attributes.get("d")
+    assert.match(original, /^M0 50/)
+    panel.renderEq()
+    assert.equal(draws.length, 1)
+    bands[8].emit("focus")
+    bands[8].value = 25
+    bands[8].emit("input")
+    assert.equal(nodes["eq-hot"].hidden, false)
+    assert.equal(nodes["eq-cursor"].hidden, false)
+    assert.match(nodes["eq-readout"].textContent, /1 kHz.*\+6.0 dB/)
+    assert.notEqual(nodes["eq-line"].attributes.get("d"), original)
+    assert.equal(draws.at(-1)[8], 0.25)
+    bands[8].emit("pointercancel")
+    assert.equal(nodes["eq-line"].attributes.get("d"), original)
+    assert.equal(nodes["eq-hot"].hidden, true)
+    assert.equal(draws.at(-1)[8], 0)
+    assert.equal(messages.length, 0)
+
+    // A very narrow notch falls between chart points. Bound the caption at
+    // the visible floor, but still calculate the cursor at the requested Hz.
+    panel.response.inspect(null)
+    panel.response.update([0, -.2, -.2, -.07, -.07, -.2, -.12, -.07, -.2, -.07, 0, .25, .25, 0, .12])
+    assert.match(nodes["eq-readout"].textContent, /^≤−20 dB/)
+    panel.response.inspect(248.019)
+    assert.match(nodes["eq-readout"].textContent, /248 Hz.*-6[78]/)
+})
+
+test("a negative fine adjustment is visible and resetting after a preset sends a true flat EQ", () => {
+    const { nodes, bands, messages } = makeConsole()
+    bands[0].value = -1
+    bands[0].emit("input")
+    assert.equal(bands[0].attributes.get("aria-valuetext"), "-0.25%")
+    bands[0].emit("pointercancel")
+    nodes["eq-preset"].value = "clarity"
+    nodes["eq-preset"].emit("change")
+    assert.equal(messages[0].equalizer.length, 15)
+    assert.equal(nodes["eq-preset"].value, "clarity")
+    nodes["eq-preset"].value = "flat"
+    nodes["eq-preset"].emit("change")
+    assert.equal(nodes["eq-preset"].value, "flat")
+    assert.ok(bands.every(band => Number(band.value) === 0))
+})
+
+test("releasing a knob at its limit and turning it back restores the original curve", () => {
+    const initial = new DjMixer().applyPreset("voice")
+    const { panel, nodes, knobs: [bass], messages } = makeConsole({ initial: { equalizer: initial } })
+    const start = Number(bass.value)
+    const change = value => {
+        bass.value = value
+        bass.emit("input")
+        bass.emit("change")
+        panel.mixer = new DjMixer({ equalizer: messages.at(-1).equalizer.map(Math.fround) })
+        panel.writes.accept({ requestId: messages.at(-1).requestId })
+    }
+    for (const limit of [-100, 100, -90]) {
+        change(limit)
+        change(start)
+        assert.deepEqual(Array.from(messages.at(-1).equalizer.slice(0, 5)), Array.from(initial.slice(0, 5)))
+        assert.equal(nodes["eq-preset"].value, "voice")
+    }
+    change(100)
+    panel.mixer = new DjMixer({ equalizer: [0.03, 0, 0, 0, 0] })
+    panel.render()
+    change(10)
+    const bassGains = messages.at(-1).equalizer
+    assert.ok(Math.abs(bassGains[0] - bassGains[1] - 0.03) < 1e-6)
 })

@@ -11,6 +11,8 @@ let storageAvailable = true
 const timers = new Map()
 let timerId = 0
 const dj = vm.runInNewContext(source + "\n" + playerSource + `\n;({
+    db: typeof djEqDb === "function" ? djEqDb : null,
+    weights: typeof djEqWeights === "function" ? djEqWeights : null,
     mixer: typeof DjMixer === "undefined" ? null : DjMixer,
     cues: typeof DjCues === "undefined" ? null : DjCues,
     writes: typeof DjWrites === "undefined" ? null : DjWrites,
@@ -36,9 +38,9 @@ test("three knobs read and edit the same fifteen bands", () => {
     const mixer = new dj.mixer({ equalizer: [0.2, 0, 0, 0, 0.3, ...Array(10).fill(0.1)] })
     assert.equal(mixer.groupGain(0), 0.1)
     const gain = mixer.changeGroup(0, -0.15)
-    assert.deepEqual(Array.from(gain), [-0.15, -0.15, -0.15, -0.15, -0.15, ...Array(10).fill(0.1)])
+    assert.deepEqual(Array.from(gain), [-0.05, -0.25, -0.25, -0.25, 0.05, ...Array(10).fill(0.1)])
     const updated = new dj.mixer({ equalizer: gain })
-    assert.deepEqual(Array.from(updated.changeBand(2, 0.65)).slice(0, 5), [-0.15, -0.15, 0.65, -0.15, -0.15])
+    assert.deepEqual(Array.from(updated.changeBand(2, 0.65)).slice(0, 5), [-0.05, -0.25, 0.65, -0.25, 0.05])
 })
 
 test("tempo steps and semitones stay in the IPC range", () => {
@@ -596,4 +598,45 @@ test("joining between fade-in and trackUpdate keeps the outgoing and incoming ti
     deck.playbackToken = "new-playback"
     assert.equal(deck.graphTracks().current, first)
     assert.equal(deck.graphTracks().next, next)
+})
+
+test("knob translates a sculpted group without losing its contour or editing neighbours", () => {
+    const curve = [-0.08, -0.02, 0, 0.02, 0.08, ...Array(10).fill(0.06)]
+    const mixer = new dj.mixer({ equalizer: curve })
+    assert.deepEqual(Array.from(mixer.changeGroup(0, 0)), curve)
+    const raised = mixer.changeGroup(0, 0.07)
+    assert.deepEqual(Array.from(raised.slice(0, 5)), [-0.01, 0.05, 0.07, 0.09, 0.15])
+    const lower = new dj.mixer({ equalizer: raised }).changeGroup(0, -0.24)
+    assert.equal(new dj.mixer({ equalizer: lower }).groupGain(0), -0.24)
+    assert.ok(lower[0] >= -0.25 && lower[0] < lower[4])
+    assert.deepEqual(Array.from(lower.slice(5)), curve.slice(5))
+    assert.ok(new dj.mixer({ equalizer: raised }).changeGroup(0, 1).slice(0, 5).every(g => g === 1))
+})
+
+test("EQ response sums parallel sections with their phases, then converts to dB", () => {
+    const flat = Array(15).fill(0)
+    const level = (hz, gains) => dj.db(gains, dj.weights(hz))
+    for (const hz of [20, 25, 1000, 16000, 20000]) assert.equal(level(hz, flat), 0)
+    const one = new dj.mixer().changeBand(8, 0.25)
+    assert.ok(Math.abs(level(1000, one) - 6.0206) < 0.01)
+    assert.ok(level(40, one) < 0.02)
+    const cut = new dj.mixer().changeBand(8, -0.25)
+    assert.ok(Number.isFinite(level(1000, cut)) && level(1000, cut) < -75)
+    const formerBass = [0.18, 0.21, 0.2, 0.15, 0.08, 0.03, ...Array(9).fill(0)]
+    assert.ok(Math.abs(level(40, formerBass) - 6.75) < 0.02)
+})
+
+test("computed EQ profiles have distinct audible shapes and avoid positive peaks", () => {
+    const mixer = new dj.mixer()
+    assert.equal(mixer.preset, "flat")
+    for (const [name, high, low] of [["bass", 40, 1000], ["voice", 1600, 63], ["vCurve", 40, 1000],
+        ["warm", 250, 10000], ["clarity", 4000, 250], ["soft", 250, 6300]]) {
+        const gains = mixer.applyPreset(name)
+        assert.equal(gains.length, 15)
+        assert.ok(gains.every(g => g >= -0.25 && g <= 1))
+        assert.equal(new dj.mixer({ equalizer: gains.map(Math.fround) }).preset, name)
+        const level = hz => dj.db(gains, dj.weights(hz))
+        assert.ok(level(high) - level(low) > 3.5, name)
+        for (let i = 0; i <= 512; i++) assert.ok(level(20 * 1000 ** (i / 512)) <= 0.001, name)
+    }
 })
