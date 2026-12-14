@@ -163,6 +163,53 @@ body {
 	color: var(--text-muted);
 }
 
+.track-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0.125rem;
+}
+
+.track-action {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.25rem;
+	min-width: 1.75rem;
+	min-height: 1.75rem;
+	border: 0;
+	border-radius: 0.25rem;
+	background: transparent;
+	color: var(--text);
+	font-size: 0.75rem;
+	cursor: pointer;
+	text-align: left;
+
+	i.material-symbols-outlined {
+		font-size: 1.125rem;
+		font-style: normal;
+		color: inherit;
+	}
+
+	&:hover {
+		background-color: var(--bg-light);
+	}
+}
+
+.track-title-link {
+	text-decoration: underline;
+	text-underline-offset: 0.16em;
+}
+
+.track-action:focus-visible, .track-title-link:focus-visible, .search-track-select:focus-visible {
+	outline: 0.125rem solid var(--text);
+	outline-offset: -0.125rem;
+}
+
+#controller-track-actions:empty, #now-playing-track-actions:empty {
+	display: none;
+}
+
 /* Main Grid */
 .main-grid-container {
 	display: grid;
@@ -1211,8 +1258,9 @@ dialog {
 .spotify-action:disabled, #spotify-import-dialog .btn:disabled { opacity: 0.5; cursor: default; }
 .playlist-more[type="button"] { padding: 0; background: transparent; border: 0; }
 .context-menu.playlist-context-menu { position: fixed; max-width: calc(100vw - 1rem); }
-.context-menu #context-playlist-sync { border: 0; background: transparent; font-size: 0.875rem; }
-.context-menu #context-playlist-sync:hover, .context-menu #context-playlist-sync:focus-visible { background: var(--bg); }
+.context-menu #context-playlist-sync, .context-menu #context-copy-link { border: 0; background: transparent; font-size: 0.875rem; }
+.context-menu #context-playlist-sync:hover, .context-menu #context-playlist-sync:focus-visible,
+.context-menu #context-copy-link:hover, .context-menu #context-copy-link:focus-visible { background: var(--bg); }
 
 .main-container [data-type="user-playlist"] .track-header {
 	gap: 0.75rem;

@@ -82,6 +82,14 @@ function dashboard(t) {
         input.dispatchEvent(new Event("input"))
     }
     const enter = () => input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }))
+    const activateResult = ({ trackAction = false } = {}) => {
+        const event = new Event("click", { cancelable: true })
+        Object.defineProperty(event, "target", {
+            value: { closest: selector => selector === ".track-actions" ? trackAction || null : rows[0] },
+        })
+        elements["search-result-tracks"].dispatchEvent(event)
+        return event
+    }
     const document = Object.assign(new EventTarget(), {
             getElementById: id => {
                 if (id === "playlist-page-203" || id === "playlist-page-200") return playlistPage
@@ -104,6 +112,7 @@ function dashboard(t) {
         performance: { now: () => Date.now() },
         localeTexts: {
             ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
+            trackActions: { youtube: "Open on YouTube", copySong: "Copy artist and title" },
             search: { results: "Results", loading: "Searching", empty: "No tracks", sourceError: "{0}: {1}",
                 queueUnconfirmed: "Check the queue before retrying.", queueBusy: "Wait for the current track.",
                 errors: { SEARCH_TIMEOUT: "Retry" } },
@@ -136,7 +145,7 @@ function dashboard(t) {
         return event
     }
     return {
-        player, requests, query, enter, submit: () => submit.dispatchEvent(new Event("click")), rows, result,
+        player, requests, query, enter, submit: () => submit.dispatchEvent(new Event("click")), rows, result, activateResult,
         dialogs, search, toasts, refreshedPlaylists, playlistPage: () => playlistPage, activeMenu: () => activeMenuItem,
         searchMessage: () => elements["search-message"].textContent, searchValue: () => input.value,
         addAll: () => elements["add-all-tracks-btn"].click(), drag, openModal: () => { activeModal = true },
@@ -149,6 +158,20 @@ function dashboard(t) {
         },
     }
 }
+
+test("an action next to a search result leaves the search and queue alone", t => {
+    const { activateResult, requests, query, enter, result, searchValue } = dashboard(t)
+    query("Artist and title")
+    enter()
+    result({ tracks: ["Result one"] })
+    const activation = activateResult({ trackAction: true })
+    assert.equal(activation.defaultPrevented, false, "the external link keeps native navigation")
+    assert.equal(requests.filter(request => request.op === "addTracks").length, 0)
+    assert.equal(searchValue(), "Artist and title")
+    activateResult()
+    const queueRequest = requests.find(request => request.op === "addTracks")
+    assert.deepEqual(Array.from(queueRequest.tracks), ["Result one"])
+})
 
 test("auto-suggest sends only the settled GTA 6 query across ordinary typing pauses", t => {
     const { requests, query } = dashboard(t)

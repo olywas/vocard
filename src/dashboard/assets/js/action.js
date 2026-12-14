@@ -260,6 +260,7 @@ function buildTrackCardHtml(track) {
             <p class="title">${escapeHtml(track.title)}</p>
             <p class="description">${escapeHtml(track.author)}</p>
         </div>
+        ${track.playOnClick ? "" : trackActionsHtml(track)}
     </div>`
 }
 
@@ -288,6 +289,7 @@ function buildQueueTrackHtml(track) {
                 <p class="description">${escapeHtml(track.author)}</p>
             </div>
         </div>
+        ${trackActionsHtml(track)}
         <span class="material-symbols-outlined clickable">more_horiz</span>
     </div>`
 }
@@ -764,6 +766,12 @@ $(document).ready(function () {
 
     $(document).on("click", function (e) {
         const $target = $(e.target)
+        if ($target.closest(".track-actions, .track-source-link").length) {
+            const copy = e.target.closest("[data-copy-song]")
+            if (copy) copyTrackText(player, copy.dataset.copySong, localeTexts.trackActions.songCopied)
+            removeContextMenu()
+            return
+        }
         const $botSelection = $target.closest(".bot-selection")
         if (!$botSelection.length) player.setBotOptionsExpanded(false)
 
@@ -1454,16 +1462,7 @@ $(document).ready(function () {
                 }
                 break
             case "context-copy-link":
-                let text
-                if (options?.selectedtrackid) {
-                    const track = decode(options.selectedtrackid)
-                    text = track?.uri
-                } else if (options?.selectedplaylisthref) {
-                    text = options?.selectedplaylisthref
-                }
-                navigator.clipboard.writeText(text)
-                player.tm.showToast("success", localeTexts.copyLink)
-                return
+                return copyTrackText(player, options?.copyLink, localeTexts.copyLink)
             case "context-playlist-play-shuffle":
                 var $playlistContainer = $(`#playlist-page-${options.selectedplaylistid}`)
                 if ($playlistContainer.length) {
@@ -1598,6 +1597,7 @@ $(document).ready(function () {
 
     $(document).on("contextmenu", function (e) {
         const $target = $(e.target)
+        if ($target.closest(".track-actions, .track-source-link").length) return
         let options = {}
         let menuItems = []
 
@@ -1668,6 +1668,7 @@ $(document).ready(function () {
     })
 
     function buildContextMenu(event, buttonNames, options) {
+        const copyLink = buttonNames.includes("copyLink") ? contextCopyLink(options) : ""
         const buttonActions = {
             playNow: createActionElement("play_arrow", localeTexts.context.playNow, "context-play-now"),
             playNext: createActionElement("redo", localeTexts.context.playNext, "context-play-next"),
@@ -1682,7 +1683,10 @@ $(document).ready(function () {
                 "context-move-bottom",
                 options.selectedTrackId === player.queue.at(-1)?.trackId || !player.isDJ
             ),
-            copyLink: createActionElement("content_copy", localeTexts.context.copyLink, "context-copy-link"),
+            copyLink: copyLink ? `<button type="button" class="row" id="context-copy-link">
+                <span class="material-symbols-outlined filled" aria-hidden="true">content_copy</span>
+                ${escapeHtml(localeTexts.context.copyLink)}
+            </button>` : "",
             getRecommendation: createActionElement("thumb_up", localeTexts.context.recommendation, "context-get-recommendation"),
             getLyrics: createActionElement("lyrics", localeTexts.context.getLyrics, "context-get-lyrics"),
             playlistShuffle: createActionElement("shuffle", localeTexts.context.playShuffle, "context-playlist-play-shuffle"),
@@ -1705,7 +1709,16 @@ $(document).ready(function () {
             }
         })
 
-        showContextMenu(event, contextMenuHtml, options)
+        showContextMenu(event, contextMenuHtml, { ...options, copyLink })
+    }
+
+    function contextCopyLink({ selectedTrackId, selectedplaylisthref }) {
+        if (!selectedTrackId) return webUrl(selectedplaylisthref)
+        try {
+            return copyableTrackUrl(decode(selectedTrackId))
+        } catch {
+            return ""
+        }
     }
 
     function createActionElement(icon, text, id, isBlocked = false, isAlert = false) {
@@ -1798,7 +1811,7 @@ $(document).ready(function () {
         // Add data attributes from options
         if (options && typeof options === "object") {
             Object.entries(options).forEach(([key, value]) => {
-                if (key === "searchInput") contextMenu.data(key, value)
+                if (key === "searchInput" || key === "copyLink") contextMenu.data(key, value)
                 else contextMenu.attr(`data-${key}`, value)
             })
         }

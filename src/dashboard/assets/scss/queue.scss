@@ -149,6 +149,7 @@
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 0.25rem;
             overflow: hidden;
             transition: opacity 0.1s ease-in-out;
             padding: 0.625rem 0.875rem;
@@ -172,7 +173,8 @@
                 }
             }
             .left {
-                min-width: 90%;
+                flex: 1;
+                min-width: 0;
                 display: flex;
                 align-items: center;
                 gap: 0.9375rem;
@@ -241,6 +243,9 @@
                 }
             }
         }
+        .track-actions {
+            flex-shrink: 0;
+        }
         span {
             opacity: 0;
         }
@@ -248,6 +253,44 @@
             display: flex;
             flex-direction: column;
         }
+    }
+
+    #radio-recent-section[hidden] {
+        display: none;
+    }
+
+    .radio-recent-hint {
+        padding-inline: 0.875rem;
+        color: var(--text-muted);
+    }
+
+    .radio-recent-song {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.5rem 0.875rem;
+
+        .track-info {
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+
+        .track-title-link {
+            display: inline-block;
+            padding-block: 0.1875rem;
+            font-size: 0.875rem;
+        }
+    }
+
+    #now-playing-link-hint {
+        white-space: normal;
+    }
+
+    #now-playing-radio-status {
+        padding-inline: 0.875rem;
+        color: var(--text-muted);
+        overflow-wrap: anywhere;
     }
     .autoplay-btn {
         display: flex;

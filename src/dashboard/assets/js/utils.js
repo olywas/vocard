@@ -44,6 +44,87 @@ function imageUrl(value, fallback = "") {
     return webUrl(value) || fallback;
 }
 
+function originalTrackLink(track) {
+    const id = track?.identifier;
+    if (typeof id !== "string") return null;
+    const source = String(track.source ?? "").toLowerCase().replace(/[-_ ]/g, "");
+    if (source === "spotify" && id.length === 22 && !/[^A-Za-z0-9]/.test(id)) {
+        return { href: `https://open.spotify.com/track/${id}`, label: localeTexts.trackActions.spotify };
+    }
+    if (["youtube", "youtubemusic", "ytmusic"].includes(source) && id.length === 11 && !/[^A-Za-z0-9_-]/.test(id)) {
+        return { href: `https://www.youtube.com/watch?v=${id}`, label: localeTexts.trackActions.youtube };
+    }
+    return null;
+}
+
+function copyableTrackUrl(track) {
+    const original = originalTrackLink(track);
+    if (original) return original.href;
+    if (track?.source !== "soundcloud" || typeof track.uri !== "string") return "";
+    try {
+        const url = new URL(track.uri);
+        if (url.protocol !== "https:" || url.port || url.username || url.password ||
+            !["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"].includes(url.hostname)) return "";
+        const permalink = /^\/([a-z0-9_-]+)\/([a-z0-9_.-]+)\/?$/i.exec(url.pathname);
+        if (!permalink || /^(discover|search|stream|redirect|you|pages|settings)$/i.test(permalink[1]) ||
+            /^(tracks|sets|likes|reposts|albums|popular-tracks|spotlight)$/i.test(permalink[2])) return "";
+        return `https://soundcloud.com/${permalink[1]}/${permalink[2]}`;
+    } catch {
+        return "";
+    }
+}
+
+function radioSongLink(song) {
+    const url = new URL("https://www.youtube.com/results");
+    url.searchParams.set("search_query", `${song.artist} ${song.title}`);
+    return { href: url.href, label: localeTexts.trackActions.radioSearch };
+}
+
+function trackLinkHtml(link, text = "") {
+    if (!link) return "";
+    const icon = '<i class="material-symbols-outlined" aria-hidden="true">open_in_new</i>';
+    const label = escapeHtml(link.label);
+    if (text) {
+        return `<a class="track-source-link track-title-link" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${escapeHtml(text)} · ${label}">${escapeHtml(text)}</a>`;
+    }
+    return `<a class="track-source-link track-action" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">${icon}</a>`;
+}
+
+function trackActionsHtml(track, radioSong, { includeLink = true } = {}) {
+    const httpStream = track?.source === "http" && track.isStream;
+    const artist = radioSong?.artist ?? (httpStream ? "" : track?.author);
+    const title = radioSong?.title ?? track?.title;
+    const name = artist?.trim() && title?.trim() ? `${artist.trim()} – ${title.trim()}` : "";
+    const link = includeLink ? trackLinkHtml(originalTrackLink(track)) : "";
+    const label = name ? escapeHtml(localeTexts.trackActions.copySong) : "";
+    const copy = name ? `<button type="button" class="track-copy-song track-action" data-copy-song="${escapeHtml(name)}" title="${label}" aria-label="${label}">
+        <i class="material-symbols-outlined" aria-hidden="true">content_copy</i>
+    </button>` : "";
+    return link || copy ? `<div class="track-actions">${link}${copy}</div>` : "";
+}
+
+async function copyTrackText(player, value, success) {
+    const clipboard = globalThis.navigator?.clipboard;
+    let code = !value ? "DASHBOARD_CLIPBOARD_EMPTY" : !clipboard?.writeText ? "DASHBOARD_CLIPBOARD_UNAVAILABLE" : "";
+    if (!code) {
+        try {
+            await clipboard.writeText(value);
+        } catch {
+            code = "DASHBOARD_CLIPBOARD_WRITE_FAILED";
+        }
+    }
+    if (!code) {
+        player.tm.showToast("success", success);
+        return;
+    }
+    const reference = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    console.warn(code, {
+        reference, time: new Date().toISOString(), version: document.documentElement?.dataset.version,
+        component: "dashboard", operation: "clipboard.writeText",
+    });
+    player.tm.showToast("error", `${localeTexts.trackActions.copyFailed} (${code} · ${reference})`);
+}
+
 function msToReadableTime(ms) {
     let totalSeconds = Math.floor(ms / 1000);
 

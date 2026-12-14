@@ -19,19 +19,22 @@ function searchTrackRow(track) {
     const source = SEARCH_SOURCES.get(track.source);
     const label = source?.label ?? (track.source && track.source !== "http" ? track.source : localeTexts.search.link);
     const badge = `<span class="search-track-source" data-source="${source?.color ?? ""}">${escapeHtml(label)}</span>`;
-    return `<button type="button" class="track-row">
-        <span class="left">
-            <img src="${escapeHtml(imageUrl(track.artworkUrl, "/static/img/notFound.png"))}" alt="">
-            <span class="track-info">
-                <span class="title">${escapeHtml(track.title)}</span>
-                <span class="description">${escapeHtml(track.author)}</span>
+    return `<div class="track-row">
+        <button type="button" class="search-track-select">
+            <span class="left">
+                <img src="${escapeHtml(imageUrl(track.artworkUrl, "/static/img/notFound.png"))}" alt="">
+                <span class="track-info">
+                    <span class="title">${escapeHtml(track.title)}</span>
+                    <span class="description">${escapeHtml(track.author)}</span>
+                </span>
             </span>
-        </span>
-        <span class="search-track-details">
-            ${badge}
-            <span>${track.isStream ? escapeHtml(localeTexts.live) : msToReadableTime(track.length)}</span>
-        </span>
-    </button>`;
+            <span class="search-track-details">
+                ${badge}
+                <span>${track.isStream ? escapeHtml(localeTexts.live) : msToReadableTime(track.length)}</span>
+            </span>
+        </button>
+        ${trackActionsHtml(track)}
+    </div>`;
 }
 
 function spotifyTrackLink(query) {
@@ -85,6 +88,7 @@ class DashboardSearch {
         submit.addEventListener("click", () => this.search());
         close.addEventListener("click", () => this.close());
         results.addEventListener("click", event => {
+            if (event.target.closest(".track-actions")) return;
             const row = event.target.closest(".track-row");
             if (!row) return;
             const track = this.player.searchList[Array.prototype.indexOf.call(results.children, row)];

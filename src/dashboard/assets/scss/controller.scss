@@ -44,6 +44,9 @@
 				overflow: hidden;
 			}
 		}
+		.track-info:has(#controller-track-actions:not(:empty)) {
+			gap: 0.175rem;
+		}
 	}
 	.btn {
 		position: relative;
@@ -242,6 +245,20 @@
 			font-size: 1rem;
 		}
 	}
+	#control-info {
+		gap: 0.375rem;
+		.track-info {
+			align-items: flex-start;
+			flex: 1;
+			min-width: 0;
+		}
+		img {
+			flex-shrink: 0;
+		}
+		&.radio-song-playing #controller-description {
+			display: block !important;
+		}
+	}
 }
 
 @media (max-width: 480px) {
@@ -262,5 +279,9 @@
 	.left.important img {
 		width: 1.5rem;
 		height: 1.5rem;
+	}
+	#controller-track-actions .track-action {
+		min-width: 1.5rem;
+		min-height: 1.5rem;
 	}
 }

@@ -135,6 +135,33 @@ msgstr "Zaakceptuj"
 msgid "Link copied to clipboard"
 msgstr "Skopiowano link do schowka."
 
+msgid "Open on YouTube"
+msgstr "Otwórz w YouTube"
+
+msgid "Open on Spotify"
+msgstr "Otwórz w Spotify"
+
+msgid "Search on YouTube"
+msgstr "Wyszukaj w YouTube"
+
+msgid "Copy artist and title"
+msgstr "Skopiuj wykonawcę i tytuł"
+
+msgid "Artist and title copied to clipboard"
+msgstr "Skopiowano wykonawcę i tytuł"
+
+msgid "Could not copy to the clipboard. Check browser permissions and try again."
+msgstr "Nie udało się skopiować do schowka. Sprawdź uprawnienia przeglądarki i spróbuj ponownie."
+
+msgid "Recently on the radio"
+msgstr "Ostatnio w radiu"
+
+msgid "Song titles open a YouTube search."
+msgstr "Kliknij tytuł, aby wyszukać utwór w YouTube."
+
+msgid "Radio song information unavailable. Playback continues. Retrying automatically."
+msgstr "Nie udało się pobrać informacji o utworze. Radio gra dalej i ponowimy próbę automatycznie."
+
 #: templates/index.html:48
 #, python-brace-format
 msgid "Added {0} into the queue."
