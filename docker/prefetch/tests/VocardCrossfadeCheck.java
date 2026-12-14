@@ -1,0 +1,365 @@
+package vocard.prefetch;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sedmelluq.discord.lavaplayer.natives.opus.OpusDecoder;
+import com.sedmelluq.discord.lavaplayer.natives.opus.OpusEncoder;
+import com.sedmelluq.discord.lavaplayer.player.AudioPlayer;
+import com.sedmelluq.discord.lavaplayer.player.AudioPlayerManager;
+import com.sedmelluq.discord.lavaplayer.player.DefaultAudioPlayerManager;
+import com.sedmelluq.discord.lavaplayer.player.event.TrackEndEvent;
+import com.sedmelluq.discord.lavaplayer.source.AudioSourceManager;
+import com.sedmelluq.discord.lavaplayer.tools.io.MessageOutput;
+import com.sedmelluq.discord.lavaplayer.track.AudioItem;
+import com.sedmelluq.discord.lavaplayer.track.AudioReference;
+import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
+import com.sedmelluq.discord.lavaplayer.track.AudioTrackEndReason;
+import com.sedmelluq.discord.lavaplayer.track.AudioTrackInfo;
+import com.sedmelluq.discord.lavaplayer.track.BaseAudioTrack;
+import com.sedmelluq.discord.lavaplayer.track.playback.ImmutableAudioFrame;
+import com.sedmelluq.discord.lavaplayer.track.playback.LocalAudioTrackExecutor;
+import com.sedmelluq.discord.lavaplayer.track.playback.MutableAudioFrame;
+import dev.arbjerg.lavalink.api.IPlayer;
+import dev.arbjerg.lavalink.api.ISocketContext;
+import dev.arbjerg.lavalink.api.ISocketServer;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.ShortBuffer;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import kotlinx.serialization.json.Json;
+import org.springframework.http.ResponseEntity;
+
+import static com.sedmelluq.discord.lavaplayer.format.StandardAudioDataFormats.DISCORD_OPUS;
+
+public final class VocardCrossfadeCheck {
+    private static final int RATE = 48_000;
+    private static final int SAMPLES = 960;
+    private static final int FIRST = 400;
+    private static final int SECOND = 1_000;
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final HttpServletRequest LOCAL = stub(HttpServletRequest.class,
+        method -> method.equals("getRemoteAddr") ? "127.0.0.1" : null);
+    private static final HttpServletRequest EXTERNAL = stub(HttpServletRequest.class,
+        method -> method.equals("getRemoteAddr") ? "192.0.2.1" : null);
+
+    public static void main(String[] args) throws Exception {
+        var source = new Fixtures();
+        try (var test = new Harness(source)) {
+            signalAndAdoption(test);
+        }
+        try (var test = new Harness(source)) {
+            cancelAtEnd(test);
+        }
+        try (var test = new Harness(source)) {
+            validationAndCancellation(test);
+        }
+        try (var test = new Harness(source)) {
+            adoptIncomingEnd(test);
+        }
+        System.out.println("Crossfade Opus signal, 10 ms control, continuity, end and cancellation checks passed.");
+    }
+
+    private static void signalAndAdoption(Harness test) throws Exception {
+        test.player.setFilterFactory((track, format, output) -> List.of());
+        AudioTrack outgoing = test.start("a");
+        long start = outgoing.getPosition();
+        test.begin("b", 1010);
+        require(number(test.status(), "elapsedMs") == 0, "Polling advanced the mixer without an audio packet");
+        AudioTrack successor = test.track("b", "B");
+        try (var decoder = new Decode()) {
+            for (int index = 0; index < 51; index++) {
+                test.provide();
+                decoder.accept(test.frame.getData());
+                if (index == 11) {
+                    test.player.setFilterFactory((track, format, output) -> List.of());
+                }
+                if (index == 24) {
+                    require(phase(test.post("b", 1010, "A", LOCAL)).equals("mix"), "POST restarted the mix");
+                    require(number(test.status(), "elapsedMs") == 500, "Clock did not follow 25 output packets");
+                    double first = decoder.level(FIRST);
+                    double second = decoder.level(SECOND);
+                    require(first > 4_000 && second > 4_000 && Math.abs(first - second) < 1_800,
+                        "Expected both tones at equal power in the middle: " + first + " / " + second);
+                    System.out.printf(java.util.Locale.ROOT, "Midpoint amplitudes: A %.1f, B %.1f%n", first, second);
+                }
+            }
+            require(outgoing.getPosition() == start + 1020, "A did not continue from its live playhead");
+            Map<?, ?> complete = body(test.status());
+            require("complete".equals(complete.get("phase")) && ((Number) complete.get("elapsedMs")).intValue() == 1010,
+                "A 1010 ms transition did not complete at the requested precision");
+            test.provide();
+            long before = number(test.status(), "positionMs");
+            require(before >= 1000, "B did not advance before adoption");
+            require(test.player.startTrack(successor, false), "Standard track update rejected B");
+            require(test.player.getPlayingTrack() != successor && test.player.getPlayingTrack().getPosition() == before,
+                "The update restarted B instead of adopting its running executor");
+            test.provide();
+            require(test.frame.getTimecode() == before + 20, "The first adopted packet jumped or repeated");
+            decoder.accept(test.frame.getData());
+            require(decoder.level(SECOND) > 5_000 && decoder.level(FIRST) < 400,
+                "Adopted output did not continue cleanly with B");
+            AudioTrack adopted = test.player.getPlayingTrack();
+            require(test.player.startTrack(test.track("b", "B"), false) && test.player.getPlayingTrack() == adopted,
+                "Retrying the PATCH restarted B");
+            require(test.ends.equals(List.of(AudioTrackEndReason.REPLACED)), "A ended twice or independently of adoption");
+        }
+    }
+
+    private static void cancelAtEnd(Harness test) throws Exception {
+        test.start("near-end");
+        test.begin("b", 1000);
+        for (int index = 0; index < 50; index++) {
+            test.provide();
+        }
+        require(phase(test.status()).equals("complete") && test.ends.isEmpty(),
+            "Natural end of A interrupted the transition while B still had audio");
+        require(test.delete("A").getStatusCode().value() == 204, "Cancellation failed after mix completion");
+        require(test.ends.equals(List.of(AudioTrackEndReason.FINISHED)), "Cancellation lost the natural end of A");
+        require(!test.player.provide(test.frame), "B leaked after a cancellation");
+    }
+
+    private static void validationAndCancellation(Harness test) throws Exception {
+        AudioTrack outgoing = test.start("a");
+        require(test.post("b", 1000, "B", LOCAL).getStatusCode().value() == 409, "Rejected neither stale nor foreign ID");
+        require(test.post("b", 1001, "A", LOCAL).getStatusCode().value() == 400, "Accepted sub-10 ms step");
+        require(test.post("b", 1000, "A", EXTERNAL).getStatusCode().value() == 403, "Accepted external access");
+        require(test.post("short-b", 1000, "A", LOCAL).getStatusCode().value() == 409, "Accepted a clip too short to adopt");
+        test.begin("b", 1000);
+        test.provide();
+        require(test.controller.cancel("test", 1, LOCAL).getStatusCode().value() == 204 && phase(test.status()).equals("mix"),
+            "Ordinary prefetch cancellation affected an active crossfade");
+        long before = outgoing.getPosition();
+        require(test.delete("B").getStatusCode().value() == 409 && phase(test.status()).equals("mix"),
+            "A stale cancellation affected the active transition");
+        require(test.delete("A").getStatusCode().value() == 204, "Original transition could not be cancelled");
+        test.provide();
+        require(outgoing == test.player.getPlayingTrack() && outgoing.getPosition() == before + 20,
+            "Cancelling the mix did not resume A from the current position");
+    }
+
+    private static void adoptIncomingEnd(Harness test) throws Exception {
+        test.start("a");
+        test.begin("barely-b", 1000);
+        for (int i = 0; i < 52; i++) {
+            test.provide();
+        }
+        require(!test.player.provide(test.frame), "A returned to output after B ended");
+        require(phase(test.status()).equals("complete"), "The end of B erased its completed handoff");
+        var decoded = test.track("barely-b", "B");
+        test.player.startTrack(decoded, false);
+        require(test.player.getPlayingTrack() != decoded, "A short B was restarted at adoption");
+        require(!test.player.provide(test.frame), "The ended B produced a second copy of its audio");
+        require(test.ends.equals(List.of(AudioTrackEndReason.REPLACED, AudioTrackEndReason.FINISHED)),
+            "B did not emit exactly one end event after adoption");
+    }
+
+    private static Map<?, ?> body(ResponseEntity<?> response) {
+        require(response.getStatusCode().is2xxSuccessful(), "Unexpected response " + response);
+        return (Map<?, ?>) response.getBody();
+    }
+
+    private static String phase(ResponseEntity<?> response) {
+        return (String) body(response).get("phase");
+    }
+
+    private static long number(ResponseEntity<?> response, String name) {
+        return ((Number) body(response).get(name)).longValue();
+    }
+
+    private static final class Harness implements AutoCloseable {
+        final TrackPrefetchPlugin plugin = new TrackPrefetchPlugin();
+        final DefaultAudioPlayerManager manager = new DefaultAudioPlayerManager();
+        final AudioPlayerManager wrapped = plugin.prefetchPlayerManagerConfiguration().configure(manager);
+        final AudioPlayer player = wrapped.createPlayer();
+        final MutableAudioFrame frame = new MutableAudioFrame(ByteBuffer.allocate(4_096));
+        final List<AudioTrackEndReason> ends = new ArrayList<>();
+        final Fixtures source;
+        final TrackPrefetchPlugin.PrepareController controller;
+
+        Harness(Fixtures source) {
+            this.source = source;
+            manager.registerSourceManager(source);
+            var socketPlayer = stub(IPlayer.class, method -> method.equals("getAudioPlayer") ? player : null);
+            var session = stub(ISocketContext.class, method -> switch (method) {
+                case "getPlayers" -> Map.of(1L, socketPlayer);
+                case "getState" -> ISocketContext.State.OPEN;
+                default -> null;
+            });
+            var server = stub(ISocketServer.class, method -> method.equals("getSessions") ? Map.of("test", session) : null);
+            controller = new TrackPrefetchPlugin.PrepareController(server, wrapped);
+            player.addListener(event -> {
+                if (event instanceof TrackEndEvent end) {
+                    ends.add(end.endReason);
+                }
+            });
+            Object capabilities = controller.capabilities(LOCAL).getBody();
+            require(capabilities instanceof Map<?, ?> flags && Boolean.TRUE.equals(flags.get("crossfade")),
+                "Missing crossfade capability");
+        }
+
+        AudioTrack track(String id, String token) {
+            AudioTrack track = source.track(id);
+            track.setUserData(Json.Default.parseToJsonElement("{\"playbackId\":\"" + token + "\"}"));
+            return track;
+        }
+
+        AudioTrack start(String id) throws InterruptedException {
+            AudioTrack outgoing = track(id, "A");
+            player.startTrack(outgoing, false);
+            provide();
+            return outgoing;
+        }
+
+        void provide() throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (!player.provide(frame)) {
+                require(System.nanoTime() < deadline, "Timed out waiting for an audio packet");
+                Thread.sleep(2);
+            }
+        }
+
+        void begin(String id, int duration) throws Exception {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            require(phase(post(id, duration, "A", LOCAL)).equals("preparing"), "First request did not prepare B");
+            while (phase(post(id, duration, "A", LOCAL)).equals("preparing")) {
+                require(System.nanoTime() < deadline, "B never became ready");
+                Thread.sleep(5);
+            }
+            require(phase(status()).equals("mix"), "Ready B never started mixing");
+        }
+
+        ResponseEntity<?> post(String id, int duration, String token, HttpServletRequest request) throws Exception {
+            var bytes = new ByteArrayOutputStream();
+            wrapped.encodeTrack(new MessageOutput(bytes), source.track(id));
+            var payload = JSON.createObjectNode().put("playbackId", token)
+                .put("encodedTrack", Base64.getEncoder().encodeToString(bytes.toByteArray()))
+                .put("volume", 100).put("durationMs", duration);
+            return controller.startCrossfade("test", 1L, payload, request);
+        }
+
+        ResponseEntity<?> status() throws Exception {
+            return controller.crossfadeStatus("test", 1L, "A", LOCAL);
+        }
+
+        ResponseEntity<?> delete(String token) throws Exception {
+            return controller.cancelCrossfade("test", 1L, token, LOCAL);
+        }
+
+        @Override
+        public void close() {
+            player.destroy();
+            plugin.close();
+            manager.shutdown();
+        }
+    }
+
+    private static final class Fixtures implements AudioSourceManager {
+        final byte[][] first = packets(FIRST);
+        final byte[][] second = packets(SECOND);
+
+        AudioTrack track(String id) {
+            int count = switch (id) {
+                case "near-end" -> 20;
+                case "short-b" -> 40;
+                case "barely-b" -> 52;
+                default -> 300;
+            };
+            var info = new AudioTrackInfo("Fixture " + id, "Synthetic", count * 20L, id, false, null);
+            return decodeTrack(info, null);
+        }
+
+        @Override public String getSourceName() { return "youtube"; }
+        @Override public AudioItem loadItem(AudioPlayerManager manager, AudioReference reference) { return null; }
+        @Override public boolean isTrackEncodable(AudioTrack track) { return true; }
+        @Override public void encodeTrack(AudioTrack track, DataOutput out) {}
+        @Override public AudioTrack decodeTrack(AudioTrackInfo info, DataInput in) {
+            return new BaseAudioTrack(info) {
+                int sequence;
+
+                @Override public AudioSourceManager getSourceManager() { return Fixtures.this; }
+                @Override public void process(LocalAudioTrackExecutor executor) {
+                    byte[][] data = info.identifier.endsWith("b") ? second : first;
+                    executor.executeProcessingLoop(() -> {
+                        while (sequence < info.length / 20) {
+                            executor.getAudioBuffer().consume(new ImmutableAudioFrame(sequence * 20L,
+                                data[sequence], 100, DISCORD_OPUS));
+                            sequence++;
+                        }
+                    }, seek -> sequence = (int) (seek / 20));
+                }
+            };
+        }
+        @Override public void shutdown() {}
+    }
+
+    private static byte[][] packets(int frequency) {
+        byte[][] packets = new byte[300][];
+        ShortBuffer pcm = samples();
+        var bytes = ByteBuffer.allocateDirect(4_096);
+        var encoder = new OpusEncoder(RATE, 2, 10);
+        try {
+            for (int packet = 0; packet < packets.length; packet++) {
+                pcm.clear();
+                for (int i = 0; i < SAMPLES; i++) {
+                    short value = (short) (12_000 * Math.sin(2 * Math.PI * frequency * i / RATE));
+                    pcm.put(value).put(value);
+                }
+                pcm.flip();
+                packets[packet] = new byte[encoder.encode(pcm, SAMPLES, bytes)];
+                bytes.get(packets[packet]);
+            }
+        } finally {
+            encoder.close();
+        }
+        return packets;
+    }
+
+    private static ShortBuffer samples() {
+        return ByteBuffer.allocateDirect(SAMPLES * 2 * Short.BYTES).order(ByteOrder.nativeOrder()).asShortBuffer();
+    }
+
+    private static final class Decode implements AutoCloseable {
+        final OpusDecoder decoder = new OpusDecoder(RATE, 2);
+        final ShortBuffer pcm = samples();
+        final ByteBuffer packet = ByteBuffer.allocateDirect(4_096);
+
+        void accept(byte[] bytes) {
+            packet.clear();
+            packet.put(bytes).flip();
+            require(decoder.decode(packet, pcm) == SAMPLES, "Output is not a 20 ms Discord frame");
+        }
+
+        double level(int frequency) {
+            double inPhase = 0;
+            double quadrature = 0;
+            for (int i = 0; i < SAMPLES; i++) {
+                double angle = 2 * Math.PI * frequency * i / RATE;
+                inPhase += pcm.get(i * 2) * Math.cos(angle);
+                quadrature += pcm.get(i * 2) * Math.sin(angle);
+            }
+            return Math.hypot(inPhase, quadrature) * 2 / SAMPLES;
+        }
+
+        @Override public void close() { decoder.close(); }
+    }
+
+    private static <T> T stub(Class<T> type, Function<String, Object> methods) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
+            (proxy, method, args) -> methods.apply(method.getName())));
+    }
+
+    private static void require(boolean condition, String reason) {
+        if (!condition) {
+            throw new AssertionError(reason);
+        }
+    }
+}

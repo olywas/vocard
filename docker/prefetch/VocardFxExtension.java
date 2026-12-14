@@ -31,7 +31,7 @@ public final class VocardFxExtension implements AudioFilterExtension {
     private static final Logger LOG = LoggerFactory.getLogger(VocardFxExtension.class);
     private static final int MAX_DURATION_MS = 5_000;
     static final int MAX_SOURCE_BRANCHES = 16;
-    private static final String VERSION = version();
+    static final String VERSION = version();
 
     @Override
     public String getName() {
