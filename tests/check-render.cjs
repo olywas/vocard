@@ -134,6 +134,39 @@ test("the link-copy menu keeps direct SoundCloud tracks and drops non-canonical 
         "https://soundcloud.com/redirect/elsewhere"]) assert.equal(soundCloud(uri), "", uri)
 })
 
+test("the link-copy menu retains the public pages for Bandcamp, Twitch, Vimeo and Nico", () => {
+    for (const [source, uri, canonical] of [
+        ["bandcamp", "https://the-artist.bandcamp.com/track/a-song/?from=search#details", "https://the-artist.bandcamp.com/track/a-song"],
+        ["twitch", "https://m.twitch.tv/music_channel?referrer=share", "https://www.twitch.tv/music_channel"],
+        ["vimeo", "https://vimeo.com/76979871?share=copy#t=10", "https://vimeo.com/76979871"],
+        ["vimeo", "https://player.vimeo.com/video/76979871?autoplay=1", "https://vimeo.com/76979871"],
+        ["nico", "https://nicovideo.jp/watch/nm12345/?from=share", "https://www.nicovideo.jp/watch/nm12345"],
+        ["niconico", "https://nico.ms/sm9?ref=share", "https://www.nicovideo.jp/watch/sm9"],
+    ]) assert.equal(api.copyableTrackUrl({ source, uri }), canonical, uri)
+})
+
+test("link copying excludes other sources, playback endpoints and secret-bearing path variants", () => {
+    for (const [source, uri] of [
+        ["http", "https://the-artist.bandcamp.com/track/a-song"],
+        ["vimeo", "https://the-artist.bandcamp.com/track/a-song"],
+        ["bandcamp", "https://the-artist.bandcamp.com.example.test/track/a-song"],
+        ["bandcamp", "https://www.bandcamp.com/track/a-song"],
+        ["bandcamp", "https://sub.the-artist.bandcamp.com/track/a-song"],
+        ["bandcamp", "https://the-artist.bandcamp.com/album/something"],
+        ["bandcamp", "https://t4.bcbits.com/stream/song/mp3"],
+        ["twitch", "https://www.twitch.tv/directory"],
+        ["twitch", "https://user@www.twitch.tv/music_channel"],
+        ["twitch", "https://usher.ttvnw.net/api/channel/hls/music_channel.m3u8"],
+        ["twitch", "https://www.twitch.tv/music_channel/stream.mp4"],
+        ["vimeo", "https://vimeo.com/76979871/a1b2c3d4e5"],
+        ["vimeo", "https://player.vimeo.com/video/76979871?h=a1b2c3d4e5"],
+        ["vimeo", "https://player.vimeo.com:8443/video/76979871"],
+        ["vimeo", "https://not-public.vimeo.com/76979871"],
+        ["nico", "https://www.nicovideo.jp/watch/sm9/video.mp4"],
+        ["niconico", "https://nico.ms/redirect?url=https://example.test/"],
+    ]) assert.equal(api.copyableTrackUrl({ source, uri }), "", uri)
+})
+
 test("clipboard confirms completed writes and reports rejected or unavailable access", async () => {
     const notices = []
     const writes = []

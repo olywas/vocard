@@ -60,17 +60,52 @@ function originalTrackLink(track) {
 function copyableTrackUrl(track) {
     const original = originalTrackLink(track);
     if (original) return original.href;
-    if (track?.source !== "soundcloud" || typeof track.uri !== "string") return "";
+    if (typeof track?.uri !== "string" || !/^https:\/\//i.test(track.uri) || /[\s\\]/.test(track.uri)) return "";
+    let url;
     try {
-        const url = new URL(track.uri);
-        if (url.protocol !== "https:" || url.port || url.username || url.password ||
-            !["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"].includes(url.hostname)) return "";
-        const permalink = /^\/([a-z0-9_-]+)\/([a-z0-9_.-]+)\/?$/i.exec(url.pathname);
-        if (!permalink || /^(discover|search|stream|redirect|you|pages|settings)$/i.test(permalink[1]) ||
-            /^(tracks|sets|likes|reposts|albums|popular-tracks|spotlight)$/i.test(permalink[2])) return "";
-        return `https://soundcloud.com/${permalink[1]}/${permalink[2]}`;
+        url = new URL(track.uri);
     } catch {
         return "";
+    }
+    if (url.port || url.username || url.password) return "";
+
+    const { hostname, pathname } = url;
+    switch (track.source) {
+        case "soundcloud": {
+            if (!["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"].includes(hostname)) return "";
+            const permalink = /^\/([a-z0-9_-]+)\/([a-z0-9_.-]+)\/?$/i.exec(pathname);
+            if (!permalink || /^(discover|search|stream|redirect|you|pages|settings)$/i.test(permalink[1]) ||
+                /^(tracks|sets|likes|reposts|albums|popular-tracks|spotlight)$/i.test(permalink[2])) return "";
+            return `https://soundcloud.com/${permalink[1]}/${permalink[2]}`;
+        }
+        case "bandcamp": {
+            if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.bandcamp\.com$/.test(hostname) ||
+                /^(www|api|daily|discover|help|s4|secure|support)\./.test(hostname)) return "";
+            const song = /^\/track\/([a-z0-9_-]+)\/?$/i.exec(pathname)?.[1];
+            return song ? `https://${hostname}/track/${song}` : "";
+        }
+        case "twitch": {
+            if (!["twitch.tv", "www.twitch.tv", "m.twitch.tv"].includes(hostname)) return "";
+            const channel = /^\/([a-z0-9_]{3,25})\/?$/i.exec(pathname)?.[1]?.toLowerCase();
+            if (!channel || /^(activate|collections|directory|downloads|embed|inventory|login|p|popout|products|redirect|search|settings|signup|store|subscriptions|turbo|videos|wallet)$/.test(channel)) return "";
+            return `https://www.twitch.tv/${channel}`;
+        }
+        case "vimeo": {
+            if (url.searchParams.has("h")) return "";
+            const id = hostname === "player.vimeo.com"
+                ? /^\/video\/([0-9]+)\/?$/.exec(pathname)?.[1]
+                : ["vimeo.com", "www.vimeo.com"].includes(hostname) && /^\/([0-9]+)\/?$/.exec(pathname)?.[1];
+            return id ? `https://vimeo.com/${id}` : "";
+        }
+        case "nico":
+        case "niconico": {
+            const id = hostname === "nico.ms"
+                ? /^\/((?:sm|nm|so)[0-9]+)\/?$/.exec(pathname)?.[1]
+                : ["nicovideo.jp", "www.nicovideo.jp"].includes(hostname) && /^\/watch\/((?:sm|nm|so)[0-9]+)\/?$/.exec(pathname)?.[1];
+            return id ? `https://www.nicovideo.jp/watch/${id}` : "";
+        }
+        default:
+            return "";
     }
 }
 
