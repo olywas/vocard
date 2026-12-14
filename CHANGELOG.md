@@ -1,5 +1,23 @@
 # Release notes / Zmiany w tym forku
 
+## 1.3.0-beta.2 · Unreleased / W przygotowaniu
+
+### English
+
+- Preview the overlap between the current and next track even with an empty queue. Turning automatic transitions off shows a cut. Starting a real mix still requires two eligible tracks.
+- Tempo and pitch have independent fade times from 0 to 5 seconds. Zero applies the change immediately.
+- Playlists and the Spotify import dialog now say “Add selected to queue” and show the selection count.
+- When the first eligible track is added to an empty queue during radio playback, Vocard can prepare it briefly. Skipping the station can reuse it without waiting for preparation. Stop still cancels it.
+- Audio charts now place Lavalink measurements at the end of their own sampling window. On Linux, the JSONL report includes CPU time, run queue wait, scheduling slices and the measurement interval for the UDP sender pool when available. These counters do not measure reception on Discord.
+
+### Polski
+
+- Podgląd pokazuje nakładanie obecnego i następnego utworu także przy pustej kolejce. Po wyłączeniu automatycznych przejść widać cięcie. Do uruchomienia miksu nadal potrzeba dwóch utworów, które można miksować.
+- Tempo i tonacja mają niezależne czasy płynnej zmiany od 0 do 5 sekund. Zero oznacza zmianę od razu.
+- Na playliście i przy imporcie ze Spotify przycisk „Dodaj zaznaczone do kolejki” pokazuje liczbę wybranych utworów.
+- Po dodaniu pierwszego utworu do pustej kolejki podczas słuchania radia Vocard może go wstępnie przygotować. Pominięcie stacji wykorzysta gotowy utwór, jeśli jest dostępny. Zatrzymanie odtwarzania nadal anuluje przygotowanie.
+- Wykresy przypisują pomiary Lavalinka do końca właściwego przedziału. W Linuksie raport JSONL zawiera dostępne pomiary czasu pracy i oczekiwania na procesor, liczby przydziałów procesora i długości pomiaru dla wątków wysyłających UDP. Dane te nie mierzą odbioru na Discordzie.
+
 ## 1.3.0-beta.1 · 2026-12-14
 
 ### English

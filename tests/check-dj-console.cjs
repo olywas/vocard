@@ -35,14 +35,13 @@ const dj = vm.runInNewContext(source + "\n" + playerSource + `\n;({
             distortion: "Distortion", lowpass: "Low-pass",
         } },
         dj: {
-            noTrack: "No track",
-            noNextTrack: "No upcoming track",
             overlapTime: "Overlap {0} s",
             overlapDuration: "Overlap duration",
             fadeOut: "Fade out {0} s",
             fadeIn: "Fade in {0} s",
             transitionDuration: "Transition duration",
             transitionQueue: "Add another track to the queue.",
+            transitionLive: "Play a track with a fixed duration to use transitions.",
             transitionOffset: "Queue a track that starts from the beginning.",
             transitionMixing: "Mixing tracks",
             transitionOverlap: "Mix power",
@@ -394,7 +393,8 @@ test("crossfade eligibility matches clipped tracks, tempo, and live slider chang
     next.endMs = 45_000
     assert.equal(deck.transitionReason(), "transitionClip")
     deck.render()
-    assert.equal(deck.nodes["envelope-in"].attrs.d, "")
+    assert.equal(deck.nodes["transition-now"].disabled, true)
+    assert.equal(deck.nodes.graph.dataset.mode, "cut")
     delete next.endMs
     deck.receive({ op: "trackUpdate", playbackId: "one-1", trackId: "one", currentEndMs: 42_000 })
     assert.equal(deck.transitionReason(), "transitionClip")
@@ -415,7 +415,7 @@ test("crossfade eligibility matches clipped tracks, tempo, and live slider chang
     assert.ok(!deck.nodes["transition-now"].hidden)
 })
 
-test("the collapsed graph explains the empty queue and accepts automatic settings", () => {
+test("the collapsed graph explains the empty queue and reopens with the automatic preview", () => {
     const messages = []
     const deck = makeTransitionDeck(messages)
     deck.nodes.graph.hidden = true
@@ -431,10 +431,9 @@ test("the collapsed graph explains the empty queue and accepts automatic setting
         assert.equal(messages[0].enabled, true)
         deck.nodes.graph.hidden = false
         deck.render()
-        assert.equal(deck.nodes["next-cover"].hidden, true)
-        assert.equal(deck.nodes["next-title"].textContent, "No upcoming track")
-        assert.equal(deck.nodes["envelope-in"].attrs.d, "")
-        assert.equal(deck.nodes["axis-end"].textContent, "60000 ms")
+        assert.equal(deck.nodes.graph.dataset.mode, "mix")
+        assert.match(deck.nodes["envelope-in"].attrs.d, / C/)
+        assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 8 s")
         assert.equal(deck.nodes.graph.dataset.phase, undefined)
     } finally { deck.writes.reset() }
 })
@@ -483,19 +482,30 @@ test("curve coordinates follow the rendered plot and meet at equal power", () =>
     }
 })
 
-test("a missing or blocked second track has no crossfade preview", () => {
+test("the crossfade preview follows its duration even on live radio with no queue", () => {
     const deck = makeTransitionDeck()
+    deck.player.currentTrack.isStream = true
+    deck.player.queue.pop()
     deck.update({enabled:true}, "initPlayer")
-    deck.player.queue[1].isStream = true
+    assert.equal(deck.transitionReason(), "transitionLive")
+    assert.equal(deck.nodes["transition-status"].textContent, "Play a track with a fixed duration to use transitions.")
+    assert.equal(deck.nodes["transition-now"].disabled, true)
+    assert.equal(deck.nodes.graph.dataset.mode, "mix")
+    const previousPath = deck.nodes["envelope-in"].attrs.d
+    assert.match(previousPath, / C/)
+    deck.previewDuration = 2.31
     deck.render()
-    assert.equal(deck.nodes.graph.dataset.mode, "single")
+    assert.notEqual(deck.nodes["envelope-in"].attrs.d, previousPath)
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 2,31 s")
+    assert.equal(deck.nodes.graph.dataset.phase, undefined)
+    deck.update({enabled:false})
+    assert.equal(deck.nodes.graph.dataset.mode, "cut")
     assert.equal(deck.nodes["mix-duration"].hidden, true)
-    assert.equal(deck.nodes["envelope-in"].attrs.d, "")
-    deck.player.queue[1].isStream = false
-    deck.player.repeat = "track"
-    deck.render()
-    assert.equal(deck.nodes.graph.dataset.mode, "single")
-    deck.player.repeat = "off"
+})
+
+test("a legacy server shows sequential fades in the preview even without a second track", () => {
+    const deck = makeTransitionDeck()
+    deck.player.queue.pop()
     deck.update({crossfade:false,enabled:true})
     assert.equal(deck.nodes.graph.dataset.mode, "sequential")
     assert.equal(deck.nodes["mix-duration"].hidden, true)
@@ -553,7 +563,7 @@ test("an active mix follows the engine when the next track loses preview eligibi
     assert.equal(deck.nodes.graph.props["--dj-playhead"], "50%")
     deck.receive({ op: "updateFilter", playbackTempo: 1.5,
         transition: { active: false, crossfade: true, enabled: true, duration: 8 } })
-    assert.equal(deck.nodes.graph.dataset.mode, "single")
+    assert.equal(deck.nodes.graph.dataset.mode, "mix")
 })
 
 test("legacy sequential transitions accept finite tracks without seeking support", () => {
@@ -581,13 +591,13 @@ test("a native transition reports the offset of the queued track while legacy al
     assert.equal(deck.canTransition(), true)
 })
 
-test("an idle player with queued tracks does not graph one as the current playback", () => {
+test("an idle player can preview the setting without starting a transition", () => {
     const deck = makeTransitionDeck()
     deck.receive({ op: "initPlayer", isPlaying: false, mixer: {},
         transition: { active: false, crossfade: true, duration: 4, enabled: true } })
     assert.equal(deck.nodes["transition-status"].textContent, "Play a track to start a transition.")
-    assert.equal(deck.nodes["current-cover"].hidden, true)
-    assert.equal(deck.nodes["graph-axis"].hidden, true)
+    assert.equal(deck.nodes["transition-now"].disabled, true)
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 4 s")
 })
 
 test("the playhead advances between server updates and reduced motion stops frame scheduling", () => {
@@ -639,21 +649,22 @@ test("a stale or stalled mix clock cannot silently advance the playhead", () => 
     assert.equal(typeof frame, "function")
 })
 
-test("server-selected target and outgoing track stay visible through the queue update", () => {
+test("the graph follows the engine phase while queue tracks change around a mix", () => {
     const deck = makeTransitionDeck()
     const selected = { trackId: "three", title: "Selected", length: 60_000 }
     deck.player.queue.push(selected)
-    deck.update({}, "initPlayer")
-    deck.update({ active: true, phase: "preparing", targetTrackId: "three", targetQueuePosition: 3 })
-    assert.equal(deck.nodes["next-title"].textContent, "Selected")
+    deck.update({ enabled: true }, "initPlayer")
+    deck.update({ active: true, enabled: true, phase: "preparing" })
+    assert.equal(deck.nodes["mix-duration"].hidden, true)
+    assert.equal(deck.nodes["transition-status"].textContent, "Preparing the next track…")
+    deck.player.queue.length = 0
+    deck.update({ active: true, phase: "mix", phaseDurationMs: 2000, elapsedMs: 1000 })
     deck.player.currentTrack = selected
-    deck.player.currentQueuePosition = 2
     deck.receive({ op: "trackUpdate", playbackId: "three-1", trackId: "three" })
-    assert.equal(deck.nodes["current-title"].textContent, "Original")
-    assert.equal(deck.nodes["next-title"].textContent, "Selected")
+    assert.equal(deck.nodes.graph.dataset.phase, "mix")
+    assert.equal(deck.nodes["mix-duration"].textContent, "Overlap 2 s")
     deck.update({})
-    assert.equal(deck.nodes["current-title"].textContent, "Selected")
-    assert.equal(deck.nodes["next-title"].textContent, "No upcoming track")
+    assert.equal(deck.nodes.graph.dataset.phase, undefined)
 })
 
 test("the manual button requires the current playback ID and sends it with the queued action", () => {
@@ -966,25 +977,6 @@ test("independent fade times migrate the previous shared preference and include 
     } finally { controls.deck.writes.reset() }
 })
 
-test("transition keeps the outgoing and incoming titles through handoff and releases the snapshot on cancel", () => {
-    const deck = makeDeck([])
-    const first = deck.currentTrack
-    const second = { trackId: "two", length: 10_000 }
-    const third = { trackId: "three", length: 10_000 }
-    deck.player.queue = [first, second, third]
-    deck.player.currentQueuePosition = 0
-    deck.transition = { duration: 4, active: true, phase: "out" }
-    assert.equal(deck.graphTracks().next, second)
-    deck.player.currentTrack = second
-    deck.player.currentQueuePosition = 1
-    deck.transition.phase = "in"
-    assert.equal(deck.graphTracks().current, first)
-    assert.equal(deck.graphTracks().next, second)
-    deck.transition.active = false
-    assert.equal(deck.graphTracks().current, second)
-    assert.equal(deck.graphTracks().next, third)
-})
-
 test("replacing an exclusive effect respects the longer fade without slowing unrelated changes", () => {
     const messages = []
     const { click, change, exitTime, deck } = bindEffectControls(messages, "swap")
@@ -1018,25 +1010,6 @@ test("short sequential fades keep the playhead at the handoff until the next pla
     deck.receive({ op: "trackUpdate", playbackId: "new", trackId: "two" })
     assert.equal(graph.dataset.phase, "in")
     assert.equal(graph.props["--dj-playhead"], "37.22%")
-})
-
-test("joining between fade-in and trackUpdate keeps the outgoing and incoming titles", () => {
-    const deck = makeDeck([])
-    const first = deck.currentTrack
-    const next = { trackId: "new", length: 60_000 }
-    deck.player.queue = [first, next]
-    deck.player.currentQueuePosition = 0
-    deck.transition = { duration: 2, active: true, phase: "in", playbackId: "new-playback" }
-    deck.playbackTrack = first
-    deck.playbackToken = "old-playback"
-    assert.equal(deck.graphTracks().current, first)
-    assert.equal(deck.graphTracks().next, next)
-    deck.player.currentTrack = next
-    deck.player.currentQueuePosition = 1
-    deck.playbackTrack = next
-    deck.playbackToken = "new-playback"
-    assert.equal(deck.graphTracks().current, first)
-    assert.equal(deck.graphTracks().next, next)
 })
 
 test("knob translates a sculpted group without losing its contour or editing neighbours", () => {

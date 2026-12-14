@@ -561,13 +561,17 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
     try:
         if action == "mixer":
             values = {key: data[key] for key in ("equalizer", "speed", "pitch") if key in data}
+            mixer_fades = {key: data[f"{key}FadeMs"] for key in ("speed", "pitch") if f"{key}FadeMs" in data}
             bands = values.get("equalizer", [])
             if (not values
                     or ("equalizer" in values and (type(bands) is not list or len(bands) != 15
                         or not all(_dj_number(gain, -0.25, 1) for gain in bands)))
                     or any(not _dj_number(values[key], 0.5, 2) for key in ("speed", "pitch") if key in values)):
                 return _dj_error("DJ_MIXER_INVALID", "mixer_values", member, reply)
-            await player.set_mixer(values, member, reply)
+            if any(key not in values or type(value) is not int or not 0 <= value <= MAX_EFFECT_FADE_MS
+                   for key, value in mixer_fades.items()):
+                return _dj_error("DJ_MIXER_INVALID", "mixer_fade_duration", member, reply)
+            await player.set_mixer(values, member, reply, mixer_fades=mixer_fades or None)
         elif action == "transition":
             enabled, duration = data.get("enabled"), data.get("duration")
             if (type(enabled) is not bool or not _dj_number(duration, 1, 12)

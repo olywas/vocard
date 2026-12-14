@@ -123,7 +123,9 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         audio, jvm = self.report_directories()
         await self.login()
         with patch.object(audio_live, "RELEASE", "1.1.9-beta.1"):
-            audio_live.write_sample({"quiet_max_ms": 229, "token": "private", "playing": True}, path=audio, jvm=jvm)
+            audio_live.write_sample({"quiet_max_ms": 229, "token": "private", "playing": True,
+                                     "sender_wait_ms": 72.771, "sender_slices": 50, "sender_tid": 1234},
+                                    path=audio, jvm=jvm)
         history = await self.client.get(AUDIO_REPORT, scheme="https")
         rows = (await history.get_json())["events"]
         self.assertEqual(len(rows), 1)
@@ -131,6 +133,9 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["event"], "AUDIO_LIVE")
         self.assertEqual(row["version"], "1.1.9-beta.1")
         self.assertEqual(row["quiet_max_ms"], 229)
+        self.assertEqual(row["sender_wait_ms"], 72.771)
+        self.assertEqual(row["sender_slices"], 50)
+        self.assertNotIn("sender_tid", row)
         self.assertNotIn("token", row)
         download = await self.client.get(AUDIO_DOWNLOAD, scheme="https")
         self.assertEqual(json.loads(await download.get_data()), row)

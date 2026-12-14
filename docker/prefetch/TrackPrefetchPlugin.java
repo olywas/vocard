@@ -60,6 +60,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import vocard.telemetry.AudioTelemetry;
 import static com.sedmelluq.discord.lavaplayer.format.StandardAudioDataFormats.DISCORD_OPUS;
 
@@ -74,6 +76,7 @@ public class TrackPrefetchPlugin {
     private static final int MIN_FRAMES = 10;
     private static final long START_TIMEOUT_MS = 5_000;
     private static final long EXPIRY_MS = 20_000;
+    private static final long RADIO_HANDOFF_TIMEOUT_MS = 2_500;
     private static final long ADOPTION_TIMEOUT_MS = 2_500;
     private static final long MIX_STALL_TIMEOUT_MS = 1_000;
     private static final VarHandle SHADOW_TRACK = shadowTrackHandle();
@@ -447,7 +450,8 @@ public class TrackPrefetchPlugin {
 
         private Preparation prepare(InternalAudioTrack track, int volume, boolean mixing) throws IOException {
             AudioPlayerOptions current = options;
-            if (pending.get() != null || current == null || getPlayingTrack() == null || isPaused() ||
+            AudioTrack outgoing = getPlayingTrack();
+            if (pending.get() != null || current == null || outgoing == null || isPaused() ||
                 getVolume() != volume || (!mixing && current.filterFactory.get() != null) || track.getPosition() != 0 ||
                 !track.isSeekable() || track.getInfo().isStream ||
                 !SOURCES.contains(track.getSourceManager().getSourceName()) ||
@@ -459,7 +463,9 @@ public class TrackPrefetchPlugin {
             if (bufferMs > MAX_BUFFER_MS || bufferMs < MIN_FRAMES * 20) {
                 return null;
             }
-            Preparation preparation = new Preparation(this, track, encode(track), volume, current, bufferMs);
+            String radio = !mixing && outgoing.getInfo().isStream && outgoing.getSourceManager() != null &&
+                "http".equals(outgoing.getSourceManager().getSourceName()) ? playbackId(outgoing.getUserData()) : null;
+            Preparation preparation = new Preparation(this, track, encode(track), volume, current, bufferMs, radio);
             if (!pending.compareAndSet(null, preparation)) {
                 return null;
             }
@@ -508,7 +514,7 @@ public class TrackPrefetchPlugin {
                 } else if (current.started && !current.complete() && current.outputAgeMs() >= MIX_STALL_TIMEOUT_MS) {
                     failCrossfade("CROSSFADE_OUTPUT_TIMEOUT", null);
                 }
-            } else if (preparation.ageMs() >= EXPIRY_MS ||
+            } else if (preparation.expired() ||
                 (preparation.ageMs() >= START_TIMEOUT_MS && !preparation.isReady())) {
                 cancel(preparation);
             }
@@ -802,12 +808,13 @@ public class TrackPrefetchPlugin {
         }
 
         private boolean canClaim(Preparation preparation, InternalAudioTrack candidate) {
-            if (candidate.getPosition() != 0 || isPaused() || preparation.ageMs() >= EXPIRY_MS ||
-                preparation.volume != getVolume() || options.filterFactory.get() != null ||
-                preparation.cancelled || preparation.failure != null || !preparation.isReady()) {
-                return false;
-            }
-            return sameTrack(preparation, candidate);
+            return candidate.getPosition() == 0 && canUse(preparation) && sameTrack(preparation, candidate);
+        }
+
+        private boolean canUse(Preparation preparation) {
+            return !isPaused() && !preparation.expired() && preparation.volume == getVolume() &&
+                options.filterFactory.get() == null && !preparation.cancelled && preparation.failure == null &&
+                preparation.isReady();
         }
 
         private boolean sameTrack(Preparation preparation, InternalAudioTrack candidate) {
@@ -1065,11 +1072,31 @@ public class TrackPrefetchPlugin {
             discardCrossfade(false);
             crossfadeFailure = null;
             adoptedCrossfade = null;
-            cancelOrdinaryPreparation();
+            if (!preserveRadioPreparation()) {
+                cancelOrdinaryPreparation();
+            }
             closeCrossfadeOutput();
             scratchOutput.reset();
             resetCrossfadeLeadIn();
             super.stopTrack();
+        }
+
+        private boolean preserveRadioPreparation() {
+            Preparation preparation = pending.get();
+            AudioTrack outgoing = getPlayingTrack();
+            if (preparation == null || preparation.player != this || preparation.radioPlayback == null ||
+                outgoing == null || !preparation.radioPlayback.equals(playbackId(outgoing.getUserData())) ||
+                !(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes)) {
+                return false;
+            }
+            HttpServletRequest request = attributes.getRequest();
+            // Only the authenticated, loopback player PATCH for this radio play may bridge STOPPED -> play.
+            if (!"PATCH".equals(request.getMethod()) || !PrepareController.isLoopback(request) ||
+                !preparation.radioPlayback.equals(request.getParameter("vocardPrefetchSkip")) || !canUse(preparation)) {
+                return false;
+            }
+            preparation.handoffDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(RADIO_HANDOFF_TIMEOUT_MS);
+            return true;
         }
 
         @Override
@@ -1184,24 +1211,31 @@ public class TrackPrefetchPlugin {
         final byte[] encoded;
         final int volume;
         final LocalAudioTrackExecutor executor;
+        final String radioPlayback;
         final long created = System.nanoTime();
+        long handoffDeadline;
         volatile boolean adopted;
         volatile boolean cancelled;
         volatile FriendlyException failure;
         private TrackStateListener listener;
 
         Preparation(PrefetchPlayer player, InternalAudioTrack track, byte[] encoded, int volume,
-                    AudioPlayerOptions options, int bufferMs) {
+                    AudioPlayerOptions options, int bufferMs, String radioPlayback) {
             this.player = player;
             this.track = track;
             this.encoded = encoded;
             this.volume = volume;
+            this.radioPlayback = radioPlayback;
             this.executor = new LocalAudioTrackExecutor(track, player.manager.getConfiguration(), options,
                 player.manager.upstream.isUsingSeekGhosting(), bufferMs);
         }
 
         long ageMs() {
             return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - created);
+        }
+
+        boolean expired() {
+            return ageMs() >= EXPIRY_MS || (handoffDeadline != 0 && System.nanoTime() - handoffDeadline >= 0);
         }
 
         boolean isReady() {

@@ -129,10 +129,69 @@ def _bot_metrics(node, now, voice_max_age_ms):
     return metrics
 
 
+class _SenderSchedule:
+    """Linux schedstat deltas across Lavalink's native UDP queue workers.
+
+    The comm field holds the first 15 bytes of QueueManagerPool-<n>. Sum
+    per-thread differences, never a lifetime total or a process-wide metric.
+    """
+    def __init__(self):
+        pid = os.getenv("VOCARD_LAVALINK_PID", "")
+        self.root = PROC / pid / "task" if len(pid) <= 10 and _number(pid) else None
+        self.workers = ()
+        self.refresh = 0
+        self.last = None
+
+    @staticmethod
+    def _sender(task):
+        return _resource_text(task, "comm").strip() == "QueueManagerPoo"
+
+    def sample(self, now, playing):
+        previous, self.last = self.last, None
+        if not playing or self.root is None:
+            return {}
+        if now >= self.refresh:
+            self.refresh = now + 5 * SECOND
+            try:
+                self.workers = tuple(sorted(task for task in self.root.iterdir() if self._sender(task)))
+            except OSError:
+                self.workers = ()
+            if self.workers:
+                self.refresh = now + 30 * SECOND
+        if not self.workers:
+            return {}
+        counters = {}
+        for task in self.workers:
+            if not self._sender(task):
+                self.refresh = 0
+                return {}
+            parts = _resource_text(task, "schedstat").split()
+            if len(parts) != 3 or any(len(p) > 20 or _number(p) is None for p in parts):
+                return {}
+            counters[task] = tuple(map(int, parts))
+        self.last = now, counters
+        if previous is None or previous[1].keys() != counters.keys():
+            return {}
+        then, before = previous
+        if not 0 < now - then <= 3 * SECOND:
+            return {}
+        totals = [0, 0, 0]
+        for task, values in counters.items():
+            for i, count in enumerate(values):
+                delta = count - before[task][i]
+                if delta < 0:
+                    return {}
+                totals[i] += delta
+        run, wait, slices = totals
+        return dict(sender_interval_ms=(now - then) / 1e6, sender_run_ms=run / 1e6,
+                    sender_wait_ms=wait / 1e6, sender_slices=slices)
+
+
 class _Sampler:
     def __init__(self, cadence):
         self.cadence = cadence
         self.system = None
+        self.sender = _SenderSchedule()
         self.version = os.getenv("VOCARD_RELEASE", "dev")
         self.next_warning = {}
         self.next_memory = 0
@@ -145,6 +204,7 @@ class _Sampler:
                 self.system = _SystemSampler(PROC_NET / "dev", _cgroup_path())
             now = monotonic_ns()
             metrics.update(self.system.sample(now))
+            metrics.update(self.sender.sample(now, metrics.get("playing")))
             if now >= self.next_memory:
                 self.next_memory = now + MEMORY_INTERVAL
                 detail = _memory_breakdown(self.system.cgroup)

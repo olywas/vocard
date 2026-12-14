@@ -114,8 +114,7 @@
                     syncSuccess: {{ _('Tracks after synchronization: {0}. Skipped: {1}.') | tojson }},
                     sync: {{ _('Synchronize now') | tojson }},
                     playlistActions: {{ _('Playlist actions') | tojson }},
-                    addSelected: {{ _('Add selected') | tojson }},
-                    addSelectedCount: {{ _('Add selected ({0})') | tojson }},
+                    addSelectedCount: {{ _('Add selected to queue ({0})') | tojson }},
                     queueSuccess: {{ _('Added to the queue: {0}. Skipped: {1}.') | tojson }},
                     close: {{ _('Close') | tojson }},
                     owner: {{ _('Spotify playlist owner') | tojson }},
@@ -294,8 +293,6 @@
                 },
                 dj: {
                     semitones: {{ _('st') | tojson }},
-                    noTrack: {{ _('No track') | tojson }},
-                    noNextTrack: {{ _('No upcoming track') | tojson }},
                     scratchUnavailable: {{ _('Scratch audio is unavailable. Allow sound in this browser and try again.') | tojson }},
                     fadeOut: {{ _('Fade out {0} s') | tojson }},
                     fadeIn: {{ _('Fade in {0} s') | tojson }},
@@ -387,7 +384,7 @@
                         <div id="spotify-import-tracks" class="spotify-import-tracks" role="group" aria-label="{{ _('Songs') }}"></div>
                     </div>
                     <div class="footer spotify-import-actions">
-                        <button id="spotify-import-queue-selected" class="btn playlist-selection-action" type="button" disabled>{{ _('Add selected') }}</button>
+                        <button id="spotify-import-queue-selected" class="btn playlist-selection-action" type="button" disabled>{{ _('Add selected to queue ({0})').format(0) }}</button>
                         <button id="spotify-import-queue-all" class="btn" type="button" disabled>{{ _('Add all to queue') }}</button>
                         <button id="spotify-import-save" class="btn" type="button" disabled>{{ _('Add to playlists') }}</button>
                         <button id="spotify-import-cancel" class="btn close" type="button">{{ _('Cancel') }}</button>

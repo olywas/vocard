@@ -125,6 +125,60 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         await self.change(type="reset")
         self.assertEqual(self.patches[-1]["filters"], {})
 
+    async def test_mixer_independent_ramps_keep_remaining_time_and_avoid_repeated_seeks(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        self.patches.clear()
+        with patch("voicelink.player.monotonic", create=True, return_value=100) as clock:
+            self.assertIsNone(await self.change(type="mixer", speed=1.2, speedFadeMs=1_000))
+            self.assertEqual(self.patches[-1], {"position": 12_000})
+            clock.return_value = 100.25
+            self.assertIsNone(await self.change(type="mixer", pitch=1.4, pitchFadeMs=2_000))
+            ramp = self.patches[-1]["filters"]["pluginFilters"]["vocardFx"]
+            self.assertEqual(ramp["speedDurationMs"], 750)
+            self.assertEqual(ramp["pitchDurationMs"], 2_000)
+            self.assertAlmostEqual(ramp["from"]["timescale"]["speed"], 1.03125)
+            self.assertEqual(ramp["to"]["timescale"], {"speed": 1.2, "pitch": 1.4, "rate": 1})
+            clock.return_value = 100.5
+            self.assertIsNone(await self.change(type="mixer", speed=1, speedFadeMs=0))
+            ramp = self.patches[-1]["filters"]["pluginFilters"]["vocardFx"]
+            self.assertEqual(ramp["speedDurationMs"], 0)
+            self.assertEqual(ramp["pitchDurationMs"], 1_750)
+            self.assertEqual(ramp["to"]["timescale"]["speed"], 1)
+        self.assertEqual(sum("position" in request for request in self.patches), 1)
+
+    async def test_mixer_rejects_bad_or_orphaned_fade_durations(self):
+        for values in ({"speed": 1.1, "speedFadeMs": n} for n in (-1, 5_001, True, 10.1, "500")):
+            with self.assertLogs(level="WARNING"):
+                result = await self.change(type="mixer", **values)
+            self.assertIn("DJ_MIXER_INVALID", result["msg"])
+        with self.assertLogs(level="WARNING"):
+            result = await self.change(type="mixer", pitch=0.8, speedFadeMs=500)
+        self.assertIn("DJ_MIXER_INVALID", result["msg"])
+        self.assertEqual(self.patches, [])
+
+    async def test_effect_timing_does_not_replace_independent_mixer_ramps(self):
+        await self.start_queue(live=True, with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        self.patches.clear()
+        with patch("voicelink.player.monotonic", create=True, return_value=100) as clock:
+            await self.change(type="mixer", speed=1.2, speedFadeMs=1_000, pitch=1.4, pitchFadeMs=2_000)
+            clock.return_value = 100.25
+            await self.change(type="add", tag="rotation", fadeMs=500)
+            ramp = self.patches[-1]["filters"]["pluginFilters"]["vocardFx"]
+            self.assertEqual(ramp["durationMs"], 500)
+            self.assertEqual(ramp["speedDurationMs"], 750)
+            self.assertEqual(ramp["pitchDurationMs"], 1_750)
+            self.assertEqual(ramp["to"]["rotation"], {"rotationHz": 5})
+            clock.return_value = 100.5
+            await self.change(type="resetEffects", fadeMs=0)
+            ramp = self.patches[-1]["filters"]["pluginFilters"]["vocardFx"]
+            self.assertEqual(ramp["durationMs"], 0)
+            self.assertEqual(ramp["speedDurationMs"], 500)
+            self.assertEqual(ramp["pitchDurationMs"], 1_500)
+            self.assertNotIn("rotation", ramp["to"])
+        self.assertEqual(sum("position" in request for request in self.patches), 0)
+
     async def test_effect_edits_while_paused_set_final_values_without_scheduling_a_fade(self):
         await self.start_queue(with_next=False)
         self.node.send.side_effect = self.confirm_filters

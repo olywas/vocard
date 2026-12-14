@@ -64,6 +64,8 @@ public final class VocardFxCheck {
             {"timescale":{"speed":0.9,"pitch":0.95,"rate":1.2}}
             """, 440, 502, 1.08);
         checkShortTrackFlush(extension);
+        checkIndependentTuning(extension);
+        checkTuningRetarget(extension);
         checkInterruptedFlush(extension);
         checkSlowTransitionDuration(extension);
         System.out.println("Vocard FX PCM transitions, final filters, seeks and flush OK");
@@ -399,6 +401,61 @@ public final class VocardFxCheck {
             require(output.flushes == 0, "Extension called flush on the outer Lavalink chain");
         } finally {
             filter.close();
+        }
+    }
+
+    private static void checkIndependentTuning(AudioFilterExtension extension) throws Exception {
+        var output = new Signal();
+        var configuration = Json.Default.parseToJsonElement("""
+            {"durationMs":2000,"speedDurationMs":0,"pitchDurationMs":2000,"tuning":true,
+             "from":{},"to":{"timescale":{"speed":1.25,"pitch":1.5}}}
+            """);
+        var filter = build(extension, configuration, output);
+        try {
+            tone(filter, 0, RATE);
+            closeTo(output.size, RATE / 1.25, RATE * 0.1, "Immediate tempo must apply before the pitch ramp ends");
+            double midway = frequency(output, 24_000, 32_000);
+            require(midway > 455 && midway < 588, "Pitch must ramp independently of tempo: " + midway);
+            tone(filter, RATE, RATE * 3);
+            closeTo(frequency(output, output.size - 24_000, output.size - 4_800), 660, 18,
+                "Pitch ramp must reach its independent target");
+        } finally {
+            filter.close();
+        }
+    }
+
+    private static void checkTuningRetarget(AudioFilterExtension extension) throws Exception {
+        var output = new Signal();
+        var test = new HotSwap(extension, Json.Default.parseToJsonElement("""
+            {"durationMs":0,"speedDurationMs":500,"pitchDurationMs":1500,"tuning":true,
+             "from":{},"to":{"timescale":{"speed":1.25,"pitch":1.5}}}
+            """), output);
+        try {
+            tone(test.pipeline, 0, RATE);
+            double midway = frequency(output, 24_000, 31_000);
+            require(midway > 485 && midway < 600, "Pitch completed with the shorter tempo ramp: " + midway);
+            test.change(Json.Default.parseToJsonElement("""
+                {"durationMs":0,"speedDurationMs":250,"pitchDurationMs":0,"tuning":true,
+                 "from":{"timescale":{"speed":1.25,"pitch":1.5}},"to":{"timescale":{"pitch":1.5}}}
+                """));
+            tone(test.pipeline, RATE, RATE / 2);
+            double stillRamping = frequency(output, 41_000, 49_000);
+            require(stillRamping > 550 && stillRamping < 645, "Retargeting tempo jumped to the target pitch: " + stillRamping);
+            int before = output.size;
+            tone(test.pipeline, RATE * 3 / 2, RATE * 2);
+            closeTo(output.size - before, RATE * 2, RATE * 0.1, "Tempo did not return to 1x");
+            closeTo(frequency(output, output.size - 24_000, output.size - 4_800), 660, 18,
+                "Pitch changed while tempo returned to 1x");
+            test.change(Json.Default.parseToJsonElement("""
+                {"durationMs":0,"speedDurationMs":0,"pitchDurationMs":0,"tuning":true,
+                 "from":{"timescale":{"pitch":1.5}},"to":{}}
+                """));
+            before = output.size;
+            tone(test.pipeline, RATE * 7 / 2, RATE);
+            closeTo(frequency(output, before + 4_800, before + 24_000), 440, 12,
+                "Zero-duration pitch reset left an audible ramp");
+        } finally {
+            test.pipeline.close();
         }
     }
 

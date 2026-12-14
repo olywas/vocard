@@ -59,7 +59,7 @@ test("isolated readings stay visible on long charts even without an adjacent lin
     assert.equal(context.audioPointRadius(points.slice(10, 100)), 0)
 })
 
-function panelFixture(withPlot = false, {labels = {}, lang = "en"} = {}) {
+function panelFixture(withPlot = false, {labels = {}, lang = "en", fields = ["quiet_max_ms"]} = {}) {
     const calls = [], streams = [], timers = new Map(), elements = new Map()
     const plots = []
     const settle = () => new Promise(resolve => setImmediate(resolve))
@@ -137,17 +137,16 @@ function panelFixture(withPlot = false, {labels = {}, lang = "en"} = {}) {
     get("range").value = "60"
     const output = element()
     if (withPlot) {
-        const label = Object.assign(element(), {textContent: "UDP silence"})
         const canvas = Object.assign(element(), {parentElement: {clientWidth: 350}})
-        const series = {
-            dataset: {field: "quiet_max_ms"},
+        const series = fields.map((field, index) => ({
+            dataset: {field},
             hasAttribute: () => false,
-            querySelector: tag => tag === "dt" ? label : output
-        }
+            querySelector: tag => tag === "dt" ? {textContent: field} : index === 0 ? output : element()
+        }))
         const figure = {
             dataset: {unit: "ms"},
             querySelector: () => canvas,
-            querySelectorAll: () => [series]
+            querySelectorAll: () => series
         }
         get("results").querySelectorAll = () => [figure]
     }
@@ -315,6 +314,62 @@ test("reconnecting backfills chart samples and ignores messages from the closed 
     ui.streams[1].onmessage({data: JSON.stringify({generated_at: latest.time, events: [latest]})})
     assert.equal(ui.get("error").hidden, true)
     assert.deepEqual(Array.from(ui.plots[0].data.datasets[0].data, p => p.y), [3, 253, 25])
+})
+
+test("the 19:42:18 engine window aligns with UDP and sender samples on their own clocks", async () => {
+    const fields = ["koe_queue_full_ticks", "opus_fps", "buffer_ms", "quiet_max_ms", "sender_wait_ms", "sender_interval_ms"]
+    const ui = panelFixture(true, {fields})
+    const sample = {event: "AUDIO_LIVE", time: "2026-12-14T19:42:19.502+01:00", engine_age_ms: 1000,
+        koe_queue_full_ticks: 11, opus_fps: 50, buffer_ms: 8020, quiet_max_ms: 176, sender_wait_ms: 3, sender_interval_ms: 1000}
+    ui.respond(200, {generated_at: sample.time, events: [sample]})
+    await ui.open()
+    const plot = ui.plots[0]
+    const datasets = plot.data.datasets.map(dataset => dataset.data[0])
+    const engineEnd = Date.parse("2026-12-14T19:42:18.502+01:00")
+    const botEnd = Date.parse(sample.time)
+    assert.deepEqual(Array.from(datasets, p => p.x), [engineEnd, engineEnd, engineEnd, botEnd, botEnd, botEnd])
+    assert.deepEqual(Array.from(datasets, p => p.y), [11, 50, 8020, 176, 3, 1000])
+    const tooltip = plot.options.plugins.tooltip.callbacks
+    assert.match(tooltip.title([{parsed: datasets[0]}]), /18[.,]502/)
+    assert.match(tooltip.title([{parsed: datasets[3]}]), /19[.,]502/)
+})
+
+test("Java points are sorted by measurement time, de-duplicated and preserve legacy readings and gaps", async () => {
+    const ui = panelFixture(true, {fields: ["koe_poll_ticks"]})
+    const samples = [
+        row(1, "AUDIO_LIVE", {koe_poll_ticks: 42}),
+        row(6, "AUDIO_LIVE", {engine_age_ms: 2000, koe_poll_ticks: 31}),
+        row(6.5, "AUDIO_LIVE", {engine_age_ms: 2500, koe_poll_ticks: 31}),
+        row(7, "AUDIO_LIVE", {engine_age_ms: 200, koe_poll_ticks: 50}),
+        row(8, "AUDIO_LIVE", {engine_age_ms: 2500, koe_poll_ticks: 0}),
+        row(9, "AUDIO_LIVE", {quiet_max_ms: 4}),
+        row(10, "AUDIO_LIVE", {engine_age_ms: 3000, koe_poll_ticks: 123}),
+        row(11, "AUDIO_LIVE", {engine_age_ms: -50, koe_poll_ticks: 234}),
+        row(12, "AUDIO_LIVE", {engine_age_ms: 200}),
+    ]
+    ui.respond(200, {generated_at: samples.at(-1).time, events: samples})
+    await ui.open()
+    const data = ui.plots[0].data.datasets[0].data
+    assert.deepEqual(Array.from(data, ({x, y}) => [x, y]), [
+        [1000, 42], [2500, null], [4000, 31], [5500, 0], [6800, 50], [8300, null], [11800, null]
+    ])
+    assert.equal(ui.output.textContent, "— · max 50\u00a0ms")
+})
+
+test("the visible range and freshness use Java measurement time", async () => {
+    const ui = panelFixture(true, {fields: ["koe_poll_gap_ms", "quiet_max_ms"]})
+    ui.get("range").value = "1"
+    const samples = [
+        row(40.50, "AUDIO_LIVE", {engine_age_ms: 1000, koe_poll_gap_ms: 505, quiet_max_ms: 515}),
+        row(42, "AUDIO_LIVE", {engine_age_ms: 2000, koe_poll_gap_ms: 27}),
+        row(99, "AUDIO_LIVE", {engine_age_ms: 2000, koe_poll_gap_ms: 33}),
+    ]
+    ui.respond(200, {generated_at: row(100, "AUDIO_LIVE").time, events: samples})
+    await ui.open()
+    const [engine, udp] = ui.plots[0].data.datasets
+    assert.deepEqual(Array.from(engine.data.filter(p => p.y !== null), ({x, y}) => [x, y]), [[40000, 27], [97000, 33]])
+    assert.deepEqual(Array.from(udp.data.filter(p => p.y !== null), ({x, y}) => [x, y]), [[40500, 515]])
+    assert.equal(ui.output.textContent, "— · max 33\u00a0ms")
 })
 
 test("sender charts map every measured Koe field once and explain both ping paths", () => {

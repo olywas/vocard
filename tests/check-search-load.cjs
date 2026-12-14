@@ -36,7 +36,7 @@ function dashboard(t, spotifyIdsByTrack = new Map()) {
     let rowsForPlaylist = playlistRows(displayedTrackIds)
     let nextTrackIds
     let playlistPage = {
-        style: { display: "block" }, scrollTop: 16,
+        dataset: { id: "203" }, style: { display: "block" }, scrollTop: 16,
         querySelector: selector => selector === ".playlist-add-selected" ? playlistSelection : playlistStatus,
         querySelectorAll(selector) {
             if (selector === ".playlist-track-choice:checked") {
@@ -51,7 +51,7 @@ function dashboard(t, spotifyIdsByTrack = new Map()) {
     }
     function element() {
         return Object.assign(new EventTarget(), {
-            children: [], textContent: "", hidden: false, disabled: false, attrs: new Map(),
+            children: [], textContent: "", hidden: false, disabled: false, attrs: new Map(), dataset: {},
             setAttribute(key, value) { this.attrs.set(key, value) },
             getAttribute(key) { return this.attrs.get(key) ?? null },
             querySelector(selector) { return this.children.find(child => child.type === "checkbox") ?? null },
@@ -138,7 +138,7 @@ function dashboard(t, spotifyIdsByTrack = new Map()) {
                 errors: { SEARCH_TIMEOUT: "Retry" } },
             cancel: "Cancel",
             spotifyImport: {
-                addSelected: "Add selected", addSelectedCount: "Add selected ({0})",
+                addSelectedCount: "Add selected to queue ({0})",
                 close: "Close", owner: "Spotify owner", importedBy: "Imported by",
                 unknown: "Unknown", queueSuccess: "Added to the queue: {0}; skipped {1}.",
                 saveSuccess: "Playlist saved: {0}; skipped {1}.",
@@ -177,6 +177,7 @@ function dashboard(t, spotifyIdsByTrack = new Map()) {
         dialogs, search, toasts, refreshedPlaylists, playlistPage: () => playlistPage, activeMenu: () => activeMenuItem,
         searchMessage: () => elements["search-message"].textContent, searchValue: () => input.value,
         playlistStatus, playlistSelection, playlistRows: () => rowsForPlaylist,
+        selectSaved: () => search.spotify.savedSelectionChanged(playlistPage),
         addAll: () => elements["add-all-tracks-btn"].click(), drag, openModal: () => { activeModal = true },
         queueAdded: (tracks, requesterId = player.userId) => search.selectionAdded?.({ requesterId, tracks }),
         preview(name = "<Spotify playlist>", metadata = {}) {
@@ -536,10 +537,10 @@ test("Spotify import shows its selection count, locks duplicate submissions and 
     preview()
     const dialog = dialogs[0]
     const selected = dialog.fields["queue-selected"]
-    assert.equal(selected.textContent, "Add selected")
+    assert.equal(selected.textContent, "Add selected to queue (0)")
     dialog.fields.tracks.children[2].children[0].checked = true
     dialog.fields.tracks.dispatchEvent(new Event("change"))
-    assert.equal(selected.textContent, "Add selected (1)")
+    assert.equal(selected.textContent, "Add selected to queue (1)")
     selected.click()
     assert.equal(dialogs.length, 1)
     assert.equal(dialog.fields.state.textContent, "Adding tracks to the queue…")
@@ -636,7 +637,7 @@ test("synchronization keeps a selected recording when Spotify reorders tracks", 
     })
     assert.deepEqual(playlistRows().filter(row => row.querySelector().checked).map(row => row.dataset.id),
         ["encoded+first"])
-    assert.equal(playlistSelection.textContent, "Add selected (1)")
+    assert.equal(playlistSelection.textContent, "Add selected to queue (1)")
     assert.equal(playlistSelection.disabled, false)
 })
 
@@ -686,9 +687,51 @@ test("a saved playlist reports the pending selection and confirmed queue result 
     search.spotify.receive({ status: "spotifyImported", userId: "123", requestId: requests[0].requestId,
         playlistId: "queue", count: 1, skipped: 0 })
     assert.equal(playlistSelection.disabled, false)
-    assert.equal(playlistSelection.textContent, "Add selected (1)")
+    assert.equal(playlistSelection.textContent, "Add selected to queue (1)")
     assert.equal(playlistSelection.getAttribute("aria-busy"), "false")
     assert.equal(playlistStatus.textContent, "Added to the queue: 1; skipped 0.")
+})
+
+test("changing the saved selection clears the previous queue result without clearing the choices", t => {
+    const { search, requests, playlistSelection, playlistStatus, playlistRows, selectSaved } = dashboard(t)
+    const [first, second] = playlistRows().map(row => row.querySelector())
+    first.checked = second.checked = true
+    selectSaved()
+    search.spotify.queuePlaylist("203", [0, 1])
+    search.spotify.receive({ status: "spotifyImported", userId: "123", requestId: requests[0].requestId,
+        playlistId: "queue", count: 2, skipped: 0 })
+    assert.equal(playlistStatus.hidden, false)
+    first.checked = false
+    selectSaved()
+    assert.equal(playlistSelection.textContent, "Add selected to queue (1)")
+    assert.equal(second.checked, true)
+    assert.equal(playlistStatus.hidden, true)
+})
+
+test("a queue completion after a saved selection change stays visible in the toast only", t => {
+    const { search, requests, playlistStatus, playlistRows, selectSaved, toasts } = dashboard(t)
+    const [first, second] = playlistRows().map(row => row.querySelector())
+    first.checked = true
+    search.spotify.queuePlaylist("203", [0])
+    second.checked = true
+    selectSaved()
+    assert.equal(playlistStatus.textContent, "Adding tracks to the queue…")
+    search.spotify.receive({ status: "spotifyImported", userId: "123", requestId: requests[0].requestId,
+        playlistId: "queue", count: 1, skipped: 0 })
+    assert.equal(playlistStatus.hidden, true)
+    assert.deepEqual(toasts, [["success", "Added to the queue: 1; skipped 0."]])
+})
+
+test("changing the saved selection leaves playlist synchronization feedback visible", t => {
+    const { search, requests, playlistStatus, playlistRows, selectSaved } = dashboard(t)
+    search.spotify.sync("203")
+    search.spotify.receive({ status: "spotifyImported", userId: "123", requestId: requests[0].requestId,
+        playlistId: "203", count: 2, skipped: 0,
+        data: { type: "link", spotifyId, uri: spotifyLink, tracks: ["first", "second"], name: "Saved" } })
+    playlistRows()[0].querySelector().checked = true
+    selectSaved()
+    assert.equal(playlistStatus.hidden, false)
+    assert.equal(playlistStatus.textContent, "Synchronized 2; skipped 0.")
 })
 
 test("indices for a legacy online playlist use the last loaded track version", t => {

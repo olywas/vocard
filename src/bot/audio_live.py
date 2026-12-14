@@ -11,7 +11,7 @@ from time import time_ns
 from audio_report import JVM_DIR, REPORT_DIR, VERSION, VERSION_BYTES, _log_file, _report_directory
 
 SLOTS = 3600
-RING = 'samples-v2.bin'
+RING = 'samples-v3.bin'
 BOT = ('bot_ping_ms', 'discord_ping_ms', 'voice_age_ms', 'rx_bps', 'tx_bps',
        'udp_pps', 'quiet_max_ms', 'sample_max_ms', 'sndbuf_errors', 'loop_lag_ms',
        'cpu_pct', 'memory_bytes', 'playing')
@@ -28,9 +28,11 @@ SENDER = ('koe_poll_ticks', 'koe_queue_full_ticks', 'koe_transport_blocked_ticks
           'koe_udp_packets_queued', 'koe_udp_queue_rejected', 'koe_poll_gap_ms', 'koe_poll_to_provide_ms',
           'koe_provide_ms', 'koe_write_ms', 'koe_ready_to_queue_ms', 'koe_ready_to_next_poll_ms',
           'koe_queue_remaining_min', 'koe_queue_remaining_max')
-FIELDS = (*BOT, *RATES.values(), *ENGINE, *SENDER)
+SCHEDULER = ('sender_wait_ms', 'sender_run_ms', 'sender_slices', 'sender_interval_ms')
+FIELDS = (*BOT, *RATES.values(), *ENGINE, *SENDER, *SCHEDULER)
 # Fixed-size hourly ring below 1 MiB. Negative = absent.
-RECORD = Struct(f'<QQ{VERSION_BYTES}s' + 'd' * (len(BOT) + len(RATES)) + 'f' * (len(ENGINE) + len(SENDER)))
+RECORD = Struct(f'<QQ{VERSION_BYTES}s' + 'd' * (len(BOT) + len(RATES))
+                + 'f' * (len(ENGINE) + len(SENDER) + len(SCHEDULER)))
 RELEASE = os.getenv('VOCARD_RELEASE', 'dev')
 RELEASE = RELEASE if VERSION.fullmatch(RELEASE) else 'dev'
 
@@ -64,7 +66,7 @@ def write_sample(metrics, *, path=REPORT_DIR, jvm=JVM_DIR, now_ms=None):
     """Called from a worker, never from the audio thread. No per-user data."""
     now = time_ns() // 1_000_000 if now_ms is None else now_ms
     engine = _engine_snapshot(jvm, now)
-    data = {field: metrics.get(field) for field in BOT}
+    data = {field: metrics.get(field) for field in (*BOT, *SCHEDULER)}
     data['playing'] = int(data['playing']) if type(data['playing']) is bool else None
     second = now // 1000
     with _report_directory(path, write=True) as (directory, owner):

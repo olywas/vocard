@@ -26,7 +26,12 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
     private final Effects to;
     private final AudioDataFormat format;
     private final FloatPcmAudioFilter downstream;
-    private final int durationFrames;
+    private int durationFrames;
+    private int speedFrames;
+    private int pitchFrames;
+    private int rateFrames;
+    private double rampFrames;
+    private final boolean tuning;
     private final int timescaleStep;
     private float[][] flushInput;
     private int untilNextUpdate;
@@ -35,6 +40,7 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
     private Timescale retiredTimescale;
 
     VocardFxFilter(Timescale from, List<WeightedEffects> fromMix, Effects to, int durationFrames,
+                   int speedFrames, int pitchFrames, int rateFrames, boolean tuning,
                    AudioDataFormat format, FloatPcmAudioFilter downstream) {
         this.from = from;
         this.fromMix = fromMix;
@@ -42,11 +48,18 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
         this.format = format;
         this.downstream = downstream;
         this.durationFrames = durationFrames;
+        this.speedFrames = speedFrames;
+        this.pitchFrames = pitchFrames;
+        this.rateFrames = rateFrames;
+        this.tuning = tuning;
         this.timescaleStep = Math.max(1, format.sampleRate / 200);
         this.untilNextUpdate = timescaleStep;
     }
 
     private void initialize(Map<List<FixedEffect>, FixedChain> chains) {
+        rampFrames = Math.max(from.speed() == to.timescale().speed() ? 0 : speedFrames,
+            Math.max(from.pitch() == to.timescale().pitch() ? 0 : pitchFrames,
+                from.rate() == to.timescale().rate() ? 0 : rateFrames));
         if (from.equals(Timescale.IDENTITY) && to.timescale().equals(Timescale.IDENTITY)) {
             beforeTimescale = new FixedCrossfade(fromMix, to.fixed(), durationFrames, format, downstream, chains);
         } else {
@@ -54,7 +67,7 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
             afterTimescale = new FixedCrossfade(selectStages(fromMix, true), selectEffects(to.fixed(), true),
                 durationFrames, format, downstream, chains);
             timescale = new TimescalePcmAudioFilter(afterTimescale, format.channelCount, format.sampleRate);
-            applyTimescale(0);
+            applyTimescale();
             flushInput = new float[format.channelCount][1];
             beforeTimescale = new FixedCrossfade(selectStages(fromMix, false), selectEffects(to.fixed(), false),
                 durationFrames, format, timescale, chains);
@@ -67,9 +80,18 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
                 || !format.equals(prior.format)) {
             return;
         }
-        if (!from.equals(to.timescale()) || !fromMix.equals(List.of(new WeightedEffects(1, to.fixed())))) {
+        if (tuning || !from.equals(to.timescale()) || !fromMix.equals(List.of(new WeightedEffects(1, to.fixed())))) {
             from = prior.retiredTimescale;
             fromMix = prior.currentFixedMix();
+        }
+        if (tuning) {
+            // Supersede only changed destinations. Continue the other axes from the actual PCM playhead.
+            Timescale previousTarget = prior.to.timescale();
+            Timescale target = to.timescale();
+            if (previousTarget.speed() == target.speed()) speedFrames = prior.remaining(prior.speedFrames);
+            if (previousTarget.pitch() == target.pitch()) pitchFrames = prior.remaining(prior.pitchFrames);
+            if (previousTarget.rate() == target.rate()) rateFrames = prior.remaining(prior.rateFrames);
+            if (prior.to.fixed().equals(to.fixed())) durationFrames = prior.remaining(prior.durationFrames);
         }
         var chains = new LinkedHashMap<List<FixedEffect>, FixedChain>();
         prior.beforeTimescale.takeChains(chains);
@@ -84,7 +106,7 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
     }
 
     private List<WeightedEffects> currentFixedMix() {
-        double mix = smoothstep(Math.min(1, elapsed / durationFrames));
+        double mix = blend(durationFrames);
         if (mix == 1) {
             return List.of(new WeightedEffects(1, to.fixed()));
         }
@@ -104,6 +126,10 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
         return branches.stream().map(branch -> new WeightedEffects(branch.getValue() / total, branch.getKey())).toList();
     }
 
+    private int remaining(int frames) {
+        return (int) Math.ceil(Math.max(0, frames - elapsed));
+    }
+
     private static List<WeightedEffects> selectStages(List<WeightedEffects> mix, boolean karaoke) {
         return mix.stream().map(branch -> new WeightedEffects(branch.weight(), selectEffects(branch.fixed(), karaoke)))
             .toList();
@@ -119,17 +145,22 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
             initialize(new LinkedHashMap<>());
         }
         double outputFramesPerInputFrame = outputFramesPerInputFrame();
-        if (timescale != null && !from.equals(to.timescale())) {
-            while (length > 0 && elapsed < durationFrames) {
-                int remaining = (int) Math.ceil((durationFrames - elapsed) / outputFramesPerInputFrame);
+        if (timescale != null) {
+            while (length > 0 && elapsed < rampFrames) {
+                // Land on each deadline before processing the next block.
+                double deadline = rampFrames;
+                if (speedFrames > elapsed) deadline = Math.min(deadline, speedFrames);
+                if (pitchFrames > elapsed) deadline = Math.min(deadline, pitchFrames);
+                if (rateFrames > elapsed) deadline = Math.min(deadline, rateFrames);
+                int remaining = (int) Math.ceil((deadline - elapsed) / outputFramesPerInputFrame);
                 int block = Math.min(length, Math.min(remaining, untilNextUpdate));
                 beforeTimescale.process(input, offset, block, outputFramesPerInputFrame);
-                elapsed = block == remaining ? durationFrames : elapsed + block * outputFramesPerInputFrame;
+                elapsed = block == remaining ? deadline : elapsed + block * outputFramesPerInputFrame;
                 offset += block;
                 length -= block;
                 untilNextUpdate -= block;
-                if (untilNextUpdate == 0 || elapsed >= durationFrames) {
-                    applyTimescale(smoothstep(Math.min(1, elapsed / durationFrames)));
+                if (untilNextUpdate == 0 || elapsed >= deadline) {
+                    applyTimescale();
                     outputFramesPerInputFrame = outputFramesPerInputFrame();
                     untilNextUpdate = timescaleStep;
                 }
@@ -137,7 +168,7 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
         }
         if (length > 0) {
             beforeTimescale.process(input, offset, length, outputFramesPerInputFrame);
-            elapsed = Math.min(durationFrames, elapsed + length * outputFramesPerInputFrame);
+            elapsed = Math.min(Math.max(durationFrames, rampFrames), elapsed + length * outputFramesPerInputFrame);
         }
     }
 
@@ -147,10 +178,10 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
         return timescale == null ? 1 : 1 / (timescale.getSpeed() * timescale.getRate());
     }
 
-    private void applyTimescale(double mix) {
-        double speed = interpolate(from.speed(), to.timescale().speed(), mix);
-        double pitch = interpolate(from.pitch(), to.timescale().pitch(), mix);
-        double rate = interpolate(from.rate(), to.timescale().rate(), mix);
+    private void applyTimescale() {
+        double speed = interpolate(from.speed(), to.timescale().speed(), blend(speedFrames));
+        double pitch = interpolate(from.pitch(), to.timescale().pitch(), blend(pitchFrames));
+        double rate = interpolate(from.rate(), to.timescale().rate(), blend(rateFrames));
         if (timescale.getSpeed() != speed) {
             timescale.setSpeed(speed);
         }
@@ -160,6 +191,10 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
         if (timescale.getRate() != rate) {
             timescale.setRate(rate);
         }
+    }
+
+    private double blend(int frames) {
+        return frames == 0 ? 1 : smoothstep(Math.min(1, elapsed / frames));
     }
 
     private static double interpolate(double from, double to, double mix) {
@@ -256,7 +291,7 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
             }
             targetWeight = weights.getOrDefault(to, 0f);
             weights.remove(to);
-            if (!weights.isEmpty()) {
+            if (durationFrames > 0 && !weights.isEmpty()) {
                 sources = new ArrayList<>(weights.size());
                 weights.forEach((effects, weight) -> sources.add(
                     new WeightedChain(effects, takeChain(reusable, effects, format), weight)));

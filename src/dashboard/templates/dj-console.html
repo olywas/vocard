@@ -1,5 +1,13 @@
 {% macro dj_icon(name) %}<span class="material-symbols-outlined" aria-hidden="true">{{ name }}</span>{% endmacro %}
-{% macro dj_stepper(field, title, initial, minimum, maximum, value, decrease, increase) %}
+{% macro dj_fade_slider(part, title, help_id=none) %}
+    <label class="dj-fade-slider">
+        <span>{{ title }}</span>
+        <output data-dj-part="{{ part }}-value" aria-hidden="true">{{ '1,00 s' if language == 'pl' else '1.00 s' }}</output>
+        <input class="dj-time-range" type="range" min="0" max="5000" step="10" value="1000"
+            data-dj-part="{{ part }}"{% if help_id %} aria-describedby="{{ help_id }}"{% endif %}>
+    </label>
+{% endmacro %}
+{% macro dj_stepper(field, title, initial, minimum, maximum, value, decrease, increase, fade_title) %}
     <div class="dj-stepper" role="group" aria-label="{{ title }}">
         <button type="button" data-dj-step="-1" data-dj-field="{{ field }}" aria-label="{{ decrease }}" disabled>{{ dj_icon('remove') }}</button>
         <div>
@@ -10,6 +18,7 @@
                 title="{{ _('Drag left or right to adjust.') }}">{{ initial }}</span>
         </div>
         <button type="button" data-dj-step="1" data-dj-field="{{ field }}" aria-label="{{ increase }}" disabled>{{ dj_icon('add') }}</button>
+        {{ dj_fade_slider(field ~ '-fade-time', fade_title) }}
     </div>
 {% endmacro %}
 
@@ -43,8 +52,8 @@
 
         <section class="dj-tuning" data-dj-block="tuning" aria-labelledby="dj-tuning-title">
             <h2 class="dj-visually-hidden" id="dj-tuning-title">{{ _('Tempo and pitch') }}</h2>
-            {{ dj_stepper('speed', _('Tempo'), '1,00×' if language == 'pl' else '1.00×', 0.5, 2, 1, _('Decrease tempo'), _('Increase tempo')) }}
-            {{ dj_stepper('pitch', _('Pitch'), '0 ' ~ _('st'), -12, 12, 0, _('Lower pitch'), _('Raise pitch')) }}
+            {{ dj_stepper('speed', _('Tempo'), '1,00×' if language == 'pl' else '1.00×', 0.5, 2, 1, _('Decrease tempo'), _('Increase tempo'), _('Tempo fade')) }}
+            {{ dj_stepper('pitch', _('Pitch'), '0 ' ~ _('st'), -12, 12, 0, _('Lower pitch'), _('Raise pitch'), _('Pitch fade')) }}
         </section>
 
         <section class="dj-panel dj-effects" data-dj-block="effects" aria-labelledby="dj-effects-title">
@@ -60,12 +69,7 @@
                 data-dj-lowpass-label="{{ _('Low-pass') }}"></div>
             <div class="dj-effects-fade" data-dj-part="effects-fade">
                 {% for part, title in [('effect-fade-time', _('Fade in')), ('effect-exit-time', _('Fade out'))] %}
-                <label>
-                    <span>{{ title }}</span>
-                    <output data-dj-part="{{ part }}-value" aria-hidden="true">{{ '1,00 s' if language == 'pl' else '1.00 s' }}</output>
-                    <input class="dj-time-range" type="range" min="0" max="5000" step="10" value="1000"
-                        data-dj-part="{{ part }}" aria-describedby="dj-effect-time-help">
-                </label>
+                {{ dj_fade_slider(part, title, 'dj-effect-time-help') }}
                 {% endfor %}
                 <p id="dj-effect-time-help">{{ _('At zero, effects change immediately.') }}</p>
             </div>
@@ -95,16 +99,10 @@
             <p class="dj-transition-status" data-dj-part="transition-status" id="dj-transition-status" role="status"></p>
             <div class="dj-transition-graph" id="dj-transition-graph" data-dj-part="graph">
                 <div class="dj-graph-tracks">
-                    <div class="dj-graph-track">
-                        <img data-dj-part="current-cover" alt="" hidden>
-                        <strong data-dj-part="current-title"></strong>
-                    </div>
-                    <div class="dj-graph-track">
-                        <img data-dj-part="next-cover" alt="" hidden>
-                        <strong data-dj-part="next-title"></strong>
-                    </div>
+                    <span class="dj-graph-track">{{ _('Track 1 · Current') }}</span>
+                    <span class="dj-graph-track">{{ _('Track 2 · Next') }}</span>
                 </div>
-                <div class="dj-envelope-wrap" data-dj-part="envelope-wrap" aria-hidden="true">
+                <div class="dj-envelope-wrap" aria-hidden="true">
                     <svg class="dj-envelope" data-dj-part="envelope" aria-hidden="true">
                         <defs>
                             <linearGradient id="dj-fade-out-fill" x2="0" y2="100%">
@@ -127,7 +125,7 @@
                     </svg>
                     <span class="dj-playhead" aria-hidden="true"><span></span><span></span></span>
                 </div>
-                <div class="dj-graph-axis" data-dj-part="graph-axis" hidden>
+                <div class="dj-graph-axis">
                     <span data-dj-part="axis-start"></span><span data-dj-part="axis-end"></span>
                 </div>
                 <div class="dj-graph-captions" data-dj-part="graph-captions" hidden>

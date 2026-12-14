@@ -25,6 +25,7 @@ import org.springframework.stereotype.Component;
 
 import static kotlinx.serialization.json.JsonElementKt.getDoubleOrNull;
 import static kotlinx.serialization.json.JsonElementKt.getIntOrNull;
+import static kotlinx.serialization.json.JsonElementKt.getBooleanOrNull;
 
 @Component
 public final class VocardFxExtension implements AudioFilterExtension {
@@ -60,9 +61,14 @@ public final class VocardFxExtension implements AudioFilterExtension {
         if (!transition.enabled()) {
             return null;
         }
-        int frames = Math.max(1, (int) ((long) transition.durationMs * format.sampleRate / 1_000));
         return new VocardFxFilter(transition.from.timescale(), transition.fromMix, transition.to,
-            frames, format, downstream);
+            frames(transition.durationMs, format), frames(transition.speedDurationMs, format),
+            frames(transition.pitchDurationMs, format), frames(transition.rateDurationMs, format),
+            transition.tuning, format, downstream);
+    }
+
+    private static int frames(int ms, AudioDataFormat format) {
+        return ms * format.sampleRate / 1_000;
     }
 
     private static String version() {
@@ -77,27 +83,36 @@ public final class VocardFxExtension implements AudioFilterExtension {
         return properties.getProperty("version", "dev");
     }
 
-    private record Transition(int durationMs, Effects from, Effects to, List<WeightedEffects> fromMix) {
+    private record Transition(int durationMs, int speedDurationMs, int pitchDurationMs, int rateDurationMs,
+                              boolean tuning, Effects from, Effects to, List<WeightedEffects> fromMix) {
         static Transition parse(JsonElement config) {
             if (!(config instanceof JsonObject payload)) {
                 throw new IllegalArgumentException("vocardFx");
             }
-            JsonElement value = payload.get("durationMs");
-            Integer duration = value instanceof JsonPrimitive primitive && !primitive.isString()
-                ? getIntOrNull(primitive) : null;
-            if (duration == null || duration < 1 || duration > MAX_DURATION_MS) {
-                throw new IllegalArgumentException("durationMs");
-            }
+            boolean tuning = payload.get("tuning") instanceof JsonPrimitive primitive && !primitive.isString()
+                && Boolean.TRUE.equals(getBooleanOrNull(primitive));
+            int duration = duration(payload, "durationMs", -1, tuning ? 0 : 1);
             Effects from = Effects.parse(payload.get("from"), "from");
             Effects to = Effects.parse(payload.get("to"), "to");
             JsonElement mix = payload.get("fromMix");
-            return new Transition(duration, from, to, mix == null
-                ? List.of(new WeightedEffects(1, from.fixed)) : WeightedEffects.parse(mix));
+            return new Transition(duration, duration(payload, "speedDurationMs", duration, 0),
+                duration(payload, "pitchDurationMs", duration, 0), duration(payload, "rateDurationMs", duration, 0),
+                tuning, from, to, mix == null ? List.of(new WeightedEffects(1, from.fixed)) : WeightedEffects.parse(mix));
         }
 
         boolean enabled() {
-            return !from.timescale.equals(Timescale.IDENTITY) || to.enabled()
+            return tuning || !from.timescale.equals(Timescale.IDENTITY) || to.enabled()
                 || fromMix.stream().anyMatch(branch -> !branch.fixed.isEmpty());
+        }
+
+        private static int duration(JsonObject payload, String key, int fallback, int minimum) {
+            JsonElement value = payload.get(key);
+            Integer duration = value == null ? Integer.valueOf(fallback) : value instanceof JsonPrimitive primitive && !primitive.isString()
+                ? getIntOrNull(primitive) : null;
+            if (duration == null || duration < minimum || duration > MAX_DURATION_MS) {
+                throw new IllegalArgumentException(key);
+            }
+            return duration;
         }
     }
 

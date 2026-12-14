@@ -98,6 +98,11 @@ CONTENT_UNAVAILABLE = "This content isn’t available."
 if TYPE_CHECKING:
     from .ipc import IPCClient
 
+
+def _is_live_radio(track):
+    return bool(track and track.source == "http" and track.is_stream)
+
+
 def check_voice_permissions(channel: VoiceChannel, member: Member) -> None:
     if channel is None:
         raise VoiceAccessError("noChannel")
@@ -212,6 +217,7 @@ class Player(VoiceProtocol):
         self._pending_voice = False
         self._filters: Filters = Filters()
         self._active_effect_fade: EffectFade | None = None
+        self._last_tuning_refresh: tuple[str, float] | None = None
         self._restore_filters_on_play = False
         self._tempo = 1.0
         self._dj_transition = DjTransition(self)
@@ -413,13 +419,13 @@ class Player(VoiceProtocol):
                 self._logger.info("AUDIO_CONTROL version=%s component=player action=seek", RELEASE)
         return response
 
-    async def _send_playback_control(self, action, origin, data):
+    async def _send_playback_control(self, action, origin, data, *, query=None):
         paused = data.get("paused")
         control = (uuid4().hex, RELEASE, self._playback_id, action, origin, paused if type(paused) is bool else None)
         message = "AUDIO_CONTROL id=%s version=%s component=player playback=%s action=%s origin=%s paused=%s"
         self._logger.info(message + " outcome=requested", *control)
         try:
-            response = await self.send(method=RequestMethod.PATCH, data=data)
+            response = await self.send(method=RequestMethod.PATCH, data=data, **({"query": query} if query else {}))
         except (Exception, asyncio.CancelledError) as error:
             self._logger.warning(message + " outcome=failed error=%s", *control, type(error).__name__)
             raise
@@ -906,7 +912,14 @@ class Player(VoiceProtocol):
 
     async def _stop_locked(self, action, *, origin="user"):
         self._invalidate_recommendations()
-        await self._send_playback_control(action, origin, {"encodedTrack": None})
+        skip_query = None
+        if action == "skip" and _is_live_radio(self._current) and not self.queue.is_empty:
+            playback = self._playback_id
+            track = self.queue._queue[self.queue._position]
+            key = (playback, self._node._session_id, track.track_id, self.volume)
+            if playback and key == self._prefetch_key and not (track.position or track.end_time):
+                skip_query = f"vocardPrefetchSkip={playback}"
+        await self._send_playback_control(action, origin, {"encodedTrack": None}, query=skip_query)
         self._current = None
         if display := getattr(self, "_radio_display", None):
             await display.ended(self)
@@ -1119,6 +1132,7 @@ class Player(VoiceProtocol):
 
         try:
             async with self._play_lock:
+                radio_queue_was_empty = _is_live_radio(getattr(self, "_current", None)) and self.queue.is_empty
                 duplicate_tracks = ([] if self.queue._allow_duplicate and duplicate
                                     else [track.uri for track in self.queue._queue])
                 if (is_list := isinstance(raw_tracks, List)):
@@ -1141,6 +1155,8 @@ class Player(VoiceProtocol):
         finally:
             if tracks:
                 self._invalidate_recommendations()
+                if radio_queue_was_empty:
+                    self._prepare_audio(None, radio_enqueue=True)
                 if transition := getattr(self, "_dj_transition", None):
                     transition.schedule()
                 if self.channel.members and len([m for m in self.channel.members if not m.bot]) > 0:
@@ -1338,7 +1354,7 @@ class Player(VoiceProtocol):
             payload["filter"] = filter
         await self.send_ws(payload, requester)
 
-    def _effect_fade(self, previous, filters, playback, fade_ms, continue_fade):
+    def _effect_fade(self, previous, filters, playback, fade_ms, continue_fade, mixer_fades):
         now = monotonic()
         before = {name: value for name, value in previous.items() if name in EFFECT_FADE_RANGES}
         after = {name: value for name, value in filters.items() if name in EFFECT_FADE_RANGES}
@@ -1347,9 +1363,15 @@ class Player(VoiceProtocol):
         single_source = [(fixed_before, 1)]
         source_mix = single_source
         active = self._active_effect_fade
+        previous_target = {**TIMESCALE_DEFAULTS, **before.get("timescale", {})}
+        remaining_ms = 0
+        remaining_axes = dict.fromkeys(TIMESCALE_DEFAULTS, 0)
+        tuning = mixer_fades is not None
+        independent = tuning
         if active and active.playback_id == playback:
-            remaining_ms, current, mix = active.at(now)
-            if remaining_ms:
+            remaining_ms, current, mix, remaining_axes = active.at(now)
+            independent = independent or active.timescale_durations is not None
+            if remaining_ms or any(remaining_axes.values()):
                 if current == TIMESCALE_DEFAULTS and "timescale" not in after:
                     before.pop("timescale", None)
                 else:
@@ -1357,17 +1379,29 @@ class Player(VoiceProtocol):
                 source_mix = mix
                 if continue_fade:
                     fade_ms = remaining_ms
-        if not fade_ms or not (supports_effect_fade(before) and supports_effect_fade(after)):
+        if not (fade_ms or independent) or not (supports_effect_fade(before) and supports_effect_fade(after)):
             return None, None
 
         start = {**TIMESCALE_DEFAULTS, **before.get("timescale", {})}
         end = {**TIMESCALE_DEFAULTS, **after.get("timescale", {})}
-        if start == end and source_mix == [(fixed_after, 1)]:
+        if not independent and start == end and source_mix == [(fixed_after, 1)]:
             return None, None
+        durations = None
+        if independent:
+            fade_ms = remaining_ms if tuning else fade_ms or 0
+            durations = {name: remaining_axes[name] if value == previous_target[name] else fade_ms
+                         for name, value in end.items()}
+            if tuning:
+                durations.update(mixer_fades)
+                if start["rate"] != end["rate"]:
+                    durations["rate"] = max(mixer_fades.values())
         fx = {"durationMs": fade_ms, "from": before, "to": after}
+        if durations is not None:
+            fx.update(tuning=True, **{f"{name}DurationMs": duration for name, duration in durations.items()})
         if source_mix != single_source:
             fx["fromMix"] = [{"effects": effects, "weight": weight} for effects, weight in source_mix]
-        return effect_filter_payload(filters, fx), EffectFade(playback, now, fade_ms, start, end, source_mix, fixed_after)
+        return effect_filter_payload(filters, fx), EffectFade(
+            playback, now, fade_ms, start, end, source_mix, fixed_after, durations)
 
     @staticmethod
     def _effect_filter_acknowledged(response):
@@ -1380,7 +1414,7 @@ class Player(VoiceProtocol):
         self._logger.warning("AUDIO_EFFECT_FADE_UNAVAILABLE id=%s version=%s component=player reason=plugin_missing",
                              uuid4().hex, RELEASE)
 
-    async def _apply_filters(self, change, fast_apply, *, fade_ms=None, continue_fade=False):
+    async def _apply_filters(self, change, fast_apply, *, fade_ms=None, continue_fade=False, mixer_fades=None):
         async with self._play_lock:
             candidate = self._filters.copy()
             change(candidate)
@@ -1390,13 +1424,17 @@ class Player(VoiceProtocol):
             steady_effects = candidate.steady_effect_payload(filters)
             fade_payload = effect_fade = None
             # A paused player has no audible timeline for an effect transition.
-            if (fade_ms or continue_fade) and fast_apply and playback and self.is_playing and not self.is_paused:
+            active = getattr(self, "_active_effect_fade", None)
+            preserve_tuning = fade_ms is not None and active and active.timescale_durations is not None
+            if ((fade_ms or continue_fade or mixer_fades is not None or preserve_tuning)
+                    and fast_apply and playback and self.is_playing and not self.is_paused):
                 previous = self._filters.get_all_payloads()
                 if (fade_ms and previous == filters
                         and steady_effects == self._filters.steady_effect_payload(previous)):
                     self._filters = candidate
                     return
-                fade_payload, effect_fade = self._effect_fade(previous, filters, playback, fade_ms, continue_fade)
+                fade_payload, effect_fade = self._effect_fade(
+                    previous, filters, playback, fade_ms, continue_fade, mixer_fades)
             plugin_filters = fade_payload or steady_effects
             result = await self.send(method=RequestMethod.PATCH, data={"filters": plugin_filters or filters})
             self._restore_filters_on_play = False
@@ -1438,6 +1476,12 @@ class Player(VoiceProtocol):
                     return
             if position + 1000 >= min(length, track.end_time or length):
                 return
+            if effect_fade and effect_fade.timescale_durations is not None:
+                now = monotonic()
+                last = self._last_tuning_refresh
+                if last and last[0] == playback and now - last[1] < 0.75:
+                    return
+                self._last_tuning_refresh = (playback, now)
             try:
                 async with asyncio.timeout(1):
                     await self.send(method=RequestMethod.PATCH, data={"position": position})
@@ -1445,9 +1489,9 @@ class Player(VoiceProtocol):
                 self._logger.warning("AUDIO_FILTER_REFRESH_FAILED id=%s version=%s component=player error=%s",
                                      uuid4().hex, RELEASE, type(error).__name__)
 
-    async def set_mixer(self, values, requester, reply):
+    async def set_mixer(self, values, requester, reply, *, mixer_fades=None):
         await self._apply_filters(lambda filters: filters.set_mixer(values), fast_apply=True,
-                                  continue_fade=values.keys() == {"equalizer"})
+                                  continue_fade=values.keys() == {"equalizer"}, mixer_fades=mixer_fades)
         await self.send_filter_state("mixer", requester, reply=reply)
 
     async def add_filter(self, filter: Filter, requester: Member = None, fast_apply: bool = True,
@@ -1520,15 +1564,19 @@ class Player(VoiceProtocol):
         current = self._current
         if (not self.is_playing or self._paused or self._track_failed or not self._node._available
                 or not self._node._session_id or self.queue._repeat.mode != LoopType.OFF
-                or current.is_stream or not current.is_seekable or self.filters.get_all_payloads()
-                or type(current.length) not in (int, float) or type(position) not in (int, float)):
+                or self.filters.get_all_payloads()):
             return None
-        end = min(self._playback_end_ms or current.length, current.length)
-        if not 800 <= end - position <= 12_000:
-            return None
+        radio = _is_live_radio(current)
+        if not radio:
+            if (current.is_stream or not current.is_seekable or type(current.length) not in (int, float)
+                    or type(position) not in (int, float)):
+                return None
+            end = min(self._playback_end_ms or current.length, current.length)
+            if not 800 <= end - position <= 12_000:
+                return None
         if not self.queue.is_empty:
             track = self.queue._queue[self.queue._position]
-        else:
+        elif not radio:
             task = self._recommendation_task
             if (not self.autoplay or not task or not task.done() or task.cancelled()
                     or self._recommendation_attempt != self._playback_id):
@@ -1537,19 +1585,25 @@ class Player(VoiceProtocol):
             if expires <= time.monotonic():
                 return None
             track = next(iter(self._unique_recommendations(tracks)), None)
+        else:
+            return None
         if (not track or track.source not in ("youtube", "youtubemusic", "soundcloud", "spotify")
                 or track.is_stream or not track.is_seekable or track.position or track.end_time):
             return None
         validate_track_source(track.info, track.track_id, track._radio_approval)
         return track.track_id
 
-    def _prepare_audio(self, position):
+    def _prepare_audio(self, position, *, radio_enqueue=False):
         # A hint only. The queue is consumed exclusively by do_next. Lavalink
         # rechecks the encoded track and the live player settings at handoff.
         if not self._playback_id or self._play_lock.locked():
             return
+        if _is_live_radio(self._current) != radio_enqueue:
+            return
+        if radio_enqueue and self._prefetch_key and self._prefetch_key[:2] == (self._playback_id, self._node._session_id):
+            return
         transition = getattr(self, "_dj_transition", None)
-        if transition and transition.crossfade and (transition.enabled or transition.remote):
+        if transition and transition.crossfade and (transition.remote or (transition.enabled and not radio_enqueue)):
             return
         if self._prefetch_job and not self._prefetch_job.done():
             return

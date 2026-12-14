@@ -1515,11 +1515,8 @@ msgstr "Synchronizuj teraz"
 msgid "Playlist actions"
 msgstr "Opcje playlisty"
 
-msgid "Add selected"
-msgstr "Dodaj zaznaczone"
-
-msgid "Add selected ({0})"
-msgstr "Dodaj zaznaczone ({0})"
+msgid "Add selected to queue ({0})"
+msgstr "Dodaj zaznaczone do kolejki ({0})"
 
 msgid "Added to the queue: {0}. Skipped: {1}."
 msgstr "Dodano do kolejki: {0}. Pominięto: {1}."
@@ -1652,6 +1649,12 @@ msgstr "Zmniejsz tempo"
 
 msgid "Increase tempo"
 msgstr "Zwiększ tempo"
+
+msgid "Tempo fade"
+msgstr "Czas zmiany tempa"
+
+msgid "Pitch fade"
+msgstr "Czas zmiany tonacji"
 
 msgid "Lower pitch"
 msgstr "Obniż tonację"
@@ -1905,8 +1908,11 @@ msgstr "Krzywa pokazuje działanie filtra przed ograniczeniem sygnału. Głośne
 msgid "Auto transition"
 msgstr "Przejście automatyczne"
 
-msgid "No upcoming track"
-msgstr "Brak kolejnego utworu"
+msgid "Track 1 · Current"
+msgstr "Utwór 1 · Aktualny"
+
+msgid "Track 2 · Next"
+msgstr "Utwór 2 · Następny"
 
 msgid "At zero, effects change immediately."
 msgstr "Przy 0,00 s zmiana efektu jest natychmiastowa."

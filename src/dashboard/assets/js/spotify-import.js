@@ -44,7 +44,7 @@ function spotifyErrorText(code, reference, fallback = "SPOTIFY_IMPORT_FAILED") {
 
 function updateAddSelected(button, count, enabled) {
     const copy = localeTexts.spotifyImport;
-    button.textContent = count ? formatString(copy.addSelectedCount, count) : copy.addSelected;
+    button.textContent = formatString(copy.addSelectedCount, count);
     button.disabled = !enabled || !count;
 }
 
@@ -81,6 +81,7 @@ function replaceUserPlaylistPage(id, playlist) {
     if (status && previousStatus?.textContent) {
         status.textContent = previousStatus.textContent;
         status.hidden = previousStatus.hidden;
+        if (previousStatus.dataset.queueResult === "true") status.dataset.queueResult = "true";
     }
     for (const row of updated.querySelectorAll(".track-row:has(.playlist-track-choice)")) {
         const choice = savedChoices.get(selectionKey(row))?.shift();
@@ -266,6 +267,19 @@ class DashboardSpotifyImport {
         return this.sendChange(operation, undefined, needsVersion);
     }
 
+    savedSelectionChanged(page) {
+        updateSavedPlaylistSelection(page);
+        const status = page.querySelector(".playlist-operation-status");
+        const pending = this.pending;
+        if (pending?.destination === "queue" && pending.playlistId === page.dataset.id) {
+            pending.selectionChanged = true;
+        }
+        if (status?.dataset.queueResult !== "true") return;
+        delete status.dataset.queueResult;
+        status.textContent = "";
+        status.hidden = true;
+    }
+
     async sendChange(operation, input, needsVersion = false, draft = null) {
         const context = { destination: operation.op === "addTracks" ? "queue" : operation.playlistId,
             input, draft, sync: operation.type === "syncSpotify", playlistId: operation.playlistId };
@@ -275,7 +289,7 @@ class DashboardSpotifyImport {
         this.pending = pending;
         const copy = localeTexts.spotifyImport;
         const loading = context.sync ? copy.syncLoading : context.destination === "queue" ? copy.queueLoading : copy.loading;
-        this.showStatus(context, loading, true);
+        this.showStatus(context, loading, { busy: true });
         if (needsVersion) {
             try {
                 const page = document.getElementById(`playlist-page-${operation.playlistId}`);
@@ -300,7 +314,7 @@ class DashboardSpotifyImport {
         }
     }
 
-    showStatus(context, message, busy = false) {
+    showStatus(context, message, { busy = false, queueResult = false } = {}) {
         if (context.draft && this.draft === context.draft) {
             context.draft.state.textContent = message;
             this.updateActions(context.draft);
@@ -311,8 +325,11 @@ class DashboardSpotifyImport {
             updateSavedPlaylistSelection(page, busy);
             const status = page?.querySelector(".playlist-operation-status");
             if (status) {
-                status.textContent = message;
-                status.hidden = false;
+                const obsolete = queueResult && context.selectionChanged;
+                status.textContent = obsolete ? "" : message;
+                status.hidden = Boolean(obsolete);
+                if (queueResult && !obsolete) status.dataset.queueResult = "true";
+                else delete status.dataset.queueResult;
             }
         }
         if (!context.input || !this.search.isCurrentInput(context.input)) return;
@@ -327,7 +344,7 @@ class DashboardSpotifyImport {
         if (context.draft && this.draft === context.draft && code === "SPOTIFY_IMPORT_EXPIRED") {
             this.previewError(context.draft, code, reference);
         } else {
-            this.showStatus(context, message);
+            this.showStatus(context, message, { queueResult: context.destination === "queue" });
         }
         this.player.tm.showToast("error", message);
     }
@@ -386,7 +403,7 @@ class DashboardSpotifyImport {
             pending.draft.cancel.textContent = copy.close;
             this.showStatus(pending, message);
         } else if (!pending.input) {
-            this.showStatus(pending, message);
+            this.showStatus(pending, message, { queueResult: pending.destination === "queue" });
         }
         if (pending.input) this.search.clearUsedInput(pending.input);
         this.player.tm.showToast("success", message);

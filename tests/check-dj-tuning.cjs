@@ -4,12 +4,14 @@ const test = require("node:test")
 const vm = require("node:vm")
 
 const source = fs.readFileSync("src/dashboard/assets/js/dj-console.js", "utf8")
+const stored = new Map()
 const { DjConsole, DjMixer, DjWrites, DjCues, DjEqResponse } = vm.runInNewContext(`${source}
     ;({ DjConsole, DjMixer, DjWrites, DjCues, DjEqResponse: typeof DjEqResponse === "undefined" ? null : DjEqResponse })`, {
     CustomEvent: class { constructor(type, options) { this.detail = options.detail } },
     setTimeout() {},
     clearTimeout() {},
-    localeTexts: { dj: { semitones: "st" }, effects: { tags: {} } },
+    preferences: { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value) },
+    localeTexts: { dj: { semitones: "st", effectImmediate: "Immediate" }, effects: { tags: {} } },
 })
 
 class Control {
@@ -49,9 +51,10 @@ class Control {
     }
 }
 
-function makeConsole({ initial = {} } = {}) {
+function makeConsole({ initial = {}, user } = {}) {
     const messages = []
     const page = new Control()
+    page.dataset.djUser = user
     const nodes = {
         speed: new Control(),
         pitch: new Control(),
@@ -67,6 +70,10 @@ function makeConsole({ initial = {} } = {}) {
         "effect-exit-time": new Control(),
         "effect-fade-time-value": new Control(),
         "effect-exit-time-value": new Control(),
+        "speed-fade-time": new Control(),
+        "speed-fade-time-value": new Control(),
+        "pitch-fade-time": new Control(),
+        "pitch-fade-time-value": new Control(),
     }
     const bands = Array.from({ length: 15 }, (_, index) => {
         const input = new Control()
@@ -168,6 +175,38 @@ test("the value can be changed by keyboard and the plus button still works", () 
     panel.writes.accept({ requestId: messages[0].requestId })
     page.emit("click", { target: { closest: () => step } })
     assert.equal(messages[1].speed, 1.01)
+})
+
+test("tempo and pitch have independent fade times and include them in changes", () => {
+    const { panel, page, nodes, step, messages } = makeConsole({ user: "dj-local" })
+    const speedTime = nodes["speed-fade-time"]
+    const pitchTime = nodes["pitch-fade-time"]
+    assert.equal(speedTime.value, "1000")
+    assert.equal(pitchTime.value, "1000")
+    speedTime.value = "0"
+    speedTime.emit("change")
+    pitchTime.value = "2340"
+    pitchTime.emit("input")
+    assert.equal(nodes["pitch-fade-time-value"].textContent, "2.34 s")
+    pitchTime.emit("change")
+    assert.equal(messages.length, 0)
+    page.emit("click", { target: { closest: () => step } })
+    nodes.pitch.emit("pointerdown")
+    nodes.pitch.emit("pointermove", { clientX: 75 })
+    nodes.pitch.emit("pointerup", { clientX: 76 })
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].speedFadeMs, 0)
+    assert.equal(messages[0].pitchFadeMs, undefined)
+    panel.writes.accept({ requestId: messages[0].requestId })
+    assert.equal(messages.length, 2)
+    assert.equal(messages[1].pitchFadeMs, 2340)
+    assert.equal(messages[1].speedFadeMs, undefined)
+    assert.equal(speedTime.attributes.get("aria-valuetext"), "0.00 s · Immediate")
+    const reopened = makeConsole({ user: "dj-local" }).nodes
+    assert.equal(reopened["speed-fade-time"].value, "0")
+    assert.equal(reopened["pitch-fade-time"].value, "2340")
+    assert.equal(reopened["effect-fade-time"].value, "1000")
+    assert.equal(makeConsole({ user: "different-dj" }).nodes["pitch-fade-time"].value, "1000")
 })
 
 test("a clockwise knob drag moves the visible needle and changes five bands once", () => {

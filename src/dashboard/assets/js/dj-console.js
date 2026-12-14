@@ -398,9 +398,7 @@ function djMixPower(progress) {
 function djTransitionEnvelope(width, height, mode, outMs, inMs) {
     const top = 7, bottom = height - top, range = bottom - top;
     const round = n => Math.round(n * 100) / 100;
-    const full = `M0 ${top} H${width}`;
     const plot = { width, height, top, bottom, outMs, inMs, mode };
-    if (mode === "single") return { ...plot, outgoing: full, incoming: "", guides: "" };
     if (mode === "cut") {
         // A straight cut has no shared time. Break the line at the boundary.
         const mid = width / 2;
@@ -565,7 +563,6 @@ class DjConsole {
         this.mixer = new DjMixer();
         this.eqShapes = [];
         this.transition = { enabled: false, duration: 4, active: false };
-        this.transitionPair = null;
         this.crossfadeCapability = false;
         this.previewGain = null;
         this.previewDuration = null;
@@ -714,6 +711,10 @@ class DjConsole {
         this.submit(type, { ...fields, fadeMs });
     }
 
+    submitTuning(field, value) {
+        this.submit("mixer", { [field]: value, [`${field}FadeMs`]: this[`${field}FadeMs`] });
+    }
+
     bind() {
         const page = this.page;
         page.addEventListener("click", event => {
@@ -722,7 +723,7 @@ class DjConsole {
             const { djStep, djField, djEffect, djPad, djPart } = button.dataset;
             if (djStep) {
                 const value = this.mixerDraft.step(djField, Number(djStep));
-                this.submit("mixer", { [djField]: value });
+                this.submitTuning(djField, value);
             } else if (djEffect) {
                 this.submitEffect(djEffect, button.getAttribute("aria-pressed") === "true");
             } else if (djPad !== undefined && this.canSeek) {
@@ -809,6 +810,9 @@ class DjConsole {
         });
 
         this.bindEffectFade();
+        for (const field of ["speed", "pitch"]) {
+            this.bindFadeRange(`${field}-fade-time`, `${field}FadeMs`, "vocard.dj.tuningFade", 1000);
+        }
         this.bindDeck();
     }
 
@@ -837,7 +841,7 @@ class DjConsole {
             const mixer = this.mixerDraft;
             if (!knob) {
                 const next = mixer.step(field, value - read(mixer));
-                if (next !== mixer[field]) return this.submit("mixer", { [field]: next });
+                if (next !== mixer[field]) return this.submitTuning(field, next);
             } else {
                 const equalizer = this.adjustGroup(mixer, index, value, true);
                 if (equalizer.some((gain, band) => gain !== mixer.equalizer[band])) {
@@ -913,27 +917,32 @@ class DjConsole {
         const key = user ? `vocard.dj.effectFade.${user}` : null;
         const initial = (key ? djEffectTime(preferences.getItem(key)) : null) ?? 1000;
         for (const [part, field] of [["effect-fade-time", "effectFadeMs"], ["effect-exit-time", "effectExitMs"]]) {
-            const range = this.nodes[part];
-            const output = this.nodes[`${part}-value`];
-            const name = key && `${key}.${part}`;
-            this[field] = (name ? djEffectTime(preferences.getItem(name)) : null) ?? initial;
-            const render = milliseconds => {
-                const text = `${this.effectTimeNumber.format(milliseconds / 1000)} s`;
-                range.value = String(milliseconds);
-                range.style.setProperty("--dj-range-fill", `${100 * milliseconds / DJ_EFFECT_FADE_MAX}%`);
-                range.setAttribute("aria-valuetext", milliseconds ? text : `${text} · ${localeTexts.dj.effectImmediate}`);
-                output.textContent = text;
-            };
-            const preview = () => render(djEffectTime(range.value) ?? this[field]);
-            render(this[field]);
-            range.addEventListener("input", preview);
-            range.addEventListener("pointercancel", () => render(this[field]));
-            range.addEventListener("change", () => {
-                this[field] = djEffectTime(range.value) ?? this[field];
-                render(this[field]);
-                if (name) preferences.setItem(name, range.value);
-            });
+            this.bindFadeRange(part, field, "vocard.dj.effectFade", initial);
         }
+    }
+
+    bindFadeRange(part, field, prefix, initial) {
+        const range = this.nodes[part];
+        if (!range) return;
+        const output = this.nodes[`${part}-value`];
+        const user = this.page.dataset?.djUser;
+        const key = user ? `${prefix}.${user}.${part}` : null;
+        this[field] = (key ? djEffectTime(preferences.getItem(key)) : null) ?? initial;
+        const render = milliseconds => {
+            const text = `${this.effectTimeNumber.format(milliseconds / 1000)} s`;
+            range.value = String(milliseconds);
+            range.style.setProperty("--dj-range-fill", `${100 * milliseconds / DJ_EFFECT_FADE_MAX}%`);
+            range.setAttribute("aria-valuetext", milliseconds ? text : `${text} · ${localeTexts.dj.effectImmediate}`);
+            output.textContent = text;
+        };
+        render(this[field]);
+        range.addEventListener("input", () => render(djEffectTime(range.value) ?? this[field]));
+        range.addEventListener("pointercancel", () => render(this[field]));
+        range.addEventListener("change", () => {
+            this[field] = djEffectTime(range.value) ?? this[field];
+            render(this[field]);
+            if (key) preferences.setItem(key, range.value);
+        });
     }
 
     sendVinyl(gesture, time) {
@@ -1372,26 +1381,6 @@ class DjConsole {
         return phase;
     }
 
-    graphTracks() {
-        const current = this.currentTrack;
-        const phase = this.graphPhase;
-        const incoming = phase === "in" || phase === "starting";
-        if (!this.transition.active) this.transitionPair = null;
-        if (this.transitionPair) return this.transitionPair;
-        let next = current ? djNextTrack(this.player) : null;
-        const { targetTrackId, targetQueuePosition } = this.transition;
-        if (this.transition.active && this.crossfade && targetTrackId) {
-            const atPosition = this.player.queue[targetQueuePosition - 1];
-            if (atPosition?.trackId === targetTrackId) next = atPosition;
-            else if (next?.trackId !== targetTrackId) next = this.player.queue.find(track => track.trackId === targetTrackId);
-        }
-        const pair = incoming && this.transition.active
-            ? { current: this.player.queue[this.player.currentQueuePosition - 1], next: current }
-            : { current, next };
-        if (this.transition.active && pair.current && pair.next) this.transitionPair = pair;
-        return pair;
-    }
-
     receiveClock({ playbackId, elapsedMs, stalled }) {
         const state = this.transition;
         if (state.phase !== "mix" || state.playbackId !== playbackId || this.playbackId !== playbackId
@@ -1446,22 +1435,14 @@ class DjConsole {
         frame(performance.now());
     }
 
-    renderEnvelope(seconds, { current, next }) {
+    renderEnvelope(seconds, enabled) {
         const text = localeTexts.dj;
         const { active, phaseDurationMs, outDurationMs } = this.transition;
         const phase = this.graphPhase;
-        // A confirmed transition can outlast the conditions for starting a new one.
-        const finite = active ? djFiniteTrack(current) : this.transitionTrackEligible(current);
-        const pair = finite && (active ? Boolean(next) : !this.pairRestriction(current, next, seconds));
-        // Manual playback is independent of the automation switch. Never
-        // predict an overlap while the engine is still preparing the next track.
-        const planned = this.transitionDraft.enabled && !active && Boolean(this.playbackId);
-        let mode = "single";
-        if (pair) {
-            mode = "cut";
-            if (this.crossfade && (planned || phase === "mix")) mode = "mix";
-            if (!this.crossfade && (planned || active)) mode = "sequential";
-        }
+        // The preview illustrates the setting. During a transition, show only the engine's actual phase.
+        let mode = "cut";
+        if (active ? phase === "mix" : enabled && this.crossfade) mode = "mix";
+        else if (!this.crossfade && (active || enabled)) mode = "sequential";
         const half = seconds * 500;
         const outMs = this.crossfade
             ? (active && phaseDurationMs > 0 ? phaseDurationMs : seconds * 1000)
@@ -1470,29 +1451,24 @@ class DjConsole {
         const chart = this.nodes.envelope;
         const graph = this.nodes.graph;
         graph.dataset.mode = mode;
-        this.nodes["envelope-wrap"].hidden = !finite;
         const width = chart.clientWidth || 800;
         const height = chart.clientHeight || 100;
         const plot = djTransitionEnvelope(width, height, mode, outMs, inMs);
         chart.setAttribute("viewBox", `0 0 ${width} ${height}`);
         this.nodes["plot-guides"].setAttribute("d", plot.guides);
         this.nodes["plot-midline"].setAttribute("d", `M0 ${height/2} H${width}`);
-        for (const [key, curve] of [["out", plot.outgoing], ["in", plot.incoming]]) {
-            const path = finite ? curve : "";
+        for (const [key, path] of [["out", plot.outgoing], ["in", plot.incoming]]) {
             this.nodes[`envelope-${key}`].setAttribute("d", path);
             const closeX = key === "out" ? 0 : mode === "cut" ? width / 2 + 4 : plot.start;
             this.nodes[`envelope-${key}-fill`].setAttribute("d", path ? `${path} V${plot.bottom} H${closeX} Z` : "");
         }
         const overlap = mode === "mix";
         const sequential = mode === "sequential";
-        this.nodes["graph-axis"].hidden = !finite;
-        this.nodes["axis-start"].textContent = pair ? `−${this.durationNumber.format(DJ_GRAPH_CONTEXT_MS / 1000)} s` : msToReadableTime(0);
-        this.nodes["axis-end"].textContent = pair
-            ? `+${this.durationNumber.format((plot.durationMs + DJ_GRAPH_CONTEXT_MS) / 1000)} s`
-            : finite ? msToReadableTime(current.length) : "";
+        this.nodes["axis-start"].textContent = `−${this.durationNumber.format(DJ_GRAPH_CONTEXT_MS / 1000)} s`;
+        this.nodes["axis-end"].textContent = `+${this.durationNumber.format((plot.durationMs + DJ_GRAPH_CONTEXT_MS) / 1000)} s`;
         const note = this.nodes["graph-note"];
-        note.hidden = !pair || phase === "preparing";
-        note.textContent = !pair ? "" : mode === "cut" ? text.transitionCut
+        note.hidden = phase === "preparing";
+        note.textContent = mode === "cut" ? text.transitionCut
             : sequential ? text.transitionSequential : active ? text.transitionOverlap : text.transitionPreview;
         this.nodes["graph-captions"].hidden = !overlap && !sequential;
         this.nodes["mix-duration"].hidden = !overlap;
@@ -1524,17 +1500,10 @@ class DjConsole {
         const message = this.canControl ? (reason ? text[reason] : this.crossfade ? "" : text.transitionLegacy) : "";
         const status = this.nodes["transition-status"];
         if (status.textContent !== message) status.textContent = message;
-        const pair = this.graphTracks();
         if (this.nodes.graph.hidden) {
             this.renderPlayhead(null);
             return;
         }
-        const { current, next } = pair;
-        for (const [key, track] of [["current", current], ["next", next]]) {
-            this.renderCover(this.nodes[`${key}-cover`], track);
-            this.nodes[`${key}-title`].title = track?.title || "";
-            this.nodes[`${key}-title`].textContent = track?.title || (key === "next" ? text.noNextTrack : text.noTrack);
-        }
-        this.renderEnvelope(seconds, pair);
+        this.renderEnvelope(seconds, enabled);
     }
 }

@@ -222,7 +222,7 @@ function buildPlaylistHtml(dataId, playlist, type) {
 
             <div class="section">
                 ${selectable ? `<div class="playlist-selection-toolbar">
-                    ${decodedTracks.length ? `<button type="button" class="spotify-action playlist-selection-action playlist-add-selected" disabled>${escapeHtml(localeTexts.spotifyImport.addSelected)}</button>` : ""}
+                    ${decodedTracks.length ? `<button type="button" class="spotify-action playlist-selection-action playlist-add-selected" disabled>${escapeHtml(formatString(localeTexts.spotifyImport.addSelectedCount, 0))}</button>` : ""}
                     <p class="library-status playlist-operation-status" role="status" hidden></p>
                 </div>` : ""}
                 <div class="track-rows">${buildTrackRows()}</div>
@@ -710,7 +710,7 @@ $(document).ready(function () {
     })
 
     $(document).on("change", ".playlist-track-choice", function () {
-        updateSavedPlaylistSelection(this.closest(".sections"))
+        player.search.spotify.savedSelectionChanged(this.closest(".sections"))
     })
 
     $(document).on("input propertychange change", ".settings-row [data-id]", function () {
