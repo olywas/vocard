@@ -21,7 +21,7 @@ from discord.ext import commands
 from pymongo.errors import DocumentTooLarge
 from voicelink import Player, Track, Playlist, NodePool, LoopType, Filters, Config, MongoDBHandler, LangHandler, LYRICS_PLATFORMS, VoicelinkException
 from voicelink.audio_sources import validate_track_source
-from voicelink.exceptions import NodeException, NodeNotAvailable, NoNodesAvailable, VoiceAccessError
+from voicelink.exceptions import NodeException, NodeNotAvailable, NoNodesAvailable, QueueChanged, VoiceAccessError
 from voicelink.enums import RequestMethod
 from voicelink.filters import MAX_EFFECT_FADE_MS
 from voicelink.panel_search import empty_artist_reply, panel_search
@@ -410,9 +410,27 @@ async def repeatTrack(player: Player, member: Member, data: Dict) -> None:
     await player.set_repeat(requester=member)
 
 @require_permission()
-async def removeTrack(player: Player, member: Member, data: Dict) -> None:
+async def removeTrack(player: Player, member: Member, data: Dict) -> Optional[Dict]:
     index, index2 = data.get("index"), data.get("index2")
-    await player.remove_track(index, index2, requester=member)
+    if "trackId" not in data:
+        await player.remove_track(index, index2, requester=member)
+        return None
+
+    track_id = data["trackId"]
+    reason = "queue_changed"
+    try:
+        if not isinstance(track_id, str) or not 0 < len(track_id) <= MAX_ENCODED_TRACK_LENGTH:
+            reason = "invalid_expected_track"
+            raise QueueChanged()
+        await player.remove_track(index, index2, requester=member, expected_track_id=track_id)
+    except QueueChanged:
+        code = "IPC_QUEUE_REMOVE_CHANGED"
+        reference = panel_error(data, code, reason)["error"]["reference"]
+        return {**error_msg(
+            "The queue changed before the track could be removed. Check the refreshed list and try again. ({0} · {1})",
+            code, reference, user_id=member.id, level="error",
+        ), "code": code, "reference": reference}
+    return None
 
 @require_permission()
 async def clearQueue(player: Player, member: Member, data: Dict) -> None:

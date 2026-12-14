@@ -12,6 +12,9 @@ function getFooterHtml() {
 }
 
 function removeContextMenu() {
+    const trigger = document.querySelector?.('#queue .queue-track-more[aria-expanded="true"]')
+    trigger?.setAttribute("aria-expanded", "false")
+    trigger?.removeAttribute("aria-controls")
     $(".context-menu").remove()
     $("*").off("scroll.contextMenu")
 }
@@ -282,7 +285,17 @@ function buildPlaylistCardHtml(playlist) {
     </div>`
 }
 
-function buildQueueTrackHtml(track) {
+function buildQueueTrackHtml(track, { upcoming = false, canRemove = false } = {}) {
+    const moreLabel = escapeHtml(`${localeTexts.context.queueTrackActions} · ${track.title}`)
+    const removeLabel = escapeHtml(`${localeTexts.context.removeFromQueue} · ${track.title}`)
+    const actions = upcoming ? `<div class="queue-row-controls">
+        <button type="button" class="queue-track-remove" aria-label="${removeLabel}" title="${removeLabel}"${canRemove ? "" : " disabled"}>
+            <span class="material-symbols-outlined" aria-hidden="true">delete_outline</span>
+        </button>
+        <button type="button" class="queue-track-more" aria-label="${moreLabel}" title="${moreLabel}" aria-expanded="false">
+            <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
+        </button>
+    </div>` : `${trackActionsHtml(track)}<span class="material-symbols-outlined clickable">more_horiz</span>`
     return `<div class="track" data-id="${escapeHtml(track.trackId)}">
         <div class="left">
             <div class="thumbnail">
@@ -294,9 +307,56 @@ function buildQueueTrackHtml(track) {
                 <p class="description">${escapeHtml(track.author)}</p>
             </div>
         </div>
-        ${trackActionsHtml(track)}
-        <span class="material-symbols-outlined clickable">more_horiz</span>
+        ${actions}
     </div>`
+}
+
+const queueMenuItems = ["openTrack", "copySong", "copyLink", "skipTo", "moveTop", "moveEnd",
+    "removeTrack", "getRecommendation", "getLyrics", "playlistAddTrack"]
+const pendingQueueRemoval = new WeakMap()
+
+function queueOptions(row) {
+    const queue = row?.parentElement
+    if (queue?.id !== "queue" || !row.dataset.id) return null
+    const index = Array.prototype.indexOf.call(queue.children, row) + 1
+    return index ? { queueRow: row, selectedTrackId: row.dataset.id, selectedTrackIndex: index } : null
+}
+
+function removeQueuedTrack(player, row) {
+    const options = queueOptions(row)
+    if (!player.isDJ || !options) return false
+    const queue = row.parentElement
+    if (pendingQueueRemoval.get(queue)?.parentElement === queue) return false
+
+    if (document.activeElement && row.contains(document.activeElement)) {
+        row.querySelector(".queue-track-more")?.focus({ preventScroll: true })
+    }
+    pendingQueueRemoval.set(queue, row)
+    queue.setAttribute("aria-busy", "true")
+    queue.querySelectorAll(".queue-track-remove").forEach(button => { button.disabled = true })
+    player.send({ op: "removeTrack", index: options.selectedTrackIndex, trackId: options.selectedTrackId })
+    setTimeout(() => {
+        if (pendingQueueRemoval.get(queue) === row && row.parentElement === queue && queue.isConnected) {
+            // Recover from a lost reply. Refresh the list without repeating the removal.
+            player.send({ op: "initPlayer" })
+        }
+    }, 2500)
+    return true
+}
+
+function queueTrackMenuActions(track) {
+    const link = originalTrackLink(track)
+    const song = trackSongText(track)
+    return {
+        openTrack: link ? `<a class="row track-source-link" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer">
+            <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+            ${escapeHtml(link.label)}
+        </a>` : "",
+        copySong: song ? `<button type="button" class="row" id="context-copy-song" data-copy-song="${escapeHtml(song)}">
+            <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
+            ${escapeHtml(localeTexts.trackActions.copySong)}
+        </button>` : "",
+    }
 }
 
 function buildLyricHtml(pageId, data) {
@@ -768,8 +828,23 @@ $(document).ready(function () {
         }
     })
 
+    $(document).on("click", "#queue .queue-row-controls button", function (event) {
+        event.stopPropagation()
+        const row = this.closest(".track")
+        if (this.classList.contains("queue-track-remove")) {
+            removeContextMenu()
+            removeQueuedTrack(player, row)
+        } else if (this.getAttribute("aria-expanded") === "true") {
+            removeContextMenu()
+        } else {
+            const options = queueOptions(row)
+            if (options) buildContextMenu(event, queueMenuItems, options)
+        }
+    })
+
     $(document).on("click", function (e) {
         const $target = $(e.target)
+        if ($target.closest(".queue-menu-playlists summary").length) return
         if ($target.closest(".track-actions, .track-source-link").length) {
             const copy = e.target.closest("[data-copy-song]")
             if (copy) copyTrackText(player, copy.dataset.copySong, localeTexts.trackActions.songCopied)
@@ -1154,15 +1229,8 @@ $(document).ready(function () {
                     buildContextMenu(e, ["getRecommendation", "getLyrics", "playlistAddTrack", "copyLink"], options)
                 }
             } else if ($target.closest("#queue").length) {
-                let $track = $target.closest(".track")
-                if ($track.length) {
-                    const options = {
-                        selectedTrackId: $track.data("id"),
-                        selectedTrackIndex: $track.index("#queue .track") + 1,
-                    }
-                    if ($target.is("span")) {
-                        return buildContextMenu(e, ["skipTo", "moveTop", "moveEnd", "removeTrack", "getRecommendation", "getLyrics", "playlistAddTrack", "copyLink"], options)
-                    }
+                const options = queueOptions(e.target.closest(".track"))
+                if (options && !options.queueRow.parentElement.matches('[aria-busy="true"]')) {
                     player.skipTo(options.selectedTrackIndex)
                 }
             } else if ($target.closest("#history-queue").length) {
@@ -1413,6 +1481,9 @@ $(document).ready(function () {
 
         const id = $(this).attr("id")
         const options = $(".context-menu").data()
+        if (!options) return
+        const queueTrigger = options.queueRow?.querySelector(".queue-track-more")
+        if (queueTrigger && event.originalEvent?.detail === 0) queueTrigger.focus({ preventScroll: true })
 
         let op = {}
         switch (id) {
@@ -1444,12 +1515,9 @@ $(document).ready(function () {
                 player.backTo(options.selectedtrackindex)
                 return
             case "context-remove-track":
-                op = {
-                    op: "removeTrack",
-                    index: options.selectedtrackindex,
-                    trackId: options.selectedtrackid,
-                }
-                break
+                return removeQueuedTrack(player, options.queueRow)
+            case "context-copy-song":
+                return copyTrackText(player, this.dataset.copySong, localeTexts.trackActions.songCopied)
             case "context-move-top":
                 op = {
                     op: "moveTrack",
@@ -1646,13 +1714,8 @@ $(document).ready(function () {
             options = { selectedTrackId: player.currentTrack.trackId }
             menuItems = ["getRecommendation", "getLyrics", "playlistAddTrack", "copyLink"]
         } else if ($target.closest("#queue .track").length) {
-            // Case: Right-click on "#queue .track"
-            const track = $target.closest(".track")
-            options = {
-                selectedTrackId: track.data("id"),
-                selectedTrackIndex: track.index("#queue .track") + 1,
-            }
-            menuItems = ["skipTo", "moveTop", "moveEnd", "removeTrack", "getRecommendation", "getLyrics", "playlistAddTrack", "copyLink"]
+            options = queueOptions(e.target.closest(".track"))
+            if (options) menuItems = queueMenuItems
         } else if ($target.closest("#history-queue .track").length) {
             // Case: Right-click on "#history-queue .track"
             const track = $target.closest(".track")
@@ -1672,36 +1735,46 @@ $(document).ready(function () {
 
     function buildContextMenu(event, buttonNames, options) {
         const copyLink = buttonNames.includes("copyLink") ? contextCopyLink(options) : ""
+        const queueMenu = Boolean(options.queueRow)
+        const queueBusy = queueMenu && options.queueRow.parentElement.matches('[aria-busy="true"]')
+        const canChangeQueue = player.isDJ && !queueBusy
+        const action = (icon, text, id, blocked, alert) => createActionElement(icon, text, id, blocked, alert, queueMenu)
+        let track
+        if (queueMenu) {
+            try { track = decode(options.selectedTrackId) } catch { track = null }
+        }
         const buttonActions = {
-            playNow: createActionElement("play_arrow", localeTexts.context.playNow, "context-play-now"),
-            playNext: createActionElement("redo", localeTexts.context.playNext, "context-play-next"),
-            addToQueue: createActionElement("add_notes", localeTexts.context.addToQueue, "context-play-add-to-queue"),
-            removeTrack: createActionElement("do_not_disturb_on", localeTexts.context.removeFromQueue, "context-remove-track", !player.isDJ, true),
-            skipTo: createActionElement("skip_next", localeTexts.context.skipTo, "context-skip-to", options.selectedTrackIndex !== 1 || !player.isDJ),
-            backTo: createActionElement("skip_previous", localeTexts.context.backTo, "context-back-to", options.selectedTrackIndex !== 1 || !player.isDJ),
-            moveTop: createActionElement("text_select_move_up", localeTexts.context.moveToTop, "context-move-top", options.selectedTrackIndex === 1 || !player.isDJ),
-            moveEnd: createActionElement(
+            ...(queueMenu ? queueTrackMenuActions(track) : {}),
+            playNow: action("play_arrow", localeTexts.context.playNow, "context-play-now"),
+            playNext: action("redo", localeTexts.context.playNext, "context-play-next"),
+            addToQueue: action("add_notes", localeTexts.context.addToQueue, "context-play-add-to-queue"),
+            removeTrack: action("delete_outline", localeTexts.context.removeFromQueue, "context-remove-track", !canChangeQueue, true),
+            skipTo: action("skip_next", localeTexts.context.skipTo, "context-skip-to", options.selectedTrackIndex !== 1 || !canChangeQueue),
+            backTo: action("skip_previous", localeTexts.context.backTo, "context-back-to", options.selectedTrackIndex !== 1 || !canChangeQueue),
+            moveTop: action("text_select_move_up", localeTexts.context.moveToTop, "context-move-top", options.selectedTrackIndex === 1 || !canChangeQueue),
+            moveEnd: action(
                 "text_select_move_down",
                 localeTexts.context.moveToBottom,
                 "context-move-bottom",
-                options.selectedTrackId === player.queue.at(-1)?.trackId || !player.isDJ
+                (queueMenu ? options.selectedTrackIndex === options.queueRow.parentElement.children.length
+                    : options.selectedTrackId === player.queue.at(-1)?.trackId) || !canChangeQueue
             ),
             copyLink: copyLink ? `<button type="button" class="row" id="context-copy-link">
                 <span class="material-symbols-outlined filled" aria-hidden="true">content_copy</span>
                 ${escapeHtml(localeTexts.context.copyLink)}
             </button>` : "",
-            getRecommendation: createActionElement("thumb_up", localeTexts.context.recommendation, "context-get-recommendation"),
-            getLyrics: createActionElement("lyrics", localeTexts.context.getLyrics, "context-get-lyrics"),
-            playlistShuffle: createActionElement("shuffle", localeTexts.context.playShuffle, "context-playlist-play-shuffle"),
+            getRecommendation: action("thumb_up", localeTexts.context.recommendation, "context-get-recommendation"),
+            getLyrics: action("lyrics", localeTexts.context.getLyrics, "context-get-lyrics"),
+            playlistShuffle: action("shuffle", localeTexts.context.playShuffle, "context-playlist-play-shuffle"),
             playlistSync: `<button type="button" class="row" id="context-playlist-sync">
                 <span class="material-symbols-outlined filled" aria-hidden="true">sync</span>
                 ${escapeHtml(localeTexts.spotifyImport.sync)}
             </button>`,
-            playlistRemoveTrack: createActionElement("do_not_disturb_on", localeTexts.context.removeTrack, "context-playlist-remove-track", false, true),
-            playlistRemove: createActionElement("playlist_remove", localeTexts.playlist.delete.title, "context-playlist-remove"),
-            playlistRename: createActionElement("bookmark", localeTexts.playlist.rename.title, "context-playlist-rename"),
-            playlistCreate: createActionElement("playlist_add", localeTexts.playlist.create.title, "context-playlist-create"),
-            playlistAddTrack: createPlaylistAddTrackElement(),
+            playlistRemoveTrack: action("do_not_disturb_on", localeTexts.context.removeTrack, "context-playlist-remove-track", false, true),
+            playlistRemove: action("playlist_remove", localeTexts.playlist.delete.title, "context-playlist-remove"),
+            playlistRename: action("bookmark", localeTexts.playlist.rename.title, "context-playlist-rename"),
+            playlistCreate: action("playlist_add", localeTexts.playlist.create.title, "context-playlist-create"),
+            playlistAddTrack: createPlaylistAddTrackElement(queueMenu),
         }
 
         var contextMenuHtml = ""
@@ -1724,7 +1797,13 @@ $(document).ready(function () {
         }
     }
 
-    function createActionElement(icon, text, id, isBlocked = false, isAlert = false) {
+    function createActionElement(icon, text, id, isBlocked = false, isAlert = false, nativeButton = false) {
+        if (nativeButton) {
+            return `<button type="button" class="row${isAlert ? " alert" : ""}" id="${id}"${isBlocked ? " disabled" : ""}>
+                <span class="material-symbols-outlined" aria-hidden="true">${icon}</span>
+                ${escapeHtml(text)}
+            </button>`
+        }
         const blockedClass = isBlocked ? "blocked" : ""
         const alertClass = isAlert ? "alert" : ""
         return `<div class="row ${alertClass} ${blockedClass}" id="${id}">
@@ -1733,7 +1812,17 @@ $(document).ready(function () {
                 </div>`
     }
 
-    function createPlaylistAddTrackElement() {
+    function createPlaylistAddTrackElement(queueMenu = false) {
+        if (queueMenu) {
+            const playlists = Object.entries(player.playlists).filter(([, playlist]) => playlist.type === "playlist")
+            if (!playlists.length) return ""
+            return `<details class="queue-menu-playlists"><summary class="row">
+                <span class="material-symbols-outlined" aria-hidden="true">playlist_add</span>
+                ${escapeHtml(localeTexts.context.addToPlaylist)}
+            </summary>${playlists.map(([id, playlist]) => `<button type="button" class="row" id="context-playlist-add-track${escapeHtml(id)}" data-id="${escapeHtml(id)}">
+                ${escapeHtml(playlist.name)}
+            </button>`).join("")}</details>`
+        }
         let html = `
             <div class="row">
                 <div class="btn">
@@ -1771,6 +1860,14 @@ $(document).ready(function () {
         // Create the context menu container dynamically
         const contextMenu = $(`<div class="context-menu"></div>`).html(contextMenuHtml)
         const syncButton = contextMenu.find("#context-playlist-sync")
+        const queueTrigger = options.queueRow?.querySelector(".queue-track-more")
+        if (queueTrigger) {
+            contextMenu.addClass("queue-track-menu").attr({
+                id: "queue-track-menu", role: "group", "aria-label": queueTrigger.getAttribute("aria-label"),
+            })
+            queueTrigger.setAttribute("aria-expanded", "true")
+            queueTrigger.setAttribute("aria-controls", "queue-track-menu")
+        }
         if (syncButton.length) contextMenu.addClass("playlist-context-menu")
 
         // Append it to the body
@@ -1781,8 +1878,8 @@ $(document).ready(function () {
 
         let x = e.pageX,
             y = e.pageY
-        if (syncButton.length) {
-            const anchor = e.target.getBoundingClientRect()
+        if (queueTrigger || syncButton.length) {
+            const anchor = (queueTrigger ?? e.target).getBoundingClientRect()
             x = anchor.right - cmWidth
             y = anchor.bottom + cmHeight <= winHeight ? anchor.bottom : anchor.top - cmHeight
         }
@@ -1814,9 +1911,25 @@ $(document).ready(function () {
         // Add data attributes from options
         if (options && typeof options === "object") {
             Object.entries(options).forEach(([key, value]) => {
-                if (key === "searchInput" || key === "copyLink") contextMenu.data(key, value)
+                if (key === "searchInput" || key === "copyLink" || key === "queueRow") contextMenu.data(key, value)
                 else contextMenu.attr(`data-${key}`, value)
             })
+        }
+
+        if (queueTrigger) {
+            contextMenu.on("keydown", event => {
+                if (event.key === "Escape") {
+                    event.preventDefault()
+                    removeContextMenu()
+                    queueTrigger.focus({ preventScroll: true })
+                }
+            })
+            contextMenu.on("focusout", event => {
+                if (event.relatedTarget && !contextMenu[0].contains(event.relatedTarget) && event.relatedTarget !== queueTrigger) {
+                    removeContextMenu()
+                }
+            })
+            contextMenu.find("a[href], button:not([disabled]), summary").get(0)?.focus({ preventScroll: true })
         }
 
         if (syncButton.length) {
@@ -1831,7 +1944,9 @@ $(document).ready(function () {
         }
 
         // Attach scroll event listener to remove the menu on any scrollable container
-        $("*").on("scroll.contextMenu", removeContextMenu)
+        $("*").on("scroll.contextMenu", event => {
+            if (!queueTrigger || !contextMenu[0].contains(event.target)) removeContextMenu()
+        })
     }
 
     function buildTrackPage(trackId) {
@@ -1958,7 +2073,7 @@ $(document).ready(function () {
         }
 
         // Close queue if clicking outside of queue and its toggle button, and queue is active
-        if (!$target.closest(".queue-container").length && !$target.closest("#toggle-queue-view").length && $(".queue-container").hasClass("active")) {
+        if (!$target.closest(".queue-container, #toggle-queue-view, .queue-track-menu").length && $(".queue-container").hasClass("active")) {
             closeAllOverlays()
         }
     })

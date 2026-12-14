@@ -15,6 +15,16 @@ PROC_NET = Path('/proc/net')
 CGROUP = Path('/sys/fs/cgroup')
 MS = 1_000_000
 SECOND = 1_000 * MS
+SENDER_COMM = 'QueueManagerPoo'
+SENDER_MAX_AGE = 2 * SECOND
+LATE_READ = 40 * MS
+WAIT_CHANNELS = {
+    'hrtimer_nanosleep': 'timer', 'do_nanosleep': 'timer',
+    'futex_wait': 'futex', 'futex_wait_queue': 'futex', 'futex_wait_queue_me': 'futex',
+    'futex_wait_multiple': 'futex',
+    'sk_wait_data': 'socket', 'sk_stream_wait_memory': 'socket',
+    'sock_alloc_send_pskb': 'socket', '__skb_wait_for_more_packets': 'socket',
+}
 
 
 @contextmanager
@@ -101,6 +111,59 @@ def _delta(before, after, unit=1):
     return (after - before) // unit
 
 
+def _sender_stat(task):
+    head, _, tail = _resource_text(task, 'stat').rpartition(') ')
+    fields = tail.split()
+    # These are state (3), starttime (22) and processor (39) in proc_pid_stat(5).
+    if head.partition(' (')[2] != SENDER_COMM or len(fields) < 37:
+        return None
+    if len(fields[19]) > 20 or (started := _number(fields[19])) is None:
+        return None
+    state = fields[0]
+    state = state.upper() if state in ('R', 'S', 'D', 'T', 't') else 'other'
+    cpu = _number(fields[36]) if len(fields[36]) <= 5 else None
+    return started, state, cpu if cpu is not None and cpu <= 65_535 else None
+
+
+def _sender_wait(task):
+    fields = _resource_text(task, 'schedstat').split()
+    if len(fields) == 3 and len(fields[1]) <= 20:
+        return _number(fields[1])
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class _SenderProbe:
+    task: Path
+    started: int
+    waited: int | None
+    at_ms: int
+    state: str
+    wchan: str
+    cpu: int | None
+
+    @classmethod
+    def read(cls, task, at_ms):
+        if (stat := _sender_stat(task)) is None:
+            return None
+        started, state, cpu = stat
+        symbol = _resource_text(task, 'wchan').strip()
+        wchan = WAIT_CHANNELS.get(symbol, 'other') if symbol not in ('', '0') else 'unknown'
+        return cls(task, started, _sender_wait(task), at_ms, state, wchan, cpu)
+
+    def fields(self, timely_resume):
+        extra = dict(sender_gap_at_ms=self.at_ms, sender_gap_state=self.state, sender_gap_wchan=self.wchan)
+        if self.cpu is not None:
+            extra['sender_gap_cpu'] = self.cpu
+        if timely_resume and self.waited is not None:
+            resumed = _sender_stat(self.task)
+            if resumed is not None and resumed[0] == self.started:
+                wait = _delta(self.waited, _sender_wait(self.task), MS)
+                if isinstance(wait, int):
+                    extra['sender_gap_wait_ms'] = wait
+        return extra
+
+
 @dataclass(frozen=True, slots=True)
 class _Sample:
     before: int
@@ -132,7 +195,7 @@ class _Window:
             raise ValueError('UDP counter went backwards')
         interval = sample.after - self.last.after
         self.sample_max = max(self.sample_max, interval)
-        if interval >= 40 * MS:
+        if interval >= LATE_READ:
             self.sample_delays += 1
         # A late counter read can accumulate normal traffic. Count a group only
         # if the entire interval, including both reads, fits inside one frame.
@@ -209,6 +272,7 @@ class AudioCadence:
         self._session = None
         self._live = None
         self._closed = False
+        self._sender_worker = (None, 0)
         self._next_gap = self._next_error = 0
 
     def set_active(self, active):
@@ -238,7 +302,21 @@ class AudioCadence:
         with self._lock:
             return self._live.metrics(monotonic_ns()) if self._live is not None else {}
 
+    def set_sender_worker(self, task, measured_at):
+        """Publish the latest unambiguous choice without reading procfs under the lock."""
+        with self._lock:
+            if self._session is not None:
+                self._sender_worker = task, measured_at
+
+    def _probe_sender(self, sample, quiet):
+        with self._lock:
+            task, measured_at = self._sender_worker
+        if task is not None and 0 <= sample.after - measured_at <= SENDER_MAX_AGE:
+            return _SenderProbe.read(task, quiet // MS)
+        return None
+
     def _stop(self):
+        self._sender_worker = (None, 0)
         if self._session is not None:
             self._session.set()
             self._session = None
@@ -273,18 +351,32 @@ class AudioCadence:
             if self._session is not stop:
                 return
             self._live = live
+        probe = None
+        probed = False
         try:
             while not stop.wait(0.01):
                 sample = _sample(read)
                 if stop.is_set():
                     break
+                previous = window.last
                 gap = window.observe(sample)
+                timely = sample.after - previous.after < LATE_READ
                 with self._lock:
                     live.observe(sample)
-                if gap is not None and sample.after >= self._next_gap:
-                    self._next_gap = sample.after + 10 * SECOND
-                    LOG.warning('AUDIO_UDP_GAP version=%s component=audio stage=udp id=%s gap_ms=%s '
-                                'sample_max_ms=%s', self._version, uuid4().hex, gap, window.sample_max // MS)
+                if sample.out != previous.out:
+                    if gap is not None and sample.after >= self._next_gap:
+                        self._next_gap = sample.after + 10 * SECOND
+                        fields = probe.fields(timely) if probe is not None else {}
+                        suffix = ''.join(f' {name}=%s' for name in fields)
+                        LOG.warning('AUDIO_UDP_GAP version=%s component=audio stage=udp id=%s gap_ms=%s '
+                                    'sample_max_ms=%s' + suffix, self._version, uuid4().hex,
+                                    gap, window.sample_max // MS, *fields.values())
+                    probe, probed = None, False
+                elif (not probed and timely and 50 * MS <= window.quiet < 100 * MS
+                      and sample.after >= self._next_gap):
+                    # One early observation per quiet interval. Keep the UDP reader independent of late probes.
+                    probed = True
+                    probe = self._probe_sender(sample, window.quiet)
                 if sample.after - window.start.after >= 30 * SECOND:
                     resources = self._summary(window, resources, cgroup)
                     window.roll()

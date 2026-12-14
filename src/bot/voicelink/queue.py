@@ -26,7 +26,7 @@ import discord
 from itertools import cycle
 from typing import Optional, Tuple, Callable, Dict, List
 
-from .exceptions import QueueFull, OutofList
+from .exceptions import QueueFull, OutofList, QueueChanged
 from .objects import Track
 from .enums import LoopType
 
@@ -145,15 +145,21 @@ class Queue:
             raise OutofList(self.get_msg("queue.errors.outOfList"))
 
         try:
-            item = self._queue[self._position + target - 1]
-            self._queue.remove(item)
+            item = self._queue.pop(self._position + target - 1)
             self.put_at_index(to, item)
             return item
         except:
             raise OutofList(self.get_msg("queue.errors.outOfList"))
 
-    def remove(self, index: int, index2: int = None, member: discord.Member = None) -> Dict[int, Track]:
+    def remove(self, index: int, index2: int = None, member: discord.Member = None, *,
+               expected_track_id: Optional[str] = None) -> Dict[int, Track]:
         pos = self._position - 1
+        if expected_track_id is not None and (
+            type(index) is not int or not 0 < index <= self.count or
+            (index2 is not None and (type(index2) is not int or index2 != index)) or
+            self._queue[pos + index].track_id != expected_track_id
+        ):
+            raise QueueChanged()
 
         if index2 is None:
             index2 = index
@@ -162,14 +168,10 @@ class Queue:
             index, index2 = index2, index
 
         try:
-            removed_tracks: Dict[str, Track] = {}
-            for i, track in enumerate(self._queue[pos + index: pos + index2 + 1]):
-                if member and track.requester != member:
-                    continue
-
-                self._queue.remove(track)
-                removed_tracks[pos + index + i] = track
-
+            positions = range(*slice(pos + index, pos + index2 + 1).indices(len(self._queue)))
+            removed_tracks = {i: self._queue[i] for i in positions if not member or self._queue[i].requester == member}
+            for i in reversed(removed_tracks):
+                del self._queue[i]
             return removed_tracks
         except:
             raise OutofList(self.get_msg("queue.errors.outOfList"))

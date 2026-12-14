@@ -426,6 +426,10 @@ const methods = {
             ghostClass: "sortable-ghost",
             chosenClass: "sortable-chosen",
             disabled: !data?.isDj,
+            filter: ".queue-row-controls",
+            preventOnFilter: false,
+            onStart: () => removeContextMenu(),
+            onMove: ({ to }) => to.getAttribute("aria-busy") !== "true",
 
             onEnd: function (evt) {
                 let index = evt.oldIndex + 1;
@@ -704,11 +708,12 @@ const methods = {
 
     removeTrack: function (player, data) {
         const indexes = data.indexes;
-        const firstTrackId = data.firstTrackId;
-
-        if (player.queue.at(indexes[0]).trackId !== firstTrackId) {
-            player.send({ op: "initPlayer" });
+        if (!Array.isArray(indexes) || !indexes.length || indexes.some((index, i) =>
+            !Number.isInteger(index) || index < 0 || index >= player.queue.length ||
+            (i > 0 && index <= indexes[i - 1])) || player.queue[indexes[0]]?.trackId !== data.firstTrackId) {
+            return player.send({ op: "initPlayer" });
         }
+        const firstTrackTitle = player.queue[indexes[0]].title;
 
         for (let i = indexes.length - 1; i >= 0; i--) {
             player.queue.splice(indexes[i], 1);
@@ -717,7 +722,7 @@ const methods = {
         if (indexes.length == 1) {
             var msg = formatString(
                 localeTexts.removeTrack,
-                decode(firstTrackId).title
+                firstTrackTitle
             );
         } else {
             var msg = formatString(localeTexts.removeMultiple, indexes.length);
@@ -1120,6 +1125,11 @@ const methods = {
     },
 
     errorMsg: function (player, data) {
+        if (data.code === "IPC_QUEUE_REMOVE_CHANGED") {
+            player.send({ op: "initPlayer" });
+            const incident = errorReference(data.code, data.reference);
+            return player.tm.showToast("error", `${localeTexts.queueRemoveChanged} (${incident})`);
+        }
         player.tm.showToast(data["level"], data["msg"]);
     },
 };
@@ -1514,12 +1524,20 @@ class Player {
     }
 
     updateQueueList() {
+        const queue = document.getElementById("queue");
+        const focusedTrack = document.activeElement?.closest("#queue .track");
+        const focusIndex = focusedTrack ? Array.prototype.indexOf.call(queue.children, focusedTrack) : -1;
         removeContextMenu();
-        $("#queue").html(
+        $("#queue").removeAttr("aria-busy").html(
             this.queue
                 .slice(this.currentQueuePosition + 1)
-                .map((track) => buildQueueTrackHtml(track))
+                .map((track) => buildQueueTrackHtml(track, { upcoming: true, canRemove: this.isDJ }))
+                .join("")
         );
+        if (focusIndex >= 0) {
+            const row = queue.children[Math.min(focusIndex, queue.children.length - 1)];
+            (row?.querySelector(".queue-track-more") ?? queue).focus({ preventScroll: true });
+        }
 
         $("#history-queue").html(
             this.queue
@@ -1609,8 +1627,6 @@ class Player {
         }
         const text = {
             "#controller-description": artist,
-            "#controller-radio-full-title": station ? title : "",
-            "#controller-radio-full-artist": station ? artist : "",
             "#now-playing-description": artist,
             "#controller-station": song?.station ?? "",
             "#now-playing-station": song?.station ?? "",
@@ -1621,8 +1637,6 @@ class Player {
             if (element.text() !== value) element.text(value);
         }
         $("#playback-controller").toggleClass("is-radio", Boolean(station));
-        $("#controller-radio-details").prop("hidden", !station);
-        if (!station) $("#controller-radio-details").prop("open", false);
         $("#controller-station").prop("hidden", !song);
         $("#now-playing-station").prop("hidden", !song);
         $("#now-playing-radio-status").prop("hidden", !error);

@@ -43,6 +43,15 @@ for (const ready of [true, false]) {
     }
 }
 
+test("the playback bar keeps one radio title, artist and station with the heart and no disclosure", () => {
+    const controller = fs.readFileSync("src/dashboard/templates/controller.html", "utf8")
+    const left = controller.match(/id="control-info">([\s\S]*?)<div class="center important">/)[1]
+    assert.doesNotMatch(left, /<details\b|<summary\b|expand_less/)
+    for (const id of ["controller-title", "controller-description", "controller-station", "like-btn"]) {
+        assert.equal(Array.from(left.matchAll(new RegExp(`id="${id}"`, "g"))).length, 1, id)
+    }
+})
+
 const source = ["utils", "spotify-import", "search", "library", "action", "objects", "transformer", "websocket"].map(name =>
     fs.readFileSync(`src/dashboard/assets/js/${name}.js`, "utf8")
 ).join("\n")
@@ -51,6 +60,9 @@ const localeTexts = {
     effects: { tags: {} }, resultsFoundCount: "Results",
     ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
     repeatModes: { off: "Off" },
+    removeTrack: "Removed {0} from the queue.",
+    queueRemoveChanged: "The queue changed before the track could be removed.",
+    context: { queueTrackActions: "Track actions", removeFromQueue: "Remove from queue" },
     trackActions: {
         youtube: "Open on YouTube", spotify: "Open on Spotify", radioSearch: "Search on YouTube",
         youtubeMusic: "Open on YouTube Music", soundcloud: "Open on SoundCloud", mp3: "Open MP3 file",
@@ -87,7 +99,9 @@ const api = vm.runInNewContext(source + `
         copyTrackText: typeof copyTrackText === "function" ? copyTrackText : null,
         copyableTrackUrl: typeof copyableTrackUrl === "function" ? copyableTrackUrl : null,
         receiveRadioMetadata: methods.radioMetadata,
-        updateTrackDetails: Player.prototype.updateTrackDetails })`, context)
+        updateTrackDetails: Player.prototype.updateTrackDetails, removeTrackUpdate: methods.removeTrack, errorMessage: methods.errorMsg,
+        queueTrackMenuActions: typeof queueTrackMenuActions === "function" ? queueTrackMenuActions : null,
+        removeQueuedTrack: typeof removeQueuedTrack === "function" ? removeQueuedTrack : null })`, context)
 
 const youtubeSong = {
     ...track, trackId: "youtube-track", source: "youtube", identifier: "dQw4w9WgXcQ",
@@ -121,6 +135,92 @@ test("search, history and queue open the canonical provider address independentl
         assert.match(searchMarkup, /<button[^>]+search-track-select[\s\S]*<\/button>[\s\S]*<a\b/,
             "the original link and search selection must have separate keyboard controls")
     }
+})
+
+test("upcoming tracks put link and copy in the menu beside an accessible trash button", () => {
+    const html = api.buildQueueTrackHtml(youtubeSong, { upcoming: true, canRemove: true })
+    assert.doesNotMatch(html, /href=|track-actions|data-copy-song/)
+    assert.match(html, /<button[^>]+queue-track-more[^>]+aria-label="Track actions · R&amp;B/)
+    assert.match(html, /<button[^>]+queue-track-remove[^>]+aria-label="Remove from queue · R&amp;B/)
+    assert.ok(html.includes(">delete_outline</span>"))
+    assert.match(api.buildQueueTrackHtml(youtubeSong, { upcoming: true }), /queue-track-remove[^>]+ disabled/)
+    assert.doesNotMatch(api.buildQueueTrackHtml(youtubeSong), /queue-track-remove/)
+    assert.match(api.buildQueueTrackHtml(youtubeSong), /track-source-link/)
+})
+
+test("upcoming menu exposes the canonical link and exact copy action only when available", () => {
+    assert.ok(api.queueTrackMenuActions)
+    let actions = api.queueTrackMenuActions(youtubeSong)
+    assert.ok(actions.openTrack.includes('href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer"'))
+    assert.match(actions.openTrack, /Open on YouTube/)
+    assert.match(actions.copySong, /data-copy-song="O&#39;Connor &amp; Sons – R&amp;B &lt;Live&gt; &quot;Remix&quot;"/)
+    actions = api.queueTrackMenuActions({ source: "http", isStream: true, title: "Radio", uri: "https://example.test/stream?secret=1" })
+    assert.equal(actions.openTrack, "")
+    assert.equal(actions.copySong, "")
+    actions = api.queueTrackMenuActions({ ...track, source: "unknown" })
+    assert.equal(actions.openTrack, "")
+    assert.ok(actions.copySong)
+})
+
+test("removing an upcoming duplicate uses its current position and blocks a second request before confirmation", () => {
+    assert.ok(api.removeQueuedTrack)
+    const sent = []
+    const player = { isDJ: true, send: op => sent.push({ ...op }) }
+    const queue = { id: "queue", dataset: {}, setAttribute() {}, querySelectorAll: () => [] }
+    const first = { parentElement: queue, dataset: { id: "identical-id" } }
+    const second = { parentElement: queue, dataset: { id: "identical-id" } }
+    const third = { parentElement: queue, dataset: { id: "third-id" } }
+    const previousTimer = context.setTimeout
+    context.setTimeout = () => {}
+    try {
+        queue.children = [first, third, second]
+        player.isDJ = false
+        assert.equal(api.removeQueuedTrack(player, second), false)
+        player.isDJ = true
+        assert.equal(api.removeQueuedTrack(player, second), true)
+        assert.equal(api.removeQueuedTrack(player, first), false)
+        assert.deepEqual(sent, [{ op: "removeTrack", index: 3, trackId: "identical-id" }])
+        queue.children = [third, first]
+        second.parentElement = null
+        assert.equal(api.removeQueuedTrack(player, second), false)
+        assert.equal(api.removeQueuedTrack(player, first), true)
+        assert.deepEqual(sent.at(-1), { op: "removeTrack", index: 2, trackId: "identical-id" })
+    } finally {
+        context.setTimeout = previousTimer
+    }
+})
+
+test("an invalid removal confirmation refreshes the queue without splicing a different track", () => {
+    const original = [youtubeSong, spotifySong]
+    for (const indexes of [[0], [1, 5], [-1], [1, 1], []]) {
+        const queue = [...original]
+        const sent = []
+        const player = { queue, send: op => sent.push({ ...op }) }
+        api.removeTrackUpdate(player, { indexes, firstTrackId: spotifySong.trackId })
+        assert.deepEqual(queue, original)
+        assert.deepEqual(sent, [{ op: "initPlayer" }])
+    }
+})
+
+test("an accepted removal confirmation deletes the indexed occurrence", () => {
+    const earlier = { ...youtubeSong, title: "Earlier repeat" }
+    const queue = [earlier, spotifySong, youtubeSong]
+    const sent = []
+    const toasts = []
+    const player = { queue, send: op => sent.push(op), updateCurrentQueuePos() {}, tm: { showToast: (...toast) => toasts.push(toast) } }
+    api.removeTrackUpdate(player, { indexes: [2], firstTrackId: youtubeSong.trackId, requesterId: "1" })
+    assert.deepEqual(queue, [earlier, spotifySong])
+    assert.deepEqual(sent, [])
+    assert.deepEqual(toasts, [["1", 'Removed R&B <Live> "Remix" from the queue.']])
+})
+
+test("a stale queue error requests a fresh snapshot and keeps the localizable incident", () => {
+    const sent = []
+    const toasts = []
+    const player = { send: op => sent.push({ ...op }), tm: { showToast: (...toast) => toasts.push(toast) } }
+    api.errorMessage(player, { level: "error", msg: "fallback", code: "IPC_QUEUE_REMOVE_CHANGED", reference: "a".repeat(32) })
+    assert.deepEqual(sent, [{ op: "initPlayer" }])
+    assert.match(toasts[0][1], /IPC_QUEUE_REMOVE_CHANGED · a{32}/)
 })
 
 test("a malformed provider ID or radio stream cannot produce an external track link", () => {
@@ -488,13 +588,19 @@ test("live radio metadata updates both player views without reloading and expose
         const longTitle = "A long radio title ".repeat(9).trim()
         receive({ radioNow: { ...radioNow, title: longTitle } })
         assert.equal(selector("#controller-title").content, longTitle)
-        assert.equal(selector("#controller-radio-full-title").content, longTitle)
-        assert.equal(selector("#controller-radio-full-artist").content, "The A & B")
+        assert.equal(Array.from(selector("#controller-title").markup.matchAll(/<a\b/g)).length, 1)
+        assert.equal(selector("#controller-title").title, longTitle)
+        assert.equal(selector("#controller-description").content, "The A & B")
+        assert.equal(selector("#controller-station").content, "Jazz station")
+        assert.equal(selector("#controller-station").hidden, false)
         assert.match(selector("#radio-recent-list").markup, /Song &lt;live&gt;/)
 
         receive({ radioNow: null, radioError: "e".repeat(32) })
         api.updateTrackDetails.call(player)
         assert.equal(selector("#controller-title").content, "Jazz station")
+        assert.doesNotMatch(selector("#controller-title").markup, /<a\b/)
+        assert.equal(selector("#controller-description").content, "")
+        assert.equal(selector("#controller-station").hidden, true)
         assert.match(selector("#now-playing-radio-status").content, /Playback continues.*AUDIO_RADIO_METADATA_FAILED · e{32}/)
         receive({ radioNow: null, radioError: "not-a-reference" })
         api.updateTrackDetails.call(player)
@@ -573,7 +679,7 @@ test("radio history follows pause, resume, station changes and the playback-ende
     }
 })
 
-test("switching bots hides details from an old station even when both catalogues contain it", () => {
+test("switching bots clears radio state for an old station even when both catalogues contain it", () => {
     const station = { id: "local", name: "Local Radio", trackId: "local-track" }
     const firstBot = { id: "1", name: "First", radioStations: [station] }
     const secondBot = { id: "2", name: "Second", radioStations: [station] }
@@ -587,9 +693,9 @@ test("switching bots hides details from an old station even when both catalogues
             isConnected: true, send() {}, updateSelectedBotView() {},
         })
         player.updateTrackDetails()
-        assert.equal(selector("#controller-radio-details").hidden, false, "the older snapshot identifies a station using the catalogue")
+        assert.equal(selector("#playback-controller")["is-radio"], true, "the older snapshot identifies a station using the catalogue")
         player.updateSelectedBot(secondBot.id)
-        assert.equal(selector("#controller-radio-details").hidden, true)
+        assert.equal(selector("#playback-controller")["is-radio"], false)
         assert.equal(selector("#radio-recent-section").hidden, true)
     } finally {
         context.$ = previousQuery
@@ -961,7 +1067,7 @@ Object.assign(context.document, {
     createElement: () => ({}),
 })
 Object.assign(localeTexts.radio, { connecting: "Connecting", empty: "No stations" })
-localeTexts.context = { addToQueue: "Add to queue" }
+Object.assign(localeTexts.context, { addToQueue: "Add to queue" })
 localeTexts.live = "Live"
 const radioPlayer = Object.assign(Object.create(api.Player.prototype), {
     bots: new Map(), selectedBot: null, send() {},

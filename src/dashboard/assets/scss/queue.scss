@@ -255,6 +255,51 @@
         }
     }
 
+    #queue .queue-row-controls {
+        display: flex;
+        flex: none;
+        gap: 0.125rem;
+
+        button {
+            display: grid;
+            place-items: center;
+            min-width: 2rem;
+            min-height: 2rem;
+            padding: 0;
+            border: 0;
+            border-radius: 0.375rem;
+            background: transparent;
+            color: var(--text-muted);
+            cursor: pointer;
+
+            &:hover, &:focus-visible {
+                color: var(--text);
+                background: var(--bg);
+            }
+
+            &:focus-visible {
+                outline: 2px solid var(--primary);
+                outline-offset: -2px;
+            }
+
+            &:disabled {
+                opacity: 0.4;
+                cursor: default;
+            }
+
+            span {
+                opacity: 1;
+            }
+        }
+
+        @media (pointer: coarse) {
+            button {
+                min-width: 2.75rem;
+                min-height: 2.75rem;
+            }
+        }
+    }
+
     #radio-recent-section[hidden] {
         display: none;
     }
@@ -408,5 +453,48 @@
     }
     .queue-container.active ~ #queue-overlay.mobile-overlay {
         display: block;
+    }
+}
+
+.context-menu.queue-track-menu {
+    position: fixed;
+    z-index: 1003;
+    max-width: calc(100vw - 0.5rem);
+    max-height: calc(100dvh - 0.5rem);
+    overflow: auto;
+
+    .row {
+        width: 100%;
+        border: 0;
+        background: transparent;
+        color: var(--text);
+        font: inherit;
+        font-size: 0.875rem;
+        text-align: start;
+        text-decoration: none;
+
+        &:focus-visible {
+            outline: 2px solid var(--primary);
+            outline-offset: -2px;
+        }
+
+        &:hover, &:focus-visible {
+            background: var(--bg);
+        }
+
+        &:disabled {
+            color: var(--text-muted);
+            opacity: 0.5;
+            cursor: default;
+        }
+
+        &.alert {
+            color: #cc8889;
+        }
+    }
+
+    .queue-menu-playlists button {
+        padding-inline-start: 2.75rem;
+        overflow-wrap: anywhere;
     }
 }

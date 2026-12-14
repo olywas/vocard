@@ -182,11 +182,15 @@ function trackLinkHtml(link, text = "") {
     return `<a class="track-source-link track-action" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">${icon}${name}</a>`;
 }
 
-function trackActionsHtml(track, radioSong, { includeLink = true } = {}) {
+function trackSongText(track, radioSong) {
     const httpStream = track?.source === "http" && track.isStream;
     const artist = radioSong?.artist ?? (httpStream ? "" : track?.author);
     const title = radioSong?.title ?? track?.title;
-    const name = artist?.trim() && title?.trim() ? `${artist.trim()} – ${title.trim()}` : "";
+    return artist?.trim() && title?.trim() ? `${artist.trim()} – ${title.trim()}` : "";
+}
+
+function trackActionsHtml(track, radioSong, { includeLink = true } = {}) {
+    const name = trackSongText(track, radioSong);
     const link = includeLink ? trackLinkHtml(originalTrackLink(track)) : "";
     const label = name ? escapeHtml(localeTexts.trackActions.copySong) : "";
     const copy = name ? `<button type="button" class="track-copy-song track-action" data-copy-song="${escapeHtml(name)}" title="${label}" aria-label="${label}">

@@ -4,6 +4,8 @@
 
 ### English
 
+- In Up next, use the trash button to remove one track. Open the three-dot menu to copy the song details or open and copy its source link when available. Moving or removing a repeated track now targets the selected occurrence.
+- Linux audio reports can include a snapshot of the active UDP sender thread during a gap. This helps investigate stalls without changing playback or recording audio.
 - The bot leaves voice after one full minute without people, even during playback or in 24/7 mode. Anyone returning cancels the countdown. The audio report lists the reason.
 - The player bar shows the radio song and artist when available. Click the title to search YouTube. Radio history appears below the current song only while the station is playing.
 - Preview the overlap between the current and next track even with an empty queue. Turning automatic transitions off shows a cut. Starting a real mix still requires two eligible tracks.
@@ -14,6 +16,8 @@
 
 ### Polski
 
+- W sekcji „Dalej w kolejce” kosz usuwa jeden utwór. Menu pod trzema kropkami pozwala skopiować dane utworu oraz otworzyć lub skopiować dostępny link. Przy powtórkach przenoszenie i usuwanie dotyczy wskazanej pozycji.
+- W Linuksie raport audio może pokazać stan aktywnego wątku wysyłającego UDP podczas przerwy. Pomiar nie zmienia odtwarzania i nie nagrywa dźwięku.
 - Bot opuszcza kanał po minucie bez ludzi, także podczas odtwarzania i w trybie 24/7. Powrót słuchacza anuluje odliczanie. Raport audio pokazuje przyczynę rozłączenia.
 - Gdy radio podaje tytuł i wykonawcę, widać je na pasku odtwarzania. Kliknięcie tytułu wyszukuje piosenkę na YouTube. Historia pojawia się pod bieżącą piosenką tylko wtedy, gdy radio gra.
 - Podgląd pokazuje nakładanie obecnego i następnego utworu także przy pustej kolejce. Po wyłączeniu automatycznych przejść widać cięcie. Do uruchomienia miksu nadal potrzeba dwóch utworów, które można miksować.

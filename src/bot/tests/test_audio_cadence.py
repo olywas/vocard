@@ -113,6 +113,105 @@ class AudioCadenceTests(unittest.TestCase):
             self.assertFalse(Event().wait(0.05))
             self.assertEqual(len(reads), read_count)
 
+    def test_confirmed_gap_records_early_worker_status_and_recovery_wait(self):
+        row = self._run_worker_gap()
+        self.assertEqual(row['gap_ms'], 63)
+        self.assertEqual(row['sender_gap_at_ms'], 53)
+        self.assertEqual(row['sender_gap_state'], 'S')
+        self.assertEqual(row['sender_gap_wchan'], 'timer')
+        self.assertEqual(row['sender_gap_cpu'], 3)
+        self.assertEqual(row['sender_gap_wait_ms'], 7)
+        self.assertNotIn('private', str(row))
+
+    def test_delayed_probe_expired_worker_or_missing_stat_does_not_change_alarm(self):
+        for case in ('delayed', 'expired', 'missing', 'denied'):
+            with self.subTest(case=case):
+                row = self._run_worker_gap(case)
+                self.assertGreaterEqual(row['gap_ms'], 60)
+                self.assertFalse(any(key.startswith('sender_gap_') for key in row))
+
+    def test_missing_wchan_or_reused_worker_preserves_only_valid_details(self):
+        row = self._run_worker_gap('reused')
+        self.assertEqual(row['sender_gap_wchan'], 'unknown')
+        self.assertEqual(row['sender_gap_state'], 'S')
+        self.assertNotIn('sender_gap_wait_ms', row)
+
+    def test_worker_still_has_snapshot_but_no_wait_delta_if_resume_read_is_late(self):
+        row = self._run_worker_gap('delayed_resume')
+        self.assertEqual(row['sender_gap_at_ms'], 53)
+        self.assertNotIn('sender_gap_wait_ms', row)
+
+    def _run_worker_gap(self, case=None):
+        import json
+        import audio_report
+
+        work = Path(self.enterContext(TemporaryDirectory())) / 'private'
+        work.mkdir()
+        stat = work / 'stat'
+
+        def write_stat(start):
+            values = ['0'] * 37
+            values[0], values[19], values[36] = 'S', str(start), '3'
+            stat.write_text('4242 (QueueManagerPoo) ' + ' '.join(values), encoding='ascii')
+
+        if case != 'missing':
+            write_stat(100)
+        if case != 'reused':
+            (work / 'wchan').write_text('hrtimer_nanosleep\n', encoding='ascii')
+        schedstat = work / 'schedstat'
+        schedstat.write_text('1000 11000000 50', encoding='ascii')
+        base = 4 * self.module.SECOND
+        times = [0, 10, 23, 33, 43, 53, 63, 73, 83]
+        if case == 'delayed':
+            times = [0, 10, 145, 155, 165, 175]
+        elif case == 'delayed_resume':
+            times[-1] += 100
+        last = times[-1]
+        marks = [(tick, 0 if tick == 0 else 2 if tick == last else 1) for tick in times]
+        count = iter(marks)
+        reads = []
+
+        def capture(_):
+            tick, sent = next(count)
+            if sent == 2:
+                if case == 'reused':
+                    write_stat(104)
+                schedstat.write_text('1200 18000000 55', encoding='ascii')
+            reads.append(tick)
+            ns = base + tick * self.module.MS
+            return self.module._Sample(ns, ns, sent, 0)
+
+        class Stop:
+            def is_set(self):
+                return False
+
+            def wait(self, _):
+                return len(reads) == len(marks)
+
+        cadence = self.module.AudioCadence('1.1.2')
+        stop = Stop()
+        cadence._session = stop
+        measured_at = base - (3 * self.module.SECOND if case == 'expired' else 0)
+        cadence.set_sender_worker(work, measured_at)
+        worker = self.module._SenderProbe
+        with (patch.object(self.module, '_sample', side_effect=capture),
+              patch.object(worker, 'read', wraps=worker.read) as worker_read,
+              self.assertLogs('vocard', 'WARNING') as logs):
+            if case == 'denied':
+                original = Path.read_text
+
+                def deny_stat(path, *args, **kwargs):
+                    if path == stat:
+                        raise PermissionError('private')
+                    return original(path, *args, **kwargs)
+
+                with patch.object(Path, 'read_text', deny_stat):
+                    cadence._observe(stop, None, None)
+            else:
+                cadence._observe(stop, None, None)
+        self.assertEqual(worker_read.call_count, 0 if case in ('delayed', 'expired') else 1)
+        record, = logs.records
+        return json.loads(audio_report._event_line(record))
     def test_unavailable_error_is_bounded_and_includes_an_incident_id(self):
         failed = Event()
         sampler = self.module.AudioCadence('1.1.2')

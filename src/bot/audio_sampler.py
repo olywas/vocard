@@ -8,7 +8,7 @@ from pathlib import Path
 from time import monotonic, monotonic_ns, time
 from uuid import uuid4
 
-from audio_cadence import PROC_NET, SECOND, _cgroup_path, _number, _resource_text
+from audio_cadence import PROC_NET, SECOND, SENDER_COMM, _cgroup_path, _number, _resource_text
 
 LOG = logging.getLogger("vocard")
 SAMPLE_SECONDS = 1.0
@@ -139,15 +139,17 @@ class _SenderSchedule:
         pid = os.getenv("VOCARD_LAVALINK_PID", "")
         self.root = PROC / pid / "task" if len(pid) <= 10 and _number(pid) else None
         self.workers = ()
+        self.active_worker = None
         self.refresh = 0
         self.last = None
 
     @staticmethod
     def _sender(task):
-        return _resource_text(task, "comm").strip() == "QueueManagerPoo"
+        return _resource_text(task, "comm").strip() == SENDER_COMM
 
     def sample(self, now, playing):
         previous, self.last = self.last, None
+        self.active_worker = None
         if not playing or self.root is None:
             return {}
         if now >= self.refresh:
@@ -176,12 +178,18 @@ class _SenderSchedule:
         if not 0 < now - then <= 3 * SECOND:
             return {}
         totals = [0, 0, 0]
+        scheduled = []
         for task, values in counters.items():
             for i, count in enumerate(values):
                 delta = count - before[task][i]
                 if delta < 0:
                     return {}
                 totals[i] += delta
+            if values != before[task]:
+                scheduled.append(task)
+        # A single wakeup need not come from active playback.
+        if len(scheduled) == 1 and totals[2] >= 2:
+            self.active_worker = scheduled[0]
         run, wait, slices = totals
         return dict(sender_interval_ms=(now - then) / 1e6, sender_run_ms=run / 1e6,
                     sender_wait_ms=wait / 1e6, sender_slices=slices)
@@ -212,6 +220,8 @@ class _Sampler:
                     fields = " ".join(f"{key}=%s" for key in detail)
                     LOG.info("AUDIO_MEMORY version=%s component=audio stage=system playing=%s memory_bytes=%s " + fields,
                              self.version, metrics.get("playing"), metrics.get("memory_bytes"), *detail.values())
+            if self.cadence is not None:
+                self.cadence.set_sender_worker(self.sender.active_worker, now)
         except Exception as error:
             self.warn("system", error)
         if metrics.get("playing"):

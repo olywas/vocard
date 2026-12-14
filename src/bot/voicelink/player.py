@@ -1264,10 +1264,11 @@ class Player(VoiceProtocol):
                 self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been added {len(tracks)} tracks into the queue.")
                 return len(tracks) if is_list else position
 
-    async def remove_track(self, index: int, index2: int = None, remove_target: Member = None, requester: Member = None) -> Dict[int, Track]:
+    async def remove_track(self, index: int, index2: int = None, remove_target: Member = None,
+                           requester: Member = None, *, expected_track_id: Optional[str] = None) -> Dict[int, Track]:
         """Removes one or more tracks from the queue."""
         async with self._play_lock:
-            removed_tracks = self.queue.remove(index, index2, remove_target)
+            removed_tracks = self.queue.remove(index, index2, remove_target, expected_track_id=expected_track_id)
         if removed_tracks:
             self._invalidate_recommendations()
         if removed_tracks and self.is_ipc_connected:

@@ -87,6 +87,7 @@
                     IPC_INIT_TIMEOUT: {{ _('The bot has not replied yet. The panel will retry automatically.') | tojson }},
                 },
                 ipcRateLimited: {{ _('Too many requests in the dashboard. Try again in a few seconds.') | tojson }},
+                queueRemoveChanged: {{ _('The queue changed before the track could be removed. Check the refreshed list and try again.') | tojson }},
                 search: {
                     results: {{ _('Search results') | tojson }},
                     loading: {{ _('Searching for tracks…') | tojson }},
@@ -328,6 +329,7 @@
                     playNow: {{ _('Play now') | tojson }},
                     playNext: {{ _('Play next') | tojson }},
                     addToQueue: {{ _('Add to queue') | tojson }},
+                    queueTrackActions: {{ _('Track actions') | tojson }},
                     removeFromQueue: {{ _('Remove from queue') | tojson }},
                     skipTo: {{ _('Skip to') | tojson }},
                     backTo: {{ _('Back to') | tojson }},

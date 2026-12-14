@@ -168,9 +168,6 @@ msgstr "Nie udało się skopiować do schowka. Sprawdź uprawnienia przeglądark
 msgid "Recently on the radio"
 msgstr "Ostatnio w radiu"
 
-msgid "Full radio track details"
-msgstr "Pełne informacje o utworze w radiu"
-
 msgid "Radio song information unavailable. Playback continues. Retrying automatically."
 msgstr "Nie udało się pobrać informacji o utworze. Radio gra dalej i ponowimy próbę automatycznie."
 
@@ -631,6 +628,12 @@ msgid "Add to queue"
 msgstr "Dodaj do kolejki"
 
 #: templates/index.html:207
+msgid "The queue changed before the track could be removed. Check the refreshed list and try again."
+msgstr "Kolejka zmieniła się przed usunięciem utworu. Sprawdź odświeżoną listę i spróbuj ponownie."
+
+msgid "Track actions"
+msgstr "Opcje utworu"
+
 msgid "Remove from queue"
 msgstr "Usuń z kolejki"
 

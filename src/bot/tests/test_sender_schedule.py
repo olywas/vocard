@@ -1,6 +1,7 @@
 """Linux sender measurements are optional, local to the audio process and numeric."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -43,6 +44,49 @@ class SenderTest(unittest.TestCase):
         self.assertEqual({key: row[key] for key in values}, values)
         self.assertLess(audio_live.SLOTS * audio_live.RECORD.size, 1024**2)
 
+    def test_selects_one_scheduled_worker_and_discards_ambiguous_or_idle_windows(self):
+        second = self.thread("903", "QueueManagerPoo")
+        self.sample(1)
+        self.assertIsNone(self.schedule.active_worker)
+
+        self.sender.write_text("1000 200 53")
+        self.sample(2)
+        self.assertEqual(self.schedule.active_worker, self.sender.parent)
+
+        self.sender.write_text("1200 200 61")
+        second.write_text("500 200 8")
+        self.sample(3)
+        self.assertIsNone(self.schedule.active_worker)
+
+        second.write_text("600 200 9")
+        self.sample(4)
+        self.assertIsNone(self.schedule.active_worker)
+        second.write_text("700 200 12")
+        self.sample(5)
+        self.assertEqual(self.schedule.active_worker, second.parent)
+        self.sample(6, False)
+        self.assertIsNone(self.schedule.active_worker)
+    def test_sampler_publishes_worker_and_clears_ambiguous_choice_without_exporting_path(self):
+        second = self.thread("903", "QueueManagerPoo")
+        cadence = SimpleNamespace(choices=[], live_metrics=lambda: {})
+        cadence.set_sender_worker = lambda task, now: cadence.choices.append((task, now))
+        live = sampler._Sampler(cadence)
+        live.next_memory = 10 * sampler.SECOND
+        live.system = SimpleNamespace(sample=lambda _: {})
+        with (patch.object(sampler, "monotonic_ns", side_effect=[sampler.SECOND * n for n in (1, 2, 3)]),
+              patch.object(audio_live, "write_sample") as output):
+            live.write({"playing": True}, None)
+            self.sender.write_text("200 200 53")
+            live.write({"playing": True}, None)
+            self.sender.write_text("300 200 100")
+            second.write_text("200 200 4")
+            live.write({"playing": True}, None)
+
+        self.assertEqual(cadence.choices, [
+            (None, sampler.SECOND), (self.sender.parent, 2 * sampler.SECOND), (None, 3 * sampler.SECOND),
+        ])
+        self.assertEqual(output.call_count, 3)
+        self.assertNotIn(str(self.sender.parent), repr(output.call_args_list))
     def test_do_not_bridge_idle_invalid_or_stale_samples(self):
         self.assertFalse(self.sample(1))
         self.assertFalse(self.sample(2, False))

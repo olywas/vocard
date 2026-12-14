@@ -102,5 +102,8 @@ class QueueFull(VoicelinkException):
 class OutofList(VoicelinkException):
     pass
 
+class QueueChanged(VoicelinkException):
+    pass
+
 class DuplicateTrack(VoicelinkException):
     pass
