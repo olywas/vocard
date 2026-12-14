@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
+const test = require("node:test")
 const vm = require("node:vm")
 
 const dashboardTemplate = fs.readFileSync("src/dashboard/templates/index.html", "utf8")
@@ -68,12 +69,36 @@ const context = {
 }
 const api = vm.runInNewContext(source + `
     ({ buildTrackRowHtml, buildTrackCardHtml, buildPlaylistCardHtml, buildPlaylistHtml, buildQueueTrackHtml, buildLyricHtml,
-        DashboardSearch, searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait,
+        DashboardSearch, searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait, ToastManager,
         getTracks: methods.getTracks, updatePlaylist: methods.updatePlaylist, rateLimited: methods.rateLimited,
         initPlayerState: Player.prototype.init, decode,
         updateTime: Player.prototype.updateTime, trackUpdate: methods.trackUpdate, updatePause: methods.updatePause,
         initBot: methods.initBot, closeBot: methods.closeConnection, Player, Socket,
         selectBot: Player.prototype.updateSelectedBot, DashboardLibrary })`, context)
+
+test("toast bursts keep the visible notice and the ten most recent pending notices", () => {
+    const manager = new api.ToastManager({ users: {} })
+    const shown = []
+    manager.fancyAlerts.show = notice => shown.push(notice)
+    for (let i = 0; i <= 30; i++) manager.showToast("info", `notice ${i}`)
+
+    assert.deepEqual(shown.map(notice => notice.msg), ["notice 0"])
+    for (let i = 0; i < shown.length; i++) shown[i].onClose()
+    assert.deepEqual(shown.slice(1).map(notice => notice.msg),
+        Array.from({ length: 10 }, (_, i) => `notice ${i + 21}`))
+})
+
+test("routine notices cannot push a pending error out of the toast queue", () => {
+    const manager = new api.ToastManager({ users: {} })
+    const shown = []
+    manager.fancyAlerts.show = notice => shown.push(notice)
+    manager.showToast("info", "visible notice")
+    manager.showToast("error", "DASHBOARD_COMMAND_FAILED · test-reference")
+    for (let i = 0; i < 30; i++) manager.showToast("info", `notice ${i}`)
+
+    shown[0].onClose()
+    assert.equal(shown[1].msg, "DASHBOARD_COMMAND_FAILED · test-reference")
+})
 
 for (const html of [api.buildTrackRowHtml(1, track), api.buildTrackCardHtml(track)]) {
     assert.match(html, /R&amp;B &lt;Live&gt; &quot;Remix&quot;/)

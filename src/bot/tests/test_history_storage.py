@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from collections import OrderedDict
 from unittest.mock import patch
 
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -49,7 +50,7 @@ class HistoryStorageTests(unittest.IsolatedAsyncioTestCase):
         client = AsyncIOMotorClient(f"mongodb://127.0.0.1:{self.port}", serverSelectionTimeoutMS=2000)
         self.addCleanup(client.close)
         self.users = client.history_tests[self._testMethodName]
-        patcher = patch.multiple(MongoDBHandler, _users_db=self.users, _users_buffer={}, _last_access={}, _lock=asyncio.Lock())
+        patcher = patch.multiple(MongoDBHandler, _users_db=self.users, _users_buffer=OrderedDict(), _lock=asyncio.Lock())
         patcher.start()
         self.addCleanup(patcher.stop)
 

@@ -56,7 +56,7 @@
   "timer_settings": {
     "bot_activity_update": 600,
     "inactive_player_cleanup": 600,
-    "cache_cleanup": 43200
+    "cache_cleanup": 60
   },
   "playlist_settings": {
     "max_playlists": 5,

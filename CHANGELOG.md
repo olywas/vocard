@@ -4,6 +4,9 @@
 
 **English**
 
+- The bot keeps up to 256 user profiles in memory and checks for idle copies every minute. After five minutes of inactivity, the next cleanup releases the cached copy. Saved playlists, history and settings stay in MongoDB.
+- Dashboard tabs share diagnostic reads. The dashboard releases completed results automatically and keeps up to ten pending notifications, prioritizing errors.
+- Download the audio report to compare memory use by service, file cache and system memory limits during playback and at rest. The new `AUDIO_MEMORY` entries appear about every 30 seconds when counters are available. No Compose changes are required.
 - The player now shows the current volume as a percentage beside the slider. A longer slider on larger screens makes it easier to pick a precise level. Use the arrow keys to adjust it by one percentage point.
 - Audio diagnostics now show frame counts for the previous full minute and label Discord voice ping separately. The report also identifies the component and processing stage for frame statistics.
 - Today's picks and similar tracks have a separate allowance for each listener. Frequent searches leave it untouched. When history or recommendations hit a temporary limit, the dashboard retries the read once after the delay supplied by the bot. If it still fails, you can select “Try again”.
@@ -19,6 +22,9 @@
 
 **Polski**
 
+- Bot przechowuje w pamięci do 256 profili i co minutę sprawdza ich aktywność. Po pięciu minutach bezczynności najbliższe sprzątanie zwalnia kopię profilu z RAM. Zapisane playlisty, historia i ustawienia pozostają w MongoDB.
+- Karty panelu współdzielą odczyty diagnostyczne. Panel automatycznie zwalnia gotowe wyniki i przechowuje do dziesięciu oczekujących powiadomień z pierwszeństwem dla błędów.
+- Pobierz raport audio, żeby porównać pamięć procesów, pamięć podręczną plików i zdarzenia związane z limitami RAM podczas odtwarzania i przerw. Nowe wpisy `AUDIO_MEMORY` pojawiają się mniej więcej co 30 sekund, gdy liczniki są dostępne. Nie trzeba zmieniać pliku Compose.
 - Przy suwaku głośności w odtwarzaczu widać aktualny procent. Na większym ekranie suwak jest dłuższy i łatwiej trafić w wybraną wartość. Strzałkami zmienisz głośność o jeden punkt procentowy.
 - W diagnostyce dźwięku alert o ramkach pokazuje liczniki z poprzedniej pełnej minuty. Ping głosowy Discorda ma osobną etykietę. W raporcie znajdziesz też nazwę komponentu i etap przetwarzania.
 - „Polecane na dziś” i podobne utwory mają osobny limit dla każdego słuchacza. Intensywne wyszukiwanie nie zużywa tej puli. Gdy zabraknie punktów na pobranie historii lub poleceń, panel raz ponowi odczyt po czasie wskazanym przez bota. Po kolejnej odmowie nadal możesz użyć „Spróbuj ponownie”.

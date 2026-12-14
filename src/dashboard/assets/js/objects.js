@@ -71,6 +71,8 @@ class Timer {
     }
 }
 
+const MAX_PENDING_TOASTS = 10;
+
 class ToastManager {
     constructor(player) {
         this.player = player;
@@ -130,6 +132,11 @@ class ToastManager {
 
     showToast(userId, msg) {
         if (userId == undefined) return;
+        if (this.queue.length === MAX_PENDING_TOASTS) {
+            const oldestRoutine = this.queue.findIndex(toast => toast.userId !== "error");
+            if (oldestRoutine < 0 && userId !== "error") return;
+            this.queue.splice(Math.max(0, oldestRoutine), 1);
+        }
         this.queue.push({ userId, msg });
         if (!this.isShowing) {
             this.processQueue();

@@ -121,6 +121,53 @@ class BotMetricsTests(unittest.TestCase):
 
 
 class SamplerLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    def test_idle_memory_breakdown_is_rate_limited_private_and_optional(self):
+        import audio_report
+        import json
+        module = load_sampler(self)
+        tmp = Path(self.enterContext(TemporaryDirectory()))
+        group = tmp / 'group'
+        group.mkdir()
+        (group / 'memory.current').write_text('16384\n')
+        (group / 'memory.stat').write_text('shmem 256\nfile 4096\nother 123\nanon 8192\n')
+        (group / 'memory.events').write_text('oom_kill 2\noom 3\nhigh 7\n')
+        for pid in ('self', '40', '41'):
+            (tmp / pid).mkdir()
+            (tmp / pid / 'status').write_text('Name:\tprivate\nRssAnon:\t  4 kB\n')
+        (tmp / '41' / 'status').write_text('RssAnon: bad kB\n')
+        with patch.object(module, 'PROC', tmp), patch.dict(os.environ, {
+            'VOCARD_LAVALINK_PID': '40', 'VOCARD_DASHBOARD_PID': '41',
+            'VOCARD_MONGO_PID': '42', 'VOCARD_CIPHER_PID': '../self',
+        }), patch('audio_live.write_sample') as writer, patch.object(module, 'monotonic_ns',
+            side_effect=[0, 29_000_000_000, 30_000_000_000]):
+            sampler = module._Sampler(None)
+            sampler.system = module._SystemSampler(tmp / 'dev', group)
+            with self.assertLogs('vocard', level='INFO') as logs:
+                sampler.write({'playing': False}, None)
+                sampler.write({'playing': False}, None)
+                (group / 'memory.stat').unlink()
+                sampler.write({'playing': False}, None)
+            self.assertEqual(writer.call_count, 3)
+        records = [audio_report._event_line(r) for r in logs.records]
+        self.assertEqual(len(records), 2)
+        first, second = map(json.loads, records)
+        self.assertEqual(first['event'], 'AUDIO_MEMORY')
+        self.assertEqual(first['memory_bytes'], 16384)
+        self.assertFalse(first['playing'])
+        self.assertEqual(first['anon_bytes'], 8192)
+        self.assertEqual(first['file_bytes'], 4096)
+        self.assertEqual(first['shmem_bytes'], 256)
+        self.assertEqual(first['oom_kill_count'], 2)
+        self.assertEqual(first['oom_count'], 3)
+        self.assertEqual(first['high_count'], 7)
+        self.assertEqual(first['bot_anon_bytes'], 4096)
+        self.assertEqual(first['lavalink_anon_bytes'], 4096)
+        for key in ('mongo_anon_bytes', 'cipher_anon_bytes', 'dashboard_anon_bytes', 'other'):
+            self.assertNotIn(key, first)
+        self.assertNotIn('private', str(logs.output))
+        self.assertNotIn('anon_bytes', second)
+        self.assertEqual(second['memory_bytes'], 16384)
+
     def test_deadlines_avoid_utc_slot_collisions_from_small_timer_jitter(self):
         sampler = load_sampler(self)
         for start in [0.001, 12.499, 31.500, 300.999]:

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import os
+from pathlib import Path
 from time import monotonic, monotonic_ns, time
 from uuid import uuid4
 
@@ -11,6 +12,32 @@ from audio_cadence import PROC_NET, SECOND, _cgroup_path, _number, _resource_tex
 
 LOG = logging.getLogger("vocard")
 SAMPLE_SECONDS = 1.0
+PROC = Path("/proc")
+MEMORY_INTERVAL = 30 * SECOND
+
+
+def _memory_breakdown(cgroup):
+    """Optional Linux counters. Never read or log command lines or environment contents."""
+    fields = {}
+    for filename, names, suffix in (
+        ("memory.stat", ("anon", "file", "shmem"), "bytes"),
+        ("memory.events", ("high", "max", "oom", "oom_kill"), "count"),
+    ):
+        for line in _resource_text(cgroup, filename).splitlines():
+            name, _, raw = line.partition(" ")
+            if name in names and (value := _number(raw.strip())) is not None:
+                fields[f"{name}_{suffix}"] = value
+    for service in ("bot", "dashboard", "lavalink", "mongo", "cipher"):
+        pid = "self" if service == "bot" else os.getenv(f"VOCARD_{service.upper()}_PID", "")
+        if service != "bot" and not (pid.isascii() and pid.isdecimal() and len(pid) <= 10):
+            continue
+        for line in _resource_text(PROC / pid, "status").splitlines():
+            if line.startswith("RssAnon:"):
+                parts = line.split()
+                if len(parts) == 3 and parts[2] == "kB" and (kib := _number(parts[1])) is not None:
+                    fields[f"{service}_anon_bytes"] = kib * 1024
+                break
+    return fields
 
 
 def _read_network(path):
@@ -108,6 +135,7 @@ class _Sampler:
         self.system = None
         self.version = os.getenv("VOCARD_RELEASE", "dev")
         self.next_warning = {}
+        self.next_memory = 0
 
     def write(self, metrics, bot_error):
         if bot_error is not None:
@@ -115,7 +143,15 @@ class _Sampler:
         try:
             if self.system is None:
                 self.system = _SystemSampler(PROC_NET / "dev", _cgroup_path())
-            metrics.update(self.system.sample(monotonic_ns()))
+            now = monotonic_ns()
+            metrics.update(self.system.sample(now))
+            if now >= self.next_memory:
+                self.next_memory = now + MEMORY_INTERVAL
+                detail = _memory_breakdown(self.system.cgroup)
+                if detail:
+                    fields = " ".join(f"{key}=%s" for key in detail)
+                    LOG.info("AUDIO_MEMORY version=%s component=audio stage=system playing=%s memory_bytes=%s " + fields,
+                             self.version, metrics.get("playing"), metrics.get("memory_bytes"), *detail.values())
         except Exception as error:
             self.warn("system", error)
         if metrics.get("playing"):

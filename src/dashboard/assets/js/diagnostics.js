@@ -286,7 +286,7 @@ function bindAudioDiagnostics(panel) {
 
     function showEvents(rows) {
         const list = rows.filter(([, {row}]) =>
-            !["AUDIO_PLAYBACK_STATS", "AUDIO_UDP_WINDOW"].includes(row.event) &&
+            !["AUDIO_PLAYBACK_STATS", "AUDIO_UDP_WINDOW", "AUDIO_MEMORY"].includes(row.event) &&
             (row.outcome !== "requested" || row.action === "disconnect")
         ).slice(-50).reverse()
         const retained = new Set(list.map(([key]) => key))

@@ -402,8 +402,8 @@ def serve(supervisor, values):
         raise RuntimeFailure("RUNTIME_MONGO_DIRECTORY", "Give UID 568 write access to /config/db.") from error
     env = child_environments(values, passwords)
 
-    supervisor.start("mongo", ["mongod", "--dbpath", str(db), "--bind_ip", LOOPBACK, "--auth",
-                               "--noscripting", "--wiredTigerCacheSizeGB", "0.5"], env=env["mongo"])
+    mongo = supervisor.start("mongo", ["mongod", "--dbpath", str(db), "--bind_ip", LOOPBACK, "--auth",
+                                      "--noscripting", "--wiredTigerCacheSizeGB", "0.5"], env=env["mongo"])
     supervisor.wait_ready("mongo", mongo_ready, 90)
     initialize_mongo(passwords)
     supervisor.wait_ready("mongo_auth", lambda: mongo_ready(passwords["mongo_app"]), 15)
@@ -411,14 +411,17 @@ def serve(supervisor, values):
     supervisor.start("cipher_install", [sys.executable, __file__, "install-cipher"],
                      env=env["cipher"] | {"PYTHONDONTWRITEBYTECODE": "1"})
     supervisor.wait_task("cipher_install", 240)
-    supervisor.start("cipher", [CIPHER_PATH], env=env["cipher"])
+    cipher = supervisor.start("cipher", [CIPHER_PATH], env=env["cipher"])
     supervisor.wait_ready("cipher", lambda: tcp_ready(8001), 60)
-    supervisor.start("lavalink", ["java", "-Xmx1G", *lavalink_pause_logging(), "-jar", "Lavalink.jar"],
-                     env=env["lavalink"], cwd="/opt/Lavalink")
-    supervisor.start("dashboard", [sys.executable, "main.py"], env=env["dashboard"], cwd="/opt/dashboard")
+    lavalink = supervisor.start("lavalink", ["java", "-Xmx1G", *lavalink_pause_logging(), "-jar", "Lavalink.jar"],
+                               env=env["lavalink"], cwd="/opt/Lavalink")
+    dashboard = supervisor.start("dashboard", [sys.executable, "main.py"], env=env["dashboard"], cwd="/opt/dashboard")
     supervisor.wait_ready("dashboard", lambda: http_ready(8000, "/health"), 60)
     supervisor.wait_ready("lavalink", lambda: lavalink_ready(passwords["audio"]), 180)
-    supervisor.start("bot", [sys.executable, "main.py"], env=env["bot"], cwd="/opt/bot")
+    # Private to this process tree. Sample only our children, without scanning /proc.
+    metrics = {"VOCARD_MONGO_PID": str(mongo.pid), "VOCARD_CIPHER_PID": str(cipher.pid),
+               "VOCARD_LAVALINK_PID": str(lavalink.pid), "VOCARD_DASHBOARD_PID": str(dashboard.pid)}
+    supervisor.start("bot", [sys.executable, "main.py"], env=env["bot"] | metrics, cwd="/opt/bot")
     supervisor.start("nginx", ["nginx", "-g", "daemon off;"], env=env["nginx"])
     supervisor.wait_ready("nginx", lambda: http_ready(8080, "/health"), 20)
     while True:

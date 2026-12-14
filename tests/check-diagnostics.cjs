@@ -216,7 +216,8 @@ test("UDP silence, Java pauses and high voice ping show the measurement for thei
         row(10, "AUDIO_UDP_GAP", {gap_ms: 229, discord_ping_ms: 15}),
         row(11, "AUDIO_JVM_PAUSE", {pause_ms: 31.25}),
         row(12, "AUDIO_VOICE_PING", {discord_ping_ms: 500}),
-        row(13, "AUDIO_NODE_DISCONNECTED", {discord_ping_ms: 15})
+        row(13, "AUDIO_NODE_DISCONNECTED", {discord_ping_ms: 15}),
+        row(14, "AUDIO_MEMORY", {anon_bytes: 4096})
     ]
     ui.respond(200, {generated_at: events.at(-1).time, events})
     await ui.open()

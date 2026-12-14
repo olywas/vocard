@@ -24,7 +24,7 @@ QUEUE_LIMIT = 256
 LINE_LIMIT = 1024
 
 EVENTS = frozenset('''
-    AUDIO_PLAYBACK_STATS AUDIO_FRAME_GAP AUDIO_NODE_DISCONNECTED AUDIO_NODE_RECOVERED
+    AUDIO_PLAYBACK_STATS AUDIO_MEMORY AUDIO_FRAME_GAP AUDIO_NODE_DISCONNECTED AUDIO_NODE_RECOVERED
     AUDIO_NODE_RETRY_FAILED AUDIO_NODE_EVENT_FAILED AUDIO_PLAYER_PENDING_FAILED
     AUDIO_PLAYER_RECOVERY_FAILED AUDIO_VOICE_STATE AUDIO_VOICE_PING AUDIO_CONTROL AUDIO_FILTER_REFRESH_FAILED
     AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
@@ -70,10 +70,13 @@ INT_FIELDS = {
     'bursts': (0, 1_000_000_000), 'burst_max': (0, 1_000_000_000), 'sample_delays': (0, 1_000_000_000),
     'throttled_count': (0, 1_000_000_000), 'throttled_ms': (0, 86_400_000),
     'cpu_pressure_ms': (0, 86_400_000), 'memory_pressure_ms': (0, 86_400_000),
-    'memory_bytes': (0, 2**50),
+    'memory_bytes': (0, 2**50), 'anon_bytes': (0, 2**50), 'file_bytes': (0, 2**50),
+    'shmem_bytes': (0, 2**50), 'bot_anon_bytes': (0, 2**50), 'dashboard_anon_bytes': (0, 2**50),
+    'lavalink_anon_bytes': (0, 2**50), 'cipher_anon_bytes': (0, 2**50), 'mongo_anon_bytes': (0, 2**50),
+    'high_count': (0, 2**53), 'max_count': (0, 2**53), 'oom_count': (0, 2**53), 'oom_kill_count': (0, 2**53),
 }
 FLOAT_FIELDS = frozenset({'jvm_load', 'system_load'})
-BOOL_FIELDS = frozenset({'paused', 'connected', 'live', 'restored', 'resumed', 'early_end'})
+BOOL_FIELDS = frozenset({'paused', 'connected', 'live', 'restored', 'resumed', 'early_end', 'playing'})
 UNKNOWN_FIELDS = FLOAT_FIELDS | {
     'sent', 'nulled', 'deficit', 'discord_ping_ms', 'ping_max_ms', 'lag_ms',
     'memory_bytes', 'memory_pressure_ms', 'cpu_pressure_ms', 'throttled_count', 'throttled_ms', 'sndbuf_errors',

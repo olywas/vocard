@@ -3,10 +3,12 @@ import json
 import os
 import re
 import unittest
+from contextlib import aclosing
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -38,7 +40,8 @@ with patch.dict(os.environ, {
 
 class DashboardTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.enterContext(patch.object(main, "_audio_report_task", None, create=True))
+        self.enterContext(patch.object(main, "_audio_report", main._AudioRead()))
+        self.enterContext(patch.object(main, "_live_read", main._AudioRead()))
         self.enterContext(patch.object(main, "pending_logins", {}))
         self.enterContext(patch.object(UserPool, "_users", {}))
         self.enterContext(patch.object(UserPool, "_sessions", {}))
@@ -145,6 +148,56 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(b"event: problem", failure)
                 self.assertIn(b"AUDIO_REPORT_ACCESS_DENIED", failure)
                 self.assertNotIn(b"AUDIO_LIVE", failure)
+
+    async def test_concurrent_live_streams_share_one_read(self):
+        from audio_live import write_sample
+        audio, jvm = self.report_directories()
+        write_sample({"quiet_max_ms": 229}, path=audio, jvm=jvm)
+        await self.login()
+        path = AUDIO_REPORT + "/live"
+        with patch.object(main, "_live_batch", wraps=main._live_batch) as read:
+            async with (
+                self.client.request(path, method="GET", scheme="https") as first,
+                self.client.request(path, method="GET", scheme="https") as second,
+            ):
+                await asyncio.gather(first.send_complete(), second.send_complete())
+                responses = await asyncio.wait_for(asyncio.gather(first.receive(), second.receive()), 2)
+                for response in responses:
+                    payload = json.loads(response.decode().removeprefix("data:"))
+                    self.assertEqual(payload["events"][0]["quiet_max_ms"], 229)
+                self.assertEqual(read.call_count, 1)
+                await asyncio.gather(first.disconnect(), second.disconnect())
+
+    async def test_finished_audio_reads_release_results_without_another_request(self):
+        self.report_directories()
+        with patch.object(main, 'AUDIO_REPORT_TTL', 0.02), patch.object(main, 'LIVE_BATCH_TTL', 0.02):
+            await asyncio.gather(main._audio_snapshot(), main._shared_live_batch())
+            await asyncio.sleep(0.06)
+            self.assertIsNone(main._audio_report.task)
+            self.assertIsNone(main._live_read.task)
+
+    async def test_live_stream_timeout_does_not_replace_a_running_read(self):
+        await self.login()
+        user = next(iter(UserPool._sessions.values()))
+        release = Event()
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def slow_read():
+            loop.call_soon_threadsafe(started.set)
+            release.wait(2)
+            return datetime.now(timezone.utc), []
+
+        with patch.object(main, "_live_batch", side_effect=slow_read) as read:
+            try:
+                with patch.object(main, "AUDIO_REPORT_TIMEOUT", 0.05):
+                    for _ in range(2):
+                        async with aclosing(main._audio_stream(user)) as stream:
+                            self.assertIn(b"AUDIO_REPORT_READ_FAILED", await anext(stream))
+                await asyncio.wait_for(started.wait(), 1)
+                self.assertEqual(read.call_count, 1)
+            finally:
+                release.set()
 
     async def test_first_jvm_pause_uses_beta_release_across_report_endpoints(self):
         _, jvm = self.report_directories()

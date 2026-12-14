@@ -29,6 +29,7 @@ SESSION_TTL = 3600
 MEMBERSHIP_TTL = 300
 AUDIO_REPORT_TTL = 5
 AUDIO_REPORT_TIMEOUT = 3
+LIVE_BATCH_TTL = 1
 LIVE_ACCESS_SECONDS = 30
 # View Channel, Send Messages, Embed Links, Read Message History, Connect, Speak.
 BOT_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 14) | (1 << 16) | (1 << 20) | (1 << 21)
@@ -36,7 +37,6 @@ BOT_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 14) | (1 << 16) | (1 << 20) | (1
 load_dotenv()
 SETTINGS = Settings()
 pending_logins: dict[str, float] = {}
-_audio_report_task = None
 _pause_warning_lock = Lock()
 _pause_warning = None
 
@@ -185,19 +185,44 @@ def _read_audio_snapshot():
             recent.append(row)
         lines.append(json.dumps(row, separators=(",", ":")) + "\n")
     overview = json.dumps({"events": recent, "generated_at": generated.isoformat()}, separators=(",", ":"))
-    return monotonic() + AUDIO_REPORT_TTL, overview, "".join(lines)
+    return overview, "".join(lines)
+
+
+class _AudioRead:
+    """Share one scan across authorized requests and release it even when the last tab closes."""
+
+    def __init__(self):
+        self.task = None
+        self.expires = 0
+
+    def _release(self, task):
+        if self.task is task:
+            self.task = None
+
+    def _finished(self, task):
+        if task.cancelled() or task.exception() is not None:
+            self._release(task)
+        elif self.task is task:
+            asyncio.get_running_loop().call_later(max(0, self.expires - monotonic()), self._release, task)
+
+    async def get(self, read, ttl):
+        now = monotonic()
+        task = self.task
+        if task is None or (task.done() and
+                            (task.cancelled() or task.exception() is not None or now >= self.expires)):
+            self.expires = now + ttl
+            task = self.task = asyncio.create_task(asyncio.to_thread(read))
+            task.add_done_callback(self._finished)
+        async with asyncio.timeout(AUDIO_REPORT_TIMEOUT):
+            return await asyncio.shield(task)
+
+
+_audio_report = _AudioRead()
+_live_read = _AudioRead()
 
 
 async def _audio_snapshot():
-    global _audio_report_task
-    task = _audio_report_task
-    # Keep one scan in flight, even if a browser disconnects or stops waiting.
-    if (task is None or task.cancelled() or
-            (task.done() and (task.exception() is not None or task.result()[0] <= monotonic()))):
-        task = _audio_report_task = asyncio.create_task(asyncio.to_thread(_read_audio_snapshot))
-    async with asyncio.timeout(AUDIO_REPORT_TIMEOUT):
-        _, overview, download = await asyncio.shield(task)
-    return overview, download
+    return await _audio_report.get(_read_audio_snapshot, AUDIO_REPORT_TTL)
 
 
 def _audio_problem(code, status, stage, cause):
@@ -224,6 +249,10 @@ def _live_batch():
     return now, [row for row in rows if cutoff <= datetime.fromisoformat(row["time"]) <= now]
 
 
+async def _shared_live_batch():
+    return await _live_read.get(_live_batch, LIVE_BATCH_TTL)
+
+
 def _problem_event(code, status, stage, cause):
     problem = _audio_problem(code, status, stage, cause)
     return f"event: problem\ndata: {json.dumps(dict(status=status, **problem))}\n\n".encode()
@@ -247,8 +276,7 @@ async def _audio_stream(user):
                 return
             checked = monotonic()
         try:
-            async with asyncio.timeout(AUDIO_REPORT_TIMEOUT):
-                generated, rows = await asyncio.to_thread(_live_batch)
+            generated, rows = await _shared_live_batch()
         except (OSError, ValueError, RecursionError) as error:
             yield _problem_event("AUDIO_REPORT_READ_FAILED", 503, "read", type(error).__name__)
             return

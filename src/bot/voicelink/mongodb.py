@@ -26,6 +26,7 @@ import time
 import asyncio
 import logging
 
+from collections import OrderedDict
 from typing import Any, Dict, Optional, Literal, TypedDict, List
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection
 from pymongo import ReturnDocument
@@ -53,6 +54,7 @@ class UserData(TypedDict):
     inbox: List[Dict[str, Any]]
 
 UpdateOperationType = Literal["$set", "$unset", "$inc", "$push", "$pull"]
+DocumentCache = OrderedDict[int, tuple[float, Dict[str, Any]]]
 
 
 class MongoDBHandler:
@@ -70,12 +72,12 @@ class MongoDBHandler:
 
     # Cache with TTL (Time To Live in seconds)
     _CACHE_TTL: int = 300  # 5 minutes
-    _settings_buffer: Dict[int, Dict[str, Any]] = {}
-    _users_buffer: Dict[int, Dict[str, Any]] = {}
-    _last_access: Dict[int, float] = {}  # Tracks last access time for cache entries
+    _settings_buffer: DocumentCache = OrderedDict()
+    _users_buffer: DocumentCache = OrderedDict()
 
     # Maximum cache size to prevent memory issues
     _MAX_CACHE_SIZE: int = 10000
+    _MAX_USER_CACHE_SIZE: int = 256
 
     # Default user template
     _user_base: UserData = {
@@ -146,39 +148,26 @@ class MongoDBHandler:
                 raise ConnectionError(f"Failed to initialize MongoDB: {str(e)}")
 
     @classmethod
+    def _remember_document(cls, buffer: DocumentCache, document_id: int, document: dict) -> None:
+        buffer[document_id] = (time.monotonic(), document)
+        buffer.move_to_end(document_id)
+        limit = cls._MAX_USER_CACHE_SIZE if buffer is cls._users_buffer else cls._MAX_CACHE_SIZE
+        if len(buffer) > limit:
+            buffer.popitem(last=False)
+
+    @classmethod
+    def _expire_documents(cls, buffer: DocumentCache, now: float) -> None:
+        while buffer and now - next(iter(buffer.values()))[0] > cls._CACHE_TTL:
+            buffer.popitem(last=False)
+
+    @classmethod
     async def cleanup_cache(cls) -> None:
-        """
-        Cleanup expired cache entries to prevent memory leaks.
-        Should be called periodically or when cache size exceeds _MAX_CACHE_SIZE.
-        """
-        current_time = time.time()
-        logger.info("Starting cache cleanup at timestamp: %.2f", current_time)
-
+        """Release idle copies of MongoDB documents from memory."""
         async with cls._lock:
-            try:
-                # Remove expired entries from settings cache
-                expired_settings = [
-                    guild_id for guild_id, last_access in cls._last_access.items()
-                    if current_time - last_access > cls._CACHE_TTL and guild_id in cls._settings_buffer
-                ]
-                logger.debug("Found %d expired cache entries.", len(expired_settings))
-
-                for guild_id in expired_settings:
-                    del cls._settings_buffer[guild_id]
-                    del cls._last_access[guild_id]
-                    logger.debug("Removed expired cache for guild_id: %s", guild_id)
-
-                # If still too large, remove oldest entries
-                while len(cls._settings_buffer) > cls._MAX_CACHE_SIZE:
-                    oldest_id = min(cls._last_access.items(), key=lambda x: x[1])[0]
-                    del cls._settings_buffer[oldest_id]
-                    del cls._last_access[oldest_id]
-                    logger.warning("Cache size exceeded. Removed oldest entry: %s", oldest_id)
-
-                logger.info("Cache cleanup completed. Current cache size: %d", len(cls._settings_buffer))
-
-            except Exception as e:
-                logger.error("Cache cleanup failed: %s", str(e), exc_info=True)
+            now = time.monotonic()
+            cls._expire_documents(cls._settings_buffer, now)
+            cls._expire_documents(cls._users_buffer, now)
+            logger.debug("Cache cleanup completed: users=%d settings=%d", len(cls._users_buffer), len(cls._settings_buffer))
 
     @classmethod
     async def _append_after_history_type_mismatch(cls, db, cache, filter_, entries) -> bool:
@@ -206,14 +195,13 @@ class MongoDBHandler:
             return False
         cache.clear()
         cache.update(user)
-        cls._last_access[user_id] = time.time()
+        cls._remember_document(cls._users_buffer, user_id, cache)
         return True
 
     @classmethod
     async def _update_db(
         cls,
         db: AsyncIOMotorCollection,
-        cache: Dict[str, Any],
         filter_: Dict[str, Any],
         data: Dict[UpdateOperationType, Dict[str, Any]],
     ) -> bool:
@@ -222,7 +210,6 @@ class MongoDBHandler:
 
         Args:
             db: MongoDB collection to update
-            cache: Cache dictionary to update
             filter_: MongoDB filter for the update
             data: Update operations to perform
 
@@ -232,12 +219,20 @@ class MongoDBHandler:
         Raises:
             ValueError: If invalid update operation is provided
         """
+        document_id = filter_["_id"]
+        buffer = cls._users_buffer if db is cls._users_db else cls._settings_buffer
         async with cls._lock:
             try:
                 # Validate update operations
                 valid_operations = {"$set", "$unset", "$inc", "$push", "$pull"}
                 if not all(op in valid_operations for op in data.keys()):
                     raise ValueError(f"Invalid update operation. Must be one of {valid_operations}")
+
+                # Another operation can replace or evict the cache entry before this lock is acquired.
+                cached = buffer.get(document_id)
+                cache = cached[1] if cached is not None else await db.find_one(filter_)
+                if cache is None:
+                    return False
 
                 history_push = None
                 if db is cls._users_db and set(data) == {"$push"} and set(data["$push"]) == {"history"}:
@@ -298,17 +293,14 @@ class MongoDBHandler:
                 if history_push is not None and result.matched_count == 0:
                     return await cls._append_after_history_type_mismatch(db, cache, filter_, history_push)
 
-                # Update last access time
-                if '_id' in filter_:
-                    cls._last_access[filter_['_id']] = time.time()
-
+                cls._remember_document(buffer, document_id, cache)
                 return result.modified_count > 0
 
+            except asyncio.CancelledError:
+                buffer.pop(document_id, None)
+                raise
             except Exception as e:
-                # Rollback cache if database update fails
-                if '_id' in filter_:
-                    cls._settings_buffer.pop(filter_['_id'], None)
-                    cls._users_buffer.pop(filter_['_id'], None)
+                buffer.pop(document_id, None)
                 raise Exception(f"Update failed: {str(e)}")
 
     @classmethod
@@ -329,7 +321,9 @@ class MongoDBHandler:
             if guild_id not in cls._settings_buffer:
                 return {}
 
-            return copy.deepcopy(cls._settings_buffer[guild_id])
+            _, settings = cls._settings_buffer[guild_id]
+            cls._remember_document(cls._settings_buffer, guild_id, settings)
+            return copy.deepcopy(settings)
 
         except Exception as e:
             raise ConnectionError(f"Failed to retrieve settings: {str(e)}")
@@ -367,11 +361,11 @@ class MongoDBHandler:
                         except Exception as e:
                             raise ConnectionError(f"Failed to create settings: {str(e)}")
 
-                    cls._settings_buffer[guild_id] = settings
-                    cls._last_access[guild_id] = time.time()
+                else:
+                    _, settings = cls._settings_buffer[guild_id]
 
-                buffer = cls._settings_buffer[guild_id]
-                return copy.deepcopy(buffer) if deep_copy else buffer
+                cls._remember_document(cls._settings_buffer, guild_id, settings)
+                return copy.deepcopy(settings) if deep_copy else settings
 
         except Exception as e:
             raise ConnectionError(f"Failed to retrieve settings: {str(e)}")
@@ -400,10 +394,9 @@ class MongoDBHandler:
             ConnectionError: If database operation fails
         """
         try:
-            settings = await cls.get_settings(guild_id, deep_copy=False)
+            await cls.get_settings(guild_id, deep_copy=False)
             result = await cls._update_db(
                 cls._settings_db,
-                settings,
                 {"_id": guild_id},
                 data
             )
@@ -411,8 +404,9 @@ class MongoDBHandler:
             if not result and upsert:
                 # Try to insert if update failed and upsert is True
                 settings = {"_id": guild_id, **data.get("$set", {})}
-                await cls._settings_db.insert_one(settings)
-                cls._settings_buffer[guild_id] = settings
+                async with cls._lock:
+                    await cls._settings_db.insert_one(settings)
+                    cls._remember_document(cls._settings_buffer, guild_id, settings)
                 return True
 
             return result
@@ -447,6 +441,7 @@ class MongoDBHandler:
         """
         try:
             async with cls._lock:
+                cls._expire_documents(cls._users_buffer, time.monotonic())
                 # Check if we need fresh data
                 if force_refresh or user_id not in cls._users_buffer:
                     user = await cls._users_db.find_one({"_id": user_id})
@@ -459,14 +454,14 @@ class MongoDBHandler:
                             raise ConnectionError(f"Failed to create user: {str(e)}")
 
                     if user_id in cls._users_buffer:
-                        cache = cls._users_buffer[user_id]
+                        _, cache = cls._users_buffer[user_id]
                         cache.clear()
                         cache.update(user)
-                    else:
-                        cls._users_buffer[user_id] = user
-                    cls._last_access[user_id] = time.time()
+                        user = cache
+                else:
+                    _, user = cls._users_buffer[user_id]
 
-                user = cls._users_buffer[user_id]
+                cls._remember_document(cls._users_buffer, user_id, user)
 
                 if d_type:
                     if d_type not in cls._user_base:
@@ -512,11 +507,7 @@ class MongoDBHandler:
             if user is None:
                 cls._users_buffer.pop(user_id, None)
             else:
-                # Existing writers may hold a reference to this cache entry.
-                cache = cls._users_buffer.setdefault(user_id, {})
-                cache.clear()
-                cache.update(user)
-                cls._last_access[user_id] = time.time()
+                cls._remember_document(cls._users_buffer, user_id, user)
             return updated is not None
 
     @classmethod
@@ -543,10 +534,9 @@ class MongoDBHandler:
             ConnectionError: If database operation fails
         """
         try:
-            user = await cls.get_user(user_id, need_copy=False)
+            await cls.get_user(user_id, need_copy=False)
             result = await cls._update_db(
                 cls._users_db,
-                user,
                 {"_id": user_id},
                 data
             )
@@ -554,8 +544,9 @@ class MongoDBHandler:
             if not result and upsert:
                 # Try to insert if update failed and upsert is True
                 user_data = {"_id": user_id, **data.get("$set", {})}
-                await cls._users_db.insert_one(user_data)
-                cls._users_buffer[user_id] = user_data
+                async with cls._lock:
+                    await cls._users_db.insert_one(user_data)
+                    cls._remember_document(cls._users_buffer, user_id, user_data)
                 return True
 
             return result
@@ -582,7 +573,6 @@ class MongoDBHandler:
                 result = await cls._users_db.delete_one({"_id": user_id})
                 if result.deleted_count > 0:
                     cls._users_buffer.pop(user_id, None)
-                    cls._last_access.pop(user_id, None)
                     return True
                 return False
 
@@ -620,11 +610,9 @@ class MongoDBHandler:
 
             # Update cache with fetched users
             async with cls._lock:
-                current_time = time.time()
+                cls._expire_documents(cls._users_buffer, time.monotonic())
                 for user in users:
-                    user_id = user["_id"]
-                    cls._users_buffer[user_id] = user
-                    cls._last_access[user_id] = current_time
+                    cls._remember_document(cls._users_buffer, user["_id"], user)
 
             return users
 
