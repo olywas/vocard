@@ -6,14 +6,31 @@ class MusicRequests {
         this.active = new Map();
     }
 
-    begin(key, onTimeout, automatic = false) {
+    begin(key, onTimeout, automatic = false, retry = null) {
         if (this.active.has(key)) return null;
         const id = automatic ? undefined : ++this.sequence;
         const timer = setTimeout(() => {
             if (this.finish(key, id)) onTimeout();
         }, 10_000);
-        this.active.set(key, { id, timer });
+        this.active.set(key, { id, timer, retry });
         return id;
+    }
+
+    receive(key, { requestId, error }) {
+        const pending = this.active.get(key);
+        if (!this.finish(key, requestId)) return false;
+        const wait = error?.retryAfterMs;
+        if (!pending.retry || error?.code !== IPC_RATE_LIMIT_CODE ||
+            !Number.isInteger(wait) || wait < 1 || wait > 1000) return true;
+
+        // Reserve the slot until the next credit. No network reply can match
+        // this local ID, and cancelling a profile also cancels its pending retry.
+        const id = Symbol(key);
+        const timer = setTimeout(() => {
+            if (this.finish(key, id)) pending.retry();
+        }, wait + 50);
+        this.active.set(key, { id, timer });
+        return false;
     }
 
     finish(key, id) {
@@ -103,7 +120,7 @@ class DashboardLibrary {
         }
     }
 
-    loadHistory(automatic = false) {
+    loadHistory(automatic = false, allowRetry = true) {
         if (automatic) {
             for (const key of this.requests.active.keys()) {
                 this.requests.cancel(key);
@@ -116,7 +133,8 @@ class DashboardLibrary {
             this.history = [];
             this.chartExpires = 0;
         }
-        const id = this.requests.begin("profile", () => this.historyFailure({ code: "IPC_HISTORY_TIMEOUT" }), automatic);
+        const retry = allowRetry ? () => this.player.selectedBot && this.loadHistory(false, false) : null;
+        const id = this.requests.begin("profile", () => this.historyFailure({ code: "IPC_HISTORY_TIMEOUT" }), automatic, retry);
         if (id === null) return;
         this.requests.cancel("main-page");
         this.remainingSeeds = [];
@@ -143,7 +161,7 @@ class DashboardLibrary {
     }
 
     receiveHistory(data) {
-        if (!this.requests.finish("profile", data.requestId)) return;
+        if (!this.requests.receive("profile", data)) return;
         if (data.error || !Array.isArray(data.data?.history)) return this.historyFailure(data.error);
         this.player.userId = data.userId;
         this.history = uniqueSongs(data.data.history.slice(-25).reverse());
@@ -202,11 +220,12 @@ class DashboardLibrary {
         }
     }
 
-    recommend(page, trackId) {
+    recommend(page, trackId, allowRetry = true) {
         const region = document.getElementById(page);
         if (!region || !trackId) return;
+        const retry = allowRetry ? () => this.player.selectedBot && this.recommend(page, trackId, false) : null;
         const requestId = this.requests.begin(page, () =>
-            this.recommendationFailure(page, trackId, { code: "IPC_RECOMMENDATION_TIMEOUT" }));
+            this.recommendationFailure(page, trackId, { code: "IPC_RECOMMENDATION_TIMEOUT" }), false, retry);
         if (requestId === null) return;
         region.dataset.seed = trackId;
         region.dataset.more = "false";
@@ -229,7 +248,7 @@ class DashboardLibrary {
 
     receiveRecommendations(data) {
         const page = data.callback;
-        if (!this.requests.finish(page, data.requestId)) return;
+        if (!this.requests.receive(page, data)) return;
         const region = document.getElementById(page);
         if (!region) return;
         const list = region.querySelector(".recommendation-tracks");

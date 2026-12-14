@@ -9,6 +9,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from inspect import signature
 from hashlib import sha256
+from math import ceil
 from struct import error as StructError
 from time import monotonic
 from uuid import uuid4
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
 IPC_CAPACITY = 500
 IPC_CREDITS_PER_SECOND = 5
 RATELIMIT_COUNTER: OrderedDict[int, tuple[float, float]] = OrderedDict()
+# Let mixes retain the full per-listener burst without spending playback credits.
+RECOMMENDATION_RATELIMIT_COUNTER: OrderedDict[int, tuple[float, float]] = OrderedDict()
 HOME_OPERATION_TIMEOUT = 5
 CHART_OPERATION_TIMEOUT = 8
 INBOX_LOOKUP_TIMEOUT = 1
@@ -1018,12 +1021,14 @@ def panel_reply(data: Dict) -> Dict:
     return payload
 
 
-def panel_error(data: Dict, code: str, reason: str, *, logger=None) -> Dict:
+def panel_error(data: Dict, code: str, reason: str, *, logger=None, retry_after_ms: int = 0) -> Dict:
     reference = uuid4().hex
     (logger or IPC_LOGGER).warning(
         "%s id=%s version=%s component=ipc op=%s reason=%s", code, reference, os.getenv("VOCARD_RELEASE", "dev"), data["op"], reason,
     )
     payload = {**panel_reply(data), "error": {"code": code, "reference": reference}}
+    if retry_after_ms:
+        payload["error"]["retryAfterMs"] = retry_after_ms
     if data["op"] != "initUser":
         payload["tracks"] = []
     return payload
@@ -1373,19 +1378,21 @@ async def _send_guild_unavailable(ipc_client: IPCClient, user_id: int, op: str, 
     ))
 
 
-def accept_panel_request(user_id: int, cost: int, *, now: float) -> bool:
-    """Refill each listener's credits continuously. Keep no state for idle accounts."""
+def _panel_retry_after_ms(user_id: int, cost: int, *, now: float, recommendation: bool = False) -> int:
+    """Spend the credits, or return the wait until this listener can try again."""
     if not cost:
-        return True
-    while RATELIMIT_COUNTER and now - next(iter(RATELIMIT_COUNTER.values()))[0] >= IPC_CAPACITY / IPC_CREDITS_PER_SECOND:
-        RATELIMIT_COUNTER.popitem(last=False)
-    last, remaining = RATELIMIT_COUNTER.get(user_id, (now, IPC_CAPACITY))
+        return 0
+    counter = RECOMMENDATION_RATELIMIT_COUNTER if recommendation else RATELIMIT_COUNTER
+    refill_time = IPC_CAPACITY / IPC_CREDITS_PER_SECOND
+    while counter and now - next(iter(counter.values()))[0] >= refill_time:
+        counter.popitem(last=False)
+    last, remaining = counter.get(user_id, (now, IPC_CAPACITY))
     available = min(IPC_CAPACITY, remaining + max(0.0, now - last) * IPC_CREDITS_PER_SECOND)
     if available < cost:
-        return False
-    RATELIMIT_COUNTER[user_id] = (now, available - cost)
-    RATELIMIT_COUNTER.move_to_end(user_id)
-    return True
+        return ceil((cost - available) * 1000 / IPC_CREDITS_PER_SECOND)
+    counter[user_id] = (now, available - cost)
+    counter.move_to_end(user_id)
+    return 0
 
 
 async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) -> None:
@@ -1408,13 +1415,19 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
     needs_guild_feedback = op in ("getMutualGuilds", "getSettings", "updateSettings") or (
         isinstance(method, PlayerMethod) and op != "initPlayer"
     )
-    if not is_artist_lookup and not accept_panel_request(user_id, method.credit, now=monotonic()):
+    is_recommendation = op == "getRecommendation"
+    if not is_artist_lookup and (retry_after_ms := _panel_retry_after_ms(
+        user_id, method.credit, now=monotonic(), recommendation=is_recommendation,
+    )):
         code = "IPC_REQUEST_RATE_LIMITED"
         if spotify_kind:
             return await ipc_client.send(spotify_error(data, code, "credit_limit"))
         if is_search:
             return await ipc_client.send(panel_search_limit(data, "credit_limit", ipc_client._logger))
-        reply = panel_error(data, code, "credit_limit", logger=ipc_client._logger)
+        reply = panel_error(
+            data, code, "recommendation_credit_limit" if is_recommendation else "credit_limit",
+            logger=ipc_client._logger, retry_after_ms=retry_after_ms if is_recommendation or op == "initUser" else 0,
+        )
         if read_kind:
             return await ipc_client.send(reply)
         return await ipc_client.send({"op": "rateLimited", "userId": str(user_id), **reply["error"]})

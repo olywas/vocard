@@ -11,7 +11,9 @@ from discord import NotFound
 
 from voicelink import Config, IPCClient, MongoDBHandler, NodePool, Track
 from voicelink.exceptions import TrackLoadError
-from voicelink.ipc.methods import RATELIMIT_COUNTER, IPC_CAPACITY, accept_panel_request, process_methods
+from voicelink.ipc.methods import (
+    IPC_CAPACITY, RATELIMIT_COUNTER, RECOMMENDATION_RATELIMIT_COUNTER, _panel_retry_after_ms, process_methods,
+)
 from voicelink.transformer import encode
 
 
@@ -42,9 +44,8 @@ class HomeTests(unittest.IsolatedAsyncioTestCase):
             fetch_user=AsyncMock(),
         )
         self.ipc = SimpleNamespace(send=AsyncMock(), _logger=Mock())
-        patcher = patch.dict(RATELIMIT_COUNTER, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch.dict(RATELIMIT_COUNTER, clear=True))
+        self.enterContext(patch.dict(RECOMMENDATION_RATELIMIT_COUNTER, clear=True))
 
     async def dispatch(self, data):
         self.ipc.send.reset_mock()
@@ -60,6 +61,7 @@ class HomeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response["callback"], data["callback"])
             self.assertEqual(response["tracks"], [])
         self.assertNotIn("data", response)
+        self.assertIn("error", response)
         self.assertEqual(response["error"]["code"], code)
         return response["error"]["reference"]
 
@@ -133,25 +135,87 @@ class HomeTests(unittest.IsolatedAsyncioTestCase):
         get_node.assert_not_called()
 
     async def test_limits_keep_the_waiting_region_and_request_id(self):
-        for payload in (PROFILE, RECOMMENDATION, CHART):
+        for payload in (PROFILE, CHART):
             with self.subTest(op=payload["op"]):
                 with patch.dict(RATELIMIT_COUNTER, {int(USER): (asyncio.get_running_loop().time(), 0)}):
                     result = await self.dispatch(payload)
                 self.assert_response_error(result, payload, "IPC_REQUEST_RATE_LIMITED")
 
+    async def test_recommendations_load_when_the_general_panel_credits_are_exhausted(self):
+        track = Track(track_id=TRACK_ID, info=Track.decode(TRACK_ID), requester=self.member)
+        node = SimpleNamespace(_available=True, bot=self.bot, get_tracks=AsyncMock(return_value=[track]))
+        with (
+            patch("voicelink.ipc.methods.monotonic", return_value=2.0),
+            patch.dict(RATELIMIT_COUNTER, {int(USER): (2.0, 0)}),
+            patch.object(NodePool, "get_node", return_value=node),
+        ):
+            result = await self.dispatch(RECOMMENDATION)
+        self.assertEqual(result["tracks"], [TRACK_ID])
+        self.assertNotIn("error", result)
+
+    async def test_recommendation_limit_protects_the_player_and_recovers_for_each_listener(self):
+        channel = object()
+        self.member.voice = SimpleNamespace(channel=channel)
+        player = SimpleNamespace(channel=channel, is_privileged=lambda member: True, set_pause=AsyncMock())
+        self.guild.voice_client = player
+        node = SimpleNamespace(_available=True, bot=self.bot, get_tracks=AsyncMock(return_value=[]))
+        next_page = {**RECOMMENDATION, "callback": "track-page-1", "requestId": 101}
+        with (
+            patch("voicelink.ipc.methods.monotonic", return_value=2.0) as clock,
+            patch.object(NodePool, "get_node", return_value=node),
+        ):
+            # Preserve the full burst that a listener could spend on mixes in 1.1.10.
+            for attempt in range(1, 101):
+                result = await self.dispatch({**RECOMMENDATION, "requestId": attempt})
+                self.assertNotIn("error", result)
+            limited = await self.dispatch(next_page)
+            self.assert_response_error(limited, next_page, "IPC_REQUEST_RATE_LIMITED")
+            self.assertEqual(limited["error"].get("retryAfterMs"), 1000)
+
+            self.ipc.send.reset_mock()
+            await process_methods(self.ipc, self.bot, {"op": "updatePause", "userId": USER})
+            self.ipc.send.assert_not_awaited()
+            player.set_pause.assert_awaited_once_with(True, self.member)
+
+            other = int(USER) + 1
+            self.guild.get_member.return_value = SimpleNamespace(id=other, bot=False, voice=None)
+            result = await self.dispatch({**RECOMMENDATION, "userId": str(other)})
+            self.assertEqual(result["userId"], str(other))
+            self.assertNotIn("error", result)
+            self.guild.get_member.return_value = self.member
+
+            clock.return_value = 2.75
+            limited = await self.dispatch(next_page)
+            self.assert_response_error(limited, next_page, "IPC_REQUEST_RATE_LIMITED")
+            self.assertEqual(limited["error"].get("retryAfterMs"), 250)
+            clock.return_value = 3.0
+            self.assertNotIn("error", await self.dispatch(next_page))
+
+    async def test_profile_rate_limit_returns_the_time_until_the_next_request(self):
+        with (
+            patch("voicelink.ipc.methods.monotonic", return_value=2.25) as clock,
+            patch.dict(RATELIMIT_COUNTER, {int(USER): (2.0, 0)}),
+            patch.object(MongoDBHandler, "get_user", new=AsyncMock(return_value={})),
+        ):
+            limited = await self.dispatch(PROFILE)
+            self.assert_response_error(limited, PROFILE, "IPC_REQUEST_RATE_LIMITED")
+            self.assertEqual(limited["error"].get("retryAfterMs"), 150)
+            clock.return_value = 2.5
+            self.assertIn("data", await self.dispatch(PROFILE))
+
     def test_limit_is_individual_and_recovers_while_busy(self):
         user = int(USER)
         self.assertEqual(IPC_CAPACITY, 500)
         for _ in range(100):
-            self.assertTrue(accept_panel_request(user, 5, now=2.0))
-        self.assertFalse(accept_panel_request(user, 5, now=2.0))
-        self.assertTrue(accept_panel_request(user + 1, 5, now=2.0))
-        self.assertTrue(accept_panel_request(user, 0, now=2.0))
-        self.assertFalse(accept_panel_request(user, 5, now=2.75))
-        self.assertTrue(accept_panel_request(user, 5, now=3.0))
-        self.assertFalse(accept_panel_request(user, 1, now=3.0))
-        self.assertTrue(accept_panel_request(user, 1, now=3.25))
-        self.assertTrue(accept_panel_request(user, 5, now=303))
+            self.assertEqual(_panel_retry_after_ms(user, 5, now=2.0), 0)
+        self.assertEqual(_panel_retry_after_ms(user, 5, now=2.0), 1000)
+        self.assertEqual(_panel_retry_after_ms(user + 1, 5, now=2.0), 0)
+        self.assertEqual(_panel_retry_after_ms(user, 0, now=2.0), 0)
+        self.assertEqual(_panel_retry_after_ms(user, 5, now=2.75), 250)
+        self.assertEqual(_panel_retry_after_ms(user, 5, now=3.0), 0)
+        self.assertEqual(_panel_retry_after_ms(user, 1, now=3.0), 200)
+        self.assertEqual(_panel_retry_after_ms(user, 1, now=3.25), 0)
+        self.assertEqual(_panel_retry_after_ms(user, 5, now=303), 0)
         self.assertNotIn(user + 1, RATELIMIT_COUNTER)
 
     async def test_rate_limit_reports_the_panel_source_not_spotify(self):

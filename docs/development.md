@@ -27,7 +27,9 @@ Test w `tests/check-room.py` zastępuje odpowiedzi HTTP Spotify. Wysyła podglą
 
 Opcjonalną parę kluczy Spotify dostają Lavalink i proces bota. Panel wysyła adres do bota i otrzymuje podgląd z krótkotrwałym identyfikatorem. Przy zatwierdzeniu przesyła identyfikator oraz opcjonalne indeksy. Zapis korzysta z dotychczasowych playlist online. Co 15 minut bot sprawdza, czy od ostatniej synchronizacji minęły 24 godziny. Nie pobiera ponownie każdej listy przy każdym otwarciu.
 
-Lokalny budżet IPC wynosi 500 punktów na użytkownika i odnawia się o 5 punktów na sekundę. Wyszukiwanie i rekomendacje kosztują po 5. Kod `IPC_REQUEST_RATE_LIMITED` wskazuje na limit lokalny, `SPOTIFY_IMPORT_RATE_LIMIT` na odpowiedź HTTP 429 podczas importu. Limity równoległych operacji pozostają niezależne.
+Każdy użytkownik ma dwie niezależne pule IPC po 500 punktów. Jedna obsługuje `getRecommendation` na stronie głównej i w widoku utworu. Druga obejmuje pozostałe operacje, w tym wyszukiwanie i sterowanie. Obie odnawiają się o 5 punktów na sekundę. Wyszukiwanie i rekomendacje kosztują po 5. Limity równoległych operacji pozostają niezależne.
+
+Kod `IPC_REQUEST_RATE_LIMITED` wskazuje na limit lokalny, `SPOTIFY_IMPORT_RATE_LIMIT` na odpowiedź HTTP 429 podczas importu. Przy pierwszym kodzie bot przekazuje `error.retryAfterMs` dla `getRecommendation` i `initUser`. Panel ponawia taki odczyt raz z nowym identyfikatorem po podanym czasie (1–1000 ms) i 50 ms zapasu. Po drugiej odmowie lub braku poprawnej wskazówki pozostawia komunikat, identyfikator zdarzenia i przycisk. Nie ponawia automatycznie operacji zmieniających kolejkę.
 
 ## Konsola DJ w podglądzie lokalnym
 

@@ -4,6 +4,7 @@
 
 **Polski**
 
+- „Polecane na dziś” i podobne utwory mają osobny limit dla każdego słuchacza. Intensywne wyszukiwanie nie zużywa tej puli. Gdy zabraknie punktów na pobranie historii lub poleceń, panel raz ponowi odczyt po czasie wskazanym przez bota. Po kolejnej odmowie nadal możesz użyć „Spróbuj ponownie”.
 - Wybierz **Konsola DJ** w menu. Przyciskami zmienisz tempo i tonację. Zapisz pozycję pod A, B lub C i naciśnij ponownie, żeby do niej wrócić. Punkty znikają przy zmianie utworu.
 - Obracaj płytę myszą lub palcem. Ćwierć obrotu przesuwa pozycję o 6 sekund. Większy skok zrobisz, przeciągając środkową etykietę w bok. Czas zmienia się od razu, a bot przewija utwór po puszczeniu płyty.
 - W sekcji **Efekty** wybierz **Wejście i wyjście**. Domyślne przejście trwa 1 s. Możesz też wybrać 0,5 s, 2 s, 3 s lub **Od razu**. Ten sam czas dotyczy włączenia i wyłączenia efektu. Przeglądarka zapamiętuje wybór dla konta.
@@ -16,6 +17,7 @@
 
 **English**
 
+- Today's picks and similar tracks have a separate allowance for each listener. Frequent searches leave it untouched. When history or recommendations hit a temporary limit, the dashboard retries the read once after the delay supplied by the bot. If it still fails, you can select “Try again”.
 - Open **DJ Console** in the sidebar. Use the controls to adjust tempo and pitch. Press A, B or C to save a cue point and press it again to jump back. Cue points clear when the track changes.
 - Turn the record with your mouse or finger. A quarter turn moves the playhead by 6 seconds. For larger jumps, drag the center label left or right. The time updates as you drag and the bot seeks when you release the record.
 - Under **Effects**, set **Fade in and out**. The default is 1 s. Choose 0.5 s, 2 s, 3 s or **Immediately** if you prefer. This setting applies both when you turn an effect on and when you turn it off. Your browser remembers the choice for your account.

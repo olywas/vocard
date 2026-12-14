@@ -126,6 +126,7 @@ const late = { ...youtube, trackId: "late", identifier: "late", uri: "https://ww
 function recommendations(history) {
     const document = makeDocument()
     const timers = new Map()
+    const delays = new Map()
     const sent = []
     const tracks = new Map([radio, live, youtube, youtubeCopy, youtubeList, youtubeMusic, soundcloud, spotify, deezer, older, similar, late]
         .map(track => [track.trackId, track]))
@@ -139,8 +140,8 @@ function recommendations(history) {
             library: { retry: "retry", loading: "loading", recommendationsFailed: "failed", noRecommendations: "empty" },
         },
         maxRecommendationTracks: 150,
-        setTimeout(callback) { timers.set(++timerId, callback); return timerId },
-        clearTimeout(id) { timers.delete(id) },
+        setTimeout(callback, ms) { timers.set(++timerId, callback); delays.set(timerId, ms); return timerId },
+        clearTimeout(id) { timers.delete(id); delays.delete(id) },
         decode(id) {
             assert.ok(tracks.has(id), "invalid encoded track")
             return tracks.get(id)
@@ -148,6 +149,7 @@ function recommendations(history) {
         buildTrackCardHtml(track) { return `<article data-id="${track.trackId}"></article>` },
     })
     const library = new DashboardLibrary({
+        selectedBot: {id: "demo"},
         send(message) { sent.push(message) },
         updatePlaylistSelector() {},
         updateInboxList() {},
@@ -160,6 +162,12 @@ function recommendations(history) {
     loadHistory(history)
     return {
         library, sent, timers, loadHistory,
+        runRetry(wait) {
+            assert.equal(timers.size, 1)
+            const [id, callback] = timers.entries().next().value
+            assert.ok(delays.get(id) >= wait && delays.get(id) <= wait + 100)
+            callback()
+        },
         section: document.getElementById("recommendation-section"),
         recent() { return document.getElementById("history-tracks").querySelectorAll("[data-id]").map(item => item.dataset.id) },
         seeds(page = home.id) {
@@ -291,6 +299,80 @@ test("the dashboard limit preserves the recommendation retry and includes the re
     assert.equal(panel.status().children[1].textContent, `IPC_REQUEST_RATE_LIMITED · ${reference}`)
     panel.retry()
     assert.deepEqual(panel.seeds(), ["yt", "yt"])
+})
+
+const limited = {code: "IPC_REQUEST_RATE_LIMITED", reference: "a".repeat(32), retryAfterMs: 650}
+
+test("a short dashboard limit retries the same song once and ignores late replies while waiting", () => {
+    const panel = recommendations(["sp", "yt"])
+    const first = panel.sent.at(-1)
+    panel.reply(first, [], limited)
+    panel.reply(first, ["late"])
+    assert.deepEqual(panel.seeds(), ["yt"])
+    assert.deepEqual(panel.results(), [])
+    assert.equal(panel.status().hidden, true)
+    panel.runRetry(650)
+    const second = panel.sent.at(-1)
+    assert.notEqual(first.requestId, second.requestId)
+    assert.deepEqual(panel.seeds(), ["yt", "yt"])
+    panel.reply(first, ["late"])
+    panel.reply(second, ["similar"])
+    assert.deepEqual(panel.results(), ["similar"])
+    assert.equal(panel.timers.size, 0)
+})
+
+test("a repeated limit leaves manual retry available, with the most recent incident ID", () => {
+    const panel = recommendations(["yt"])
+    panel.reply(panel.sent.at(-1), [], limited)
+    panel.runRetry(650)
+    const reference = "f".repeat(32)
+    panel.reply(panel.sent.at(-1), [], {...limited, reference})
+    assert.equal(panel.timers.size, 0)
+    assert.equal(panel.status().children[1].textContent, `IPC_REQUEST_RATE_LIMITED · ${reference}`)
+    panel.retry()
+    panel.reply(panel.sent.at(-1), ["similar"])
+    assert.deepEqual(panel.results(), ["similar"])
+})
+
+test("a profile refresh or lost connection prevents stale recommendation retries", () => {
+    const panel = recommendations(["yt"])
+    panel.reply(panel.sent.at(-1), [], limited)
+    const stale = [...panel.timers.values()][0]
+    assert.equal(typeof stale, "function")
+    panel.loadHistory(["sp"])
+    stale()
+    assert.deepEqual(panel.seeds(), ["yt", "sp"])
+    panel.reply(panel.sent.at(-1), [], limited)
+    panel.library.player.selectedBot = null
+    panel.runRetry(650)
+    assert.deepEqual(panel.seeds(), ["yt", "sp"])
+    assert.equal(panel.timers.size, 0)
+})
+
+test("initial profile recovery uses a fresh numeric ID and preserves the user's history", () => {
+    const panel = recommendations([])
+    panel.library.loadHistory(true)
+    panel.library.receiveHistory({error: {...limited, retryAfterMs: 400}})
+    panel.library.receiveHistory({data: {history: ["late"]}})
+    assert.deepEqual(panel.sent, [])
+    panel.runRetry(400)
+    assert.equal(panel.sent.length, 1)
+    const retry = panel.sent[0]
+    assert.equal(retry.op, "initUser")
+    assert.ok(Number.isInteger(retry.requestId))
+    panel.library.receiveHistory({userId: "listener", requestId: retry.requestId, data: {history: ["yt"]}})
+    assert.deepEqual(panel.recent(), ["yt"])
+    assert.deepEqual(panel.seeds(), ["yt"])
+})
+
+test("invalid retry hints and unrelated errors never schedule background work", () => {
+    for (const error of [0, -1, 1500, 0.1, "500", null].map(retryAfterMs => ({...limited, retryAfterMs}))
+        .concat([{...limited, code: "IPC_RECOMMENDATION_INTERRUPTED"}])) {
+        const panel = recommendations(["yt"])
+        panel.reply(panel.sent.at(-1), [], error)
+        assert.equal(panel.status().hidden, false)
+        assert.equal(panel.timers.size, 0)
+    }
 })
 
 test("a separate track page uses its selected song and stays independent of home", () => {
