@@ -168,8 +168,8 @@ msgstr "Nie udało się skopiować do schowka. Sprawdź uprawnienia przeglądark
 msgid "Recently on the radio"
 msgstr "Ostatnio w radiu"
 
-msgid "Song titles open a YouTube search."
-msgstr "Kliknij tytuł, aby wyszukać utwór w YouTube."
+msgid "Full radio track details"
+msgstr "Pełne informacje o utworze w radiu"
 
 msgid "Radio song information unavailable. Playback continues. Retrying automatically."
 msgstr "Nie udało się pobrać informacji o utworze. Radio gra dalej i ponowimy próbę automatycznie."
@@ -506,8 +506,8 @@ msgid "24/7 Mode"
 msgstr "Tryb 24/7"
 
 #: templates/index.html:161
-msgid "Toggles 24/7 mode, which disables automatic inactivity-based disconnects."
-msgstr "Bot pozostaje na kanale głosowym również wtedy, gdy nic nie gra."
+msgid "Keep the bot connected when idle. It always leaves after a minute without people."
+msgstr "Bot pozostaje na kanale, gdy nic nie gra, ale ktoś na nim jest. Po minucie bez ludzi wychodzi niezależnie od tego ustawienia."
 
 #: templates/index.html:164
 msgid "Vote Bypass"
@@ -1320,6 +1320,9 @@ msgstr "Odtworzenie od razu"
 
 msgid "Disconnect from voice"
 msgstr "Rozłączenie z kanałem"
+
+msgid "No listeners for one minute"
+msgstr "Minuta bez słuchaczy"
 
 msgid "Command failed"
 msgstr "Polecenie nie powiodło się"

@@ -49,7 +49,7 @@ ENUMS = {
         finished stopped replaced loadFailed cleanup stuck exception unknown closed disconnected
         high_ping recovered BINARY PING PONG CLOSE CLOSING CLOSED ERROR CONTINUATION
         scratch_missing scratch_not_ready scratch_local_required scratch_busy scratch_disabled scratch_render
-        invalid_motion playback_changed track_unavailable inactive
+        invalid_motion playback_changed track_unavailable inactive empty_channel
         dj_required mixer_values transition_values unavailable active effect_tag effect_values operation
     '''.split()),
     'stage': frozenset('player voice audio radio udp prepare fallback enqueue cancel write system bot wait out handoff in restore'.split()),

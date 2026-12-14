@@ -26,6 +26,18 @@ class AudioReportTests(unittest.TestCase):
     def read(self):
         return [json.loads(line) for line in audio_report.read_report(self.directory)]
 
+    def test_empty_channel_is_reported_without_member_details(self):
+        handler = self.handler()
+        for why in ("empty_channel", "other_private_value"):
+            handler.handle(self.record(
+                "AUDIO_CONTROL component=player action=disconnect origin=automatic outcome=requested reason=%s channel=%s",
+                why, "private"))
+        handler.close()
+        first, second = self.read()
+        self.assertEqual(first.get("reason"), "empty_channel")
+        self.assertNotIn("channel", first)
+        self.assertNotIn("reason", second)
+
     def test_failed_filter_refresh_is_reported_without_track_data(self):
         handler = self.handler()
         handler.handle(self.record(

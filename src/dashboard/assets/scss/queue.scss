@@ -259,11 +259,6 @@
         display: none;
     }
 
-    .radio-recent-hint {
-        padding-inline: 0.875rem;
-        color: var(--text-muted);
-    }
-
     .radio-recent-song {
         display: flex;
         align-items: center;
@@ -281,10 +276,6 @@
             padding-block: 0.1875rem;
             font-size: 0.875rem;
         }
-    }
-
-    #now-playing-link-hint {
-        white-space: normal;
     }
 
     #now-playing-radio-status {

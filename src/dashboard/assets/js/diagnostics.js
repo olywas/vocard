@@ -338,7 +338,8 @@ function bindAudioDiagnostics(panel) {
                 const label = document.createElement("span")
                 const action = row.action === "pause" && !row.paused ? "resume" : row.action
                 const title = row.early_end ? msg.early : msg[action] || msg[row.reason] || msg[row.event] || row.event
-                label.textContent = [title, row.source, msg[row.origin], row.outcome === "failed" && msg.failed,
+                const empty = action === "disconnect" && row.reason === "empty_channel"
+                label.textContent = [title, empty && msg.empty_channel, row.source, msg[row.origin], row.outcome === "failed" && msg.failed,
                     ...eventMeasurements(row)].filter(Boolean).join(" · ")
                 if (isAudioAlert(row)) {
                     const flag = document.createElement("span")

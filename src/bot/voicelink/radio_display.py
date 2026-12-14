@@ -55,11 +55,10 @@ class RadioDisplay:
         self.current = self.error = self.station_id = None
 
     async def ended(self, player):
-        # The next track may take several seconds to resolve. Clear the old
-        # title and actions as soon as the engine confirms the stop.
-        visible = self.current or self.error
+        # Clear the station from the dashboard while the next track resolves.
+        was_radio = self.station_id is not None
         self.stop()
-        if visible and player.is_ipc_connected:
+        if was_radio and player.is_ipc_connected:
             await self._publish(player, player._playback_id)
 
     def follow(self, player, *, resume=False):

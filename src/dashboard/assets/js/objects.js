@@ -478,8 +478,11 @@ const methods = {
         if (!player.guildId || data.guildId !== player.guildId || !player.radioPlaybackId ||
             data.playbackId !== player.radioPlaybackId) return;
         const station = player.currentRadioStation();
-        if (!station || (data.radioNow != null && data.radioNow.stationId !== station.id)) return;
-        updateRadioMetadata(player, data);
+        const stationId = Object.hasOwn(data, "radioStationId") ? data.radioStationId : station?.id;
+        if (!station || (stationId !== null && stationId !== station.id) ||
+            (data.radioNow != null && data.radioNow.stationId !== stationId)) return;
+        if (stationId === null) updateRadioPlayback(player, data, null);
+        else updateRadioMetadata(player, data);
         player.updateTrackDetails();
     },
 
@@ -1274,6 +1277,7 @@ class Player {
 
     updateSelectedBot(botId) {
         const previousBot = this.selectedBot;
+        const previousStation = this.currentRadioStation();
         if (botId == null) {
             this.bots.clear();
             $(".bot-selection .selected .left").html(`<p></p>`);
@@ -1292,8 +1296,8 @@ class Player {
                 this.tm.showToast("error", localeTexts.errors.selectBotError);
             }
         }
-        if (previousBot !== this.selectedBot && (this.radioPlaybackId || this.radioRecent?.length)) {
-            updateRadioPlayback(this, { radioRecent: [] }, null);
+        if (previousBot !== this.selectedBot && (previousStation || this.radioPlaybackId || this.radioRecent?.length)) {
+            updateRadioPlayback(this, { radioStationId: null, radioRecent: [] }, null);
             this.updateTrackDetails();
         }
         this.updateSelectedBotView();
@@ -1591,19 +1595,22 @@ class Player {
         const song = station && this.radioNow?.stationId === station.id ? this.radioNow : null;
         const error = station && this.radioError;
         const title = song?.title ?? station?.name ?? currentTrack?.title ?? "";
-        const artist = song?.artist ?? currentTrack?.author ?? "";
+        const artist = song?.artist ?? (station ? "" : currentTrack?.author ?? "");
         const link = song ? radioSongLink(song) : originalTrackLink(currentTrack);
         const titleMarkup = title && link ? trackLinkHtml(link, title) : escapeHtml(title);
         if (titleMarkup !== this.trackTitleMarkup) {
             this.trackTitleMarkup = titleMarkup;
             $("#now-playing-title").html(titleMarkup);
         }
-        const controllerTitle = $("#controller-title");
-        if (controllerTitle.text() !== title) {
-            controllerTitle.text(title).attr("title", title);
+        const controllerTitleMarkup = song ? titleMarkup : escapeHtml(title);
+        if (controllerTitleMarkup !== this.controllerTitleMarkup) {
+            this.controllerTitleMarkup = controllerTitleMarkup;
+            $("#controller-title").html(controllerTitleMarkup).attr("title", title);
         }
         const text = {
             "#controller-description": artist,
+            "#controller-radio-full-title": station ? title : "",
+            "#controller-radio-full-artist": station ? artist : "",
             "#now-playing-description": artist,
             "#controller-station": song?.station ?? "",
             "#now-playing-station": song?.station ?? "",
@@ -1613,9 +1620,11 @@ class Player {
             const element = $(selector);
             if (element.text() !== value) element.text(value);
         }
+        $("#playback-controller").toggleClass("is-radio", Boolean(station));
+        $("#controller-radio-details").prop("hidden", !station);
+        if (!station) $("#controller-radio-details").prop("open", false);
         $("#controller-station").prop("hidden", !song);
         $("#now-playing-station").prop("hidden", !song);
-        $("#now-playing-link-hint").prop("hidden", !song);
         $("#now-playing-radio-status").prop("hidden", !error);
         const controllerMarkup = controllerTrackLinkHtml(currentTrack);
         if (controllerMarkup !== this.controllerTrackLinkMarkup) {
@@ -1628,9 +1637,13 @@ class Player {
             $("#now-playing-track-actions").html(trackMarkup);
         }
 
-        if (this.renderedRadioRecent === this.radioRecent) return;
-        this.renderedRadioRecent = this.radioRecent;
-        const history = (this.radioRecent ?? []).map(song => `<div class="radio-recent-song">
+        const recent = station && !this.isPaused && this.isPlaying() ? this.radioRecent : null;
+        if (this.renderedRadioRecent === recent && this.renderedRadioSong === song) return;
+        this.renderedRadioRecent = recent;
+        this.renderedRadioSong = song;
+        const previousSongs = (recent ?? []).filter(entry =>
+            !song || entry.stationId !== song.stationId || entry.artist !== song.artist || entry.title !== song.title);
+        const history = previousSongs.map(song => `<div class="radio-recent-song">
             <div class="track-info">
                 ${trackLinkHtml(radioSongLink(song), song.title)}
                 <p class="description">${escapeHtml(song.artist)} · ${escapeHtml(song.station)}</p>

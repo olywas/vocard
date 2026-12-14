@@ -119,7 +119,7 @@
             "prefixSet": "Gotowe! Mój prefix na tym serwerze to teraz `{0}`. Spróbuj uruchomić polecenie `{1}ping`, aby go przetestować.",
             "djSet": "Ustawiono DJ jako {0}.",
             "queueModeSet": "Zmienionio tryb kolejki na `{0}`.",
-            "mode247": "Tryb 24/7: `{0}`",
+            "mode247": "Tryb 24/7: `{0}`. Po minucie bez ludzi bot zawsze wychodzi z kanału.",
             "bypassVote": "System głosowania: `{0}`",
             "volumeSet": "Ustawiono głośność na `{0}`%",
             "controllerToggled": "Kontroler muzyki: `{0}`",

@@ -1077,7 +1077,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         channel.members.append(member)
         player = SimpleNamespace(
             channel=channel, dj=member, settings={}, is_ipc_connected=False, send_ws=AsyncMock(),
-            _ipc_client=SimpleNamespace(is_connected=True),
+            _ipc_client=SimpleNamespace(is_connected=True), _update_empty_channel_timer=Mock(),
         )
         member.guild = SimpleNamespace(id=GUILD_ID, voice_client=player)
 

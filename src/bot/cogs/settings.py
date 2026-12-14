@@ -125,7 +125,7 @@ class Settings(commands.Cog, name="settings"):
     @commands.has_permissions(manage_guild=True)
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
     async def playforever(self, ctx: commands.Context):
-        "Toggles 24/7 mode, which disables automatic inactivity-based disconnects."
+        "Keep the bot connected when idle. It always leaves after a minute without people."
         settings = await MongoDBHandler.get_settings(ctx.guild.id)
         toggle = settings.get('24/7', False)
         await MongoDBHandler.update_settings(ctx.guild.id, {"$set": {'24/7': not toggle}})

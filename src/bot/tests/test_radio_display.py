@@ -119,6 +119,26 @@ class RadioDisplayTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(target, str(event))
             self.assertIs(lookup.await_args.args[1], station)
 
+    async def test_station_without_current_song_publishes_end_and_keeps_history(self):
+        song = {"artist": "Mela", "title": "Głos"}
+        with patch("voicelink.radio_display.now_playing", AsyncMock(side_effect=[song, None])):
+            self.start()
+            previous = await self.next_event()
+            self.start("radio-zet", "stream2")
+            active = await self.next_event()
+            self.assertEqual(active["radioStationId"], "radio-zet")
+            self.assertIsNone(active["radioNow"])
+            self.assertIsNone(active["radioError"])
+            self.assertEqual(active["radioRecent"], previous["radioRecent"])
+
+            await self.player._stop_locked("skip")
+
+            self.ipc.send.assert_awaited_once_with({
+                "op": "radioMetadata", "guildId": "2", "playbackId": "stream2", "radioStationId": None,
+                "radioNow": None, "radioRecent": previous["radioRecent"], "radioError": None,
+            })
+            self.assertIsNone(self.player._radio_display.task)
+
     async def test_repeat_moves_entry_to_front_without_duplicates(self):
         with patch("voicelink.radio_display.now_playing", AsyncMock()) as lookup:
             for index, title in enumerate(("A", "B", "A")):

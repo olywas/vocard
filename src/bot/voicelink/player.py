@@ -71,6 +71,8 @@ from .radio import playback_id, STATIONS
 from .radio_display import RadioDisplay, radio_state
 
 RELEASE = os.getenv("VOCARD_RELEASE", "dev")
+EMPTY_VOICE_CHANNEL_TIMEOUT = 60
+EMPTY_VOICE_CHANNEL_RETRY = 10
 VOICE_PING_WARNING_MS = 250
 EARLY_END_MARGIN_MS = 10_000
 FAILURE_ADVANCE_INTERVAL = 5.0
@@ -249,6 +251,8 @@ class Player(VoiceProtocol):
         self._ph = PlayerPlaceholder(client, self)
         self._logger: Optional[logging.Logger] = self._node._logger
         self._inactive_cleanup_task: Optional[asyncio.Task[None]] = None
+        self._empty_channel_task: Optional[asyncio.Task[None]] = None
+        self._tearing_down = False
 
     def __repr__(self):
         return (
@@ -507,6 +511,8 @@ class Player(VoiceProtocol):
         self.channel = self.guild.get_channel(int(channel_id))
 
         if previous_channel_id != channel_id:
+            self._cancel_empty_channel_timer()
+            self._update_empty_channel_timer()
             if previous_channel_id:
                 if display := getattr(self, "_radio_display", None):
                     display.reset_channel_history()
@@ -678,7 +684,7 @@ class Player(VoiceProtocol):
             }))
 
     async def _start_next(self):
-        if self._current or self.is_playing or not self.channel:
+        if self._current or self.is_playing or not self.channel or getattr(self, "_tearing_down", False):
             return
         self._pending_next = not self._node._available
         if self._pending_next:
@@ -828,12 +834,33 @@ class Player(VoiceProtocol):
 
         return False
 
-    async def teardown(self, *, origin="automatic"):
+    async def teardown(self, *, origin="automatic", empty_channel=None):
         """Cleans up the player and associated resources."""
+        if getattr(self, "_tearing_down", False):
+            return
+        self._tearing_down = True
+        try:
+            message = ("AUDIO_CONTROL id=%s version=%s component=player playback=%s action=disconnect "
+                       "origin=%s outcome=requested")
+            if empty_channel is not None:
+                message += " reason=empty_channel"
+            self._logger.info(message, uuid4().hex, RELEASE, self._playback_id, origin)
+            if empty_channel is None:
+                self._cancel_empty_channel_timer()
+                self._cancel_inactive_cleanup_timer()
+                await self._teardown_resources()
+                try:
+                    await self.destroy()
+                except Exception:
+                    pass
+            else:
+                await self.destroy(empty_channel=empty_channel)
+        finally:
+            self._tearing_down = False
+
+    async def _teardown_resources(self):
         self._recommendation_attempt = self._playback_id
         self._invalidate_recommendations()
-        self._logger.info("AUDIO_CONTROL id=%s version=%s component=player playback=%s action=disconnect "
-                          "origin=%s outcome=requested", uuid4().hex, RELEASE, self._playback_id, origin)
         self._ipc_connection = False
         try:
             await self.send_ws({"op": "playerClose"})
@@ -846,17 +873,11 @@ class Player(VoiceProtocol):
 
         try:
             await self.update_voice_status(remove_status=True)
-            self._cancel_inactive_cleanup_timer()
             if self.controller:
                 if self.controller.id == self.settings.get("music_request_channel", {}).get("controller_msg_id"):
                     await self.controller.edit(embed=self.build_embed(), view=None)
                 else:
                     await self.controller.delete()
-        except:
-            pass
-
-        try:
-            await self.destroy()
         except:
             pass
 
@@ -925,41 +946,57 @@ class Player(VoiceProtocol):
             await display.ended(self)
         sync_cadence(self._node)
 
-    async def disconnect(self, *, force: bool = False):
+    async def disconnect(self, *, force: bool = False, empty_channel=None):
         """Disconnects the player from voice."""
-        if display := getattr(self, "_radio_display", None):
-            display.stop()
-        self._prefetch_key = None
-        if self._prefetch_job:
-            self._prefetch_job.cancel()
-        self._recommendation_attempt = self._playback_id
-        self._invalidate_recommendations()
-        if transition := getattr(self, "_dj_transition", None):
-            async with self._play_lock:
-                await transition.cancel(restore=False, notify=False)
-                transition.needs_restore = False
-        try:
+        if empty_channel is not None:
+            if not self._owns_empty_channel(empty_channel):
+                return
+            # Issue the single leave request before operations that can yield to another voice event.
             await self.guild.change_voice_state(channel=None)
+
+        self._cancel_empty_channel_timer()
+        self._cancel_inactive_cleanup_timer()
+        try:
+            if display := getattr(self, "_radio_display", None):
+                display.stop()
+            self._prefetch_key = None
+            if self._prefetch_job:
+                self._prefetch_job.cancel()
+            self._recommendation_attempt = self._playback_id
+            self._invalidate_recommendations()
+            if empty_channel is not None:
+                await self._teardown_resources()
+            if transition := getattr(self, "_dj_transition", None):
+                async with self._play_lock:
+                    await transition.cancel(restore=False, notify=False)
+                    transition.needs_restore = False
         finally:
-            self.cleanup()
-            self._is_connected = False
-            self.channel = None
-            sync_cadence(self._node)
+            try:
+                if empty_channel is None:
+                    await self.guild.change_voice_state(channel=None)
+            finally:
+                try:
+                    if getattr(self.guild, "voice_client", None) is self:
+                        self.cleanup()
+                finally:
+                    self._is_connected = False
+                    self.channel = None
+                    sync_cadence(self._node)
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been disconnected from a voice channel.")
 
-    async def destroy(self):
+    async def destroy(self, *, empty_channel=None):
         """Disconnects and destroys the player, and runs internal cleanup."""
 
         try:
-            await self.disconnect()
-        except:
-            # 'NoneType' has no attribute '_get_voice_client_key' raised by self.cleanup() ->
-            # assume we're already disconnected and cleaned up
-            assert self.channel is None and not self.is_connected
-
-        self._node._players.pop(self.guild.id)
-        await self.send(method=RequestMethod.DELETE)
+            if empty_channel is None:
+                await self.disconnect()
+            else:
+                await self.disconnect(empty_channel=empty_channel)
+        finally:
+            if self.channel is None and self._node._players.get(self.guild.id) is self:
+                self._node._players.pop(self.guild.id)
+                await self.send(method=RequestMethod.DELETE)
 
     async def play(
         self,
@@ -1121,6 +1158,61 @@ class Player(VoiceProtocol):
         self._inactive_cleanup_task = self.bot.loop.create_task(
             self._inactive_cleanup_timer_worker(seconds)
         )
+
+    def _cancel_empty_channel_timer(self) -> None:
+        task = getattr(self, "_empty_channel_task", None)
+        self._empty_channel_task = None
+        if task and task is not asyncio.current_task():
+            task.cancel()
+
+    def _update_empty_channel_timer(self, *, human_joined: bool = False) -> None:
+        if getattr(self, "_tearing_down", False):
+            return
+        channel = self.channel
+        if human_joined:
+            self._cancel_empty_channel_timer()
+        if channel is None or not self._channel_has_only_bots(channel):
+            self._cancel_empty_channel_timer()
+            return
+        if not getattr(self, "_empty_channel_task", None) and self._owns_empty_channel(channel):
+            self._empty_channel_task = self.bot.loop.create_task(self._empty_channel_timer_worker(channel))
+
+    def _owns_empty_channel(self, channel) -> bool:
+        return (self.channel == channel and getattr(self.guild, "voice_client", None) is self
+                and self._node._players.get(self.guild.id) is self
+                and (voice := self.guild.me.voice) is not None and voice.channel == channel
+                and self._channel_has_only_bots(channel))
+
+    @staticmethod
+    def _channel_has_only_bots(channel) -> bool:
+        members = channel.members
+        # A Discord voice state can exist before its member is available in cache.
+        return (all(member.bot for member in members)
+                and {member.id for member in members}.issuperset(getattr(channel, "voice_states", ())))
+
+    async def _empty_channel_timer_worker(self, channel) -> None:
+        task = asyncio.current_task()
+        delay = EMPTY_VOICE_CHANNEL_TIMEOUT
+        try:
+            while True:
+                await asyncio.sleep(delay)
+                if self._empty_channel_task is not task or not self._owns_empty_channel(channel):
+                    return
+                try:
+                    await self.teardown(empty_channel=channel)
+                    return
+                except Exception as error:
+                    self._logger.warning(
+                        "AUDIO_CONTROL id=%s version=%s component=voice action=disconnect origin=automatic "
+                        "outcome=failed stage=voice reason=empty_channel error=%s",
+                        uuid4().hex, RELEASE, type(error).__name__,
+                    )
+                    if not self._owns_empty_channel(channel):
+                        return
+                    delay = EMPTY_VOICE_CHANNEL_RETRY
+        finally:
+            if self._empty_channel_task is task:
+                self._empty_channel_task = None
 
     async def add_track(self, raw_tracks: Union[Track, List[Track]], *, start_time: int = 0, end_time: int = 0, at_front: bool = False, duplicate: bool = True) -> int:
         """Adds one or more tracks to the queue."""
@@ -1750,8 +1842,10 @@ class Player(VoiceProtocol):
             return
 
         try:
-            rv = {key: func() if callable(func) else func for key, func in self._ph.variables.items()}
-            status = None if remove_status else self._ph.replace(text=template, variables=rv)
+            status = None
+            if not remove_status:
+                variables = {key: func() if callable(func) else func for key, func in self._ph.variables.items()}
+                status = self._ph.replace(text=template, variables=variables)
             # if self.channel.status != status:
             if self.channel.type == ChannelType.voice:
                 await self.channel.edit(status=status)
@@ -1776,13 +1870,11 @@ class Player(VoiceProtocol):
             await asyncio.sleep(seconds)
             if not self._guild or not self._node:
                 return
-            if self._guild.id not in self._node._players:
+            if self._node._players.get(self._guild.id) is not self:
                 return
 
             members = self.channel.members if self.channel else []
-            has_non_bot = any(not m.bot or not m.voice.self_deaf for m in members)
-            # Empty channel: always pause/teardown. If people remain: only when idle (not playing + empty queue).
-            if has_non_bot and (self.is_playing or not self.queue.is_empty):
+            if not any(not member.bot for member in members) or self.is_playing or not self.queue.is_empty:
                 return
 
             self._inactive_cleanup_task = None

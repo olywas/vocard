@@ -50,6 +50,7 @@ const appended = []
 const localeTexts = {
     effects: { tags: {} }, resultsFoundCount: "Results",
     ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
+    repeatModes: { off: "Off" },
     trackActions: {
         youtube: "Open on YouTube", spotify: "Open on Spotify", radioSearch: "Search on YouTube",
         youtubeMusic: "Open on YouTube Music", soundcloud: "Open on SoundCloud", mp3: "Open MP3 file",
@@ -208,9 +209,22 @@ function trackDetailsSelectors() {
     const elements = new Map()
     return id => {
         if (!elements.has(id)) elements.set(id, {
-            content: "", markup: "", text(value) { if (value === undefined) return this.content; this.content = value; return this },
-            html(value) { this.markup = value }, prop(name, value) { this[name] = value },
-            attr(name, value) { this[name] = value },
+            content: "", markup: "", text(value) {
+                if (value === undefined) return this.content
+                this.content = value
+                this.markup = ""
+                return this
+            },
+            html(value) {
+                this.markup = value
+                this.content = value.replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|#39);/g,
+                    (_, entity) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[entity])
+                return this
+            },
+            prop(name, value) { this[name] = value },
+            attr(name, value) { this[name] = value; return this },
+            toggleClass(name, active) { this[name] = active },
+            siblings() { return this }, css() {}, removeClass() {}, addClass() {},
         })
         return elements.get(id)
     }
@@ -428,7 +442,7 @@ test("the playback bar clears the link when the new track lacks a safe direct ad
     }
 })
 
-test("radio metadata follows the active guild and playback, with search and copy in the queue panel", () => {
+test("live radio metadata updates both player views without reloading and exposes the full text", () => {
     const guildId = "123456789012345679"
     const radio = { ...track, title: "Jazz station", author: "Radio", source: "http", isStream: true, uri: "https://example.test/stream" }
     const radioNow = { stationId: "jazz", station: "Jazz station", artist: "The A & B", title: "Song <live>" }
@@ -438,7 +452,8 @@ test("radio metadata follows the active guild and playback, with search and copy
     context.$ = selector
     try {
         const player = Object.assign(Object.create(api.Player.prototype), {
-            guildId, currentTrack: radio, selectedBot: { radioStations: [{ id: "jazz", name: "Jazz station", trackId: radio.trackId }] },
+            guildId, currentTrack: radio, isConnected: true,
+            selectedBot: { radioStations: [{ id: "jazz", name: "Jazz station", trackId: radio.trackId }] },
             currentQueuePosition: 0, updateCurrentQueuePos() { return this.currentTrack }, updateTime() {},
             send() {},
         })
@@ -450,17 +465,19 @@ test("radio metadata follows the active guild and playback, with search and copy
         const receive = fields => api.receiveRadioMetadata(player, {
             op: "radioMetadata", guildId, playbackId: "radio-1", radioNow, radioRecent, ...fields,
         })
-        trackUpdate()
+        trackUpdate({ radioNow: null, radioRecent: [] })
         api.updateTrackDetails.call(player)
+        assert.equal(selector("#controller-title").content, "Jazz station")
+        receive({})
         assert.equal(selector("#controller-title").content, "Song <live>")
-        assert.doesNotMatch(selector("#controller-title").markup, /<a\b/)
+        assert.match(selector("#controller-title").markup, /youtube\.com\/results\?search_query=The\+A\+%26\+B\+Song\+%3Clive%3E/)
+        assert.equal(selector("#controller-description").content, "The A & B")
         assert.equal(selector("#now-playing-description").content, "The A & B")
         assert.equal(selector("#now-playing-station").content, "Jazz station")
         assert.match(selector("#now-playing-title").markup, /youtube\.com\/results\?search_query=The\+A\+%26\+B\+Song\+%3Clive%3E/)
-        assert.equal(selector("#now-playing-link-hint").hidden, false)
         assert.equal(selector("#controller-track-actions").markup, "")
         assert.match(selector("#now-playing-track-actions").markup, /data-copy-song="The A &amp; B – Song &lt;live&gt;"/)
-        assert.match(selector("#radio-recent-list").markup, /<a[^>]+href="https:\/\/www\.youtube\.com\/results[^>]+>Song &lt;live&gt;<\/a>/)
+        assert.doesNotMatch(selector("#radio-recent-list").markup, /Song &lt;live&gt;/)
         assert.match(selector("#radio-recent-list").markup, /data-copy-song="The A &amp; B – Previous"/)
         assert.doesNotMatch(selector("#radio-recent-list").markup, /Invalid|data-id=|data-play-on-click|example\.test/)
         receive({ playbackId: "older", radioNow: null, radioRecent: [] })
@@ -468,9 +485,12 @@ test("radio metadata follows the active guild and playback, with search and copy
         api.updateTrackDetails.call(player)
         assert.equal(selector("#controller-title").content, "Song <live>")
         assert.equal(selector("#radio-recent-section").hidden, false)
-        receive({ radioNow: { ...radioNow, title: "New song" } })
-        api.updateTrackDetails.call(player)
-        assert.equal(selector("#controller-title").content, "New song")
+        const longTitle = "A long radio title ".repeat(9).trim()
+        receive({ radioNow: { ...radioNow, title: longTitle } })
+        assert.equal(selector("#controller-title").content, longTitle)
+        assert.equal(selector("#controller-radio-full-title").content, longTitle)
+        assert.equal(selector("#controller-radio-full-artist").content, "The A & B")
+        assert.match(selector("#radio-recent-list").markup, /Song &lt;live&gt;/)
 
         receive({ radioNow: null, radioError: "e".repeat(32) })
         api.updateTrackDetails.call(player)
@@ -486,16 +506,17 @@ test("radio metadata follows the active guild and playback, with search and copy
         assert.equal(selector("#controller-title").content, "Jazz station")
         assert.equal(selector("#controller-track-actions").markup, "")
         assert.equal(selector("#now-playing-station").hidden, true)
-        assert.equal(selector("#now-playing-link-hint").hidden, true)
         player.currentTrack = undefined
         trackUpdate({ playbackId: null, trackId: null, radioNow: null })
         receive({ playbackId: "radio-2" })
         api.updateTrackDetails.call(player)
         assert.equal(selector("#now-playing-title").markup, "")
-        assert.equal(selector("#radio-recent-section").hidden, false, "stopping preserves the player's recent history")
+        assert.equal(selector("#radio-recent-section").hidden, true)
+        assert.equal(player.radioRecent[0].title, "Song <live>", "stopping preserves the player's recent history")
         player.currentTrack = spotifySong
         trackUpdate({ playbackId: "spotify-1", trackId: spotifySong.trackId, radioNow: null })
         api.updateTrackDetails.call(player)
+        assert.equal(selector("#radio-recent-section").hidden, true)
         assert.match(selector("#controller-track-actions").markup, /open\.spotify\.com\/track\/3n3Ppam7vgaVa1iaRUc9Lp/)
 
         player.currentTrack = radio
@@ -506,6 +527,72 @@ test("radio metadata follows the active guild and playback, with search and copy
         assert.match(selector("#radio-recent-list").markup, />Title 12<\/a>/)
     } finally {
         context.$ = oldQuery
+    }
+})
+
+test("radio history follows pause, resume, station changes and the playback-ended event", () => {
+    const guildId = "123456789012345679"
+    const jazz = { id: "jazz", name: "Jazz", trackId: "jazz-track" }
+    const local = { id: "local", name: "Local", trackId: "local-track" }
+    const first = { stationId: jazz.id, station: jazz.name, artist: "Jazz band", title: "First song" }
+    const previous = { ...first, title: "Previous song" }
+    const recent = [first, previous]
+    const selector = trackDetailsSelectors()
+    const previousQuery = context.$
+    context.$ = selector
+    try {
+        const player = Object.assign(Object.create(api.Player.prototype), {
+            guildId, selectedBot: { radioStations: [jazz, local] }, isConnected: true, repeat: "off",
+            timer: { start() {}, stop() {} }, tm: { showToast() {} }, artistPortrait: { update() {} },
+            updateCurrentQueuePos() { return this.currentTrack }, updateTime() {},
+        })
+        const message = (op, fields = {}) => player.handleMessage(JSON.stringify({ op, guildId, ...fields }))
+        player.currentTrack = { ...track, title: jazz.name, source: "http", isStream: true, trackId: jazz.trackId }
+        message("trackUpdate", { trackId: jazz.trackId, playbackId: "radio-1", radioStationId: jazz.id, radioNow: first, radioRecent: recent })
+        assert.equal(selector("#radio-recent-section").hidden, false)
+        const stored = player.radioRecent
+        message("updatePause", { pause: true })
+        assert.equal(selector("#radio-recent-section").hidden, true)
+        assert.equal(selector("#controller-title").content, first.title)
+        assert.equal(player.radioRecent, stored)
+        message("updatePause", { pause: false })
+        assert.equal(selector("#radio-recent-section").hidden, false)
+        assert.match(selector("#radio-recent-list").markup, /Previous song/)
+        message("radioMetadata", { playbackId: "radio-1", radioStationId: null, radioNow: null, radioRecent: recent })
+        assert.equal(selector("#radio-recent-section").hidden, true, "hide history as soon as the engine confirms the end")
+        assert.equal(player.radioRecent.length, 2)
+
+        player.currentTrack = { ...player.currentTrack, title: local.name, trackId: local.trackId }
+        message("trackUpdate", { trackId: local.trackId, playbackId: "radio-2", radioStationId: local.id })
+        message("radioMetadata", { playbackId: "radio-1", radioStationId: jazz.id, radioNow: first, radioRecent: [] })
+        assert.equal(selector("#controller-title").content, local.name)
+        assert.equal(selector("#radio-recent-section").hidden, false)
+        assert.match(selector("#radio-recent-list").markup, /First song/)
+    } finally {
+        context.$ = previousQuery
+    }
+})
+
+test("switching bots hides details from an old station even when both catalogues contain it", () => {
+    const station = { id: "local", name: "Local Radio", trackId: "local-track" }
+    const firstBot = { id: "1", name: "First", radioStations: [station] }
+    const secondBot = { id: "2", name: "Second", radioStations: [station] }
+    const selector = trackDetailsSelectors()
+    const previousQuery = context.$
+    context.$ = selector
+    try {
+        const player = Object.assign(Object.create(api.Player.prototype), {
+            currentTrack: { ...track, title: station.name, source: "http", isStream: true, trackId: station.trackId },
+            selectedBot: firstBot, bots: new Map([[firstBot.id, firstBot], [secondBot.id, secondBot]]),
+            isConnected: true, send() {}, updateSelectedBotView() {},
+        })
+        player.updateTrackDetails()
+        assert.equal(selector("#controller-radio-details").hidden, false, "the older snapshot identifies a station using the catalogue")
+        player.updateSelectedBot(secondBot.id)
+        assert.equal(selector("#controller-radio-details").hidden, true)
+        assert.equal(selector("#radio-recent-section").hidden, true)
+    } finally {
+        context.$ = previousQuery
     }
 })
 
@@ -772,6 +859,7 @@ setSearchInput("")
 const joined = []
 const fakePlayer = Object.assign(searchPlayer, {
     selectedBot: null, bots: new Map(), updateSelectedBot: api.selectBot, search,
+    currentRadioStation: api.Player.prototype.currentRadioStation,
     updateSelectedBotView() {}, send: msg => joined.push(msg),
 })
 const previousJQuery = context.$

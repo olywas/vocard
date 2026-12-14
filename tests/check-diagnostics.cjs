@@ -207,6 +207,24 @@ test("audio frame anomalies show an excess, preserve measured zero and omit unkn
     assert.equal(label.textContent, "Nieprawidłowość ramek audio · Poprzednia pełna minuta · Puste ramki 0 · Nadmiar ramek 2")
 })
 
+test("automatic empty channel disconnects are distinct from manual ones, including failed attempts", async () => {
+    const ui = panelFixture(false, {labels: {
+        disconnect: "Disconnect", empty_channel: "No listeners for a minute", automatic: "Automatic", failed: "Failed"
+    }})
+    const action = {action: "disconnect", outcome: "requested"}
+    const auto = {...action, origin: "automatic", reason: "empty_channel"}
+    const events = [
+        row(1, "AUDIO_CONTROL", action),
+        row(2, "AUDIO_CONTROL", auto),
+        row(3, "AUDIO_CONTROL", {...auto, outcome: "failed"})
+    ]
+    ui.respond(200, {generated_at: events.at(-1).time, events})
+    await ui.open()
+    const labels = ui.get("events").children.map(item => item.children[0].children[1].textContent)
+    assert.deepEqual(labels, ["Disconnect · No listeners for a minute · Automatic · Failed",
+        "Disconnect · No listeners for a minute · Automatic", "Disconnect"])
+})
+
 test("UDP silence, Java pauses and high voice ping show the measurement for their event type", async () => {
     const ui = panelFixture(false, {labels: {
         AUDIO_UDP_GAP: "UDP transmission gap", AUDIO_JVM_PAUSE: "Java pause", AUDIO_VOICE_PING: "High voice ping"

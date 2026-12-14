@@ -17,7 +17,7 @@ W dolnym pasku kliknij nazwę lub ikonę źródła, żeby otworzyć bieżący ut
 
 W sekcji **Kolejka → Teraz gra** możesz skopiować tekst „Wykonawca – Tytuł”. Kliknięcie tytułu otwiera utwór na YouTube lub w Spotify. Przy pozycjach kolejki, w wynikach wyszukiwania i ostatnio granych utworach służy do tego ikona odnośnika.
 
-Jeśli radio podaje tytuł, kliknij go w sekcji **Teraz gra**, żeby wyszukać piosenkę na YouTube. W panelu **Kolejka** przewiń do sekcji **Ostatnio w radiu**. Znajdziesz tam do 12 ostatnich piosenek z bieżącej sesji odtwarzacza. Lista jest wspólna dla słuchaczy na kanale. Podczas audycji lub przy braku danych nadawcy zobaczysz samą stację. Dotyczy to też TOK FM i Radia Plus Warszawa.
+Jeśli stacja podaje dane utworu, na dolnym pasku i w sekcji **Teraz gra** zobaczysz tytuł i wykonawcę. Kliknij tytuł, żeby wyszukać piosenkę na YouTube. Podczas słuchania radia sekcja **Ostatnio w radiu** pod bieżącym utworem pokazuje wcześniejsze piosenki ze wspólnej historii sesji. Historia mieści do 12 wpisów. Podczas audycji lub przy braku danych nadawcy zobaczysz nazwę stacji. Dotyczy to też TOK FM i Radia Plus Warszawa.
 
 ## Instalacja na TrueNAS
 
@@ -119,6 +119,7 @@ Dołącz do kanału głosowego z botem i otwórz **Konsola DJ**. Sterowanie wyma
 - **Profil → Ustawienia** — język panelu, tryb ciemny i kolor interfejsu. Panel domyślnie otwiera się po polsku.
 - **Awatar → Ustawienia → Diagnostyka audio** — dla osób zarządzających serwerem. Wybierz ostatnią minutę, 5, 15 lub 60 minut. Otwórz **Więcej pomiarów**, rozwiń zdarzenie albo użyj **Pobierz raport**. Bot zbiera próbki co około sekundę także przy zamkniętym panelu. Widoczny panel pobiera kolejne pomiary na żywo. Czasy na ekranie są lokalne, a plik JSONL używa UTC.
 - **Serwer → wybierz kartę serwera** — język wiadomości bota, prefiks komend, tryb kolejki, rola DJ-a, tryb 24/7, głosowania i obsługa duplikatów. Kartę znajdziesz w sekcji **Moje serwery** lub, gdy już słuchasz, w **Słuchasz na kanale**. Zatwierdź przez **Zapisz zmiany**. Język bota możesz też zmienić na Discordzie przez `/settings language`, wybierając `PL`.
+  Po minucie bez ludzi bot opuszcza kanał, nawet gdy gra muzyka lub radio. Powrót słuchacza w ciągu minuty anuluje odliczanie. Inne boty nie liczą się jako słuchacze. Tryb 24/7 pozwala zostać na kanale podczas ciszy, dopóki jest tam ktoś z ludzi.
 - **Dostęp do ustawień serwera** wynika z uprawnień konta na Discordzie. Ma go właściciel, administrator oraz osoba z uprawnieniem **Zarządzanie serwerem**. Nie zakładasz osobnego konta administratora Vocarda. Sama rola DJ-a nie daje tych uprawnień.
 
 Panel nie ma formularza do wprowadzania danych Discorda, kluczy Spotify ani listy dozwolonych stacji. Te wartości aplikacja odczytuje przy starcie z Apps lub `vocard.env`.
