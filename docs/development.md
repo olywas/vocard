@@ -41,7 +41,7 @@ Podczas budowy obrazu `VocardFxCheck` sprawdza wyniki przetwarzania próbek, cza
 
 ## Publikacja
 
-Przy każdym wydaniu dodaj sekcje **Polski** i **English** w [historii zmian](../CHANGELOG.md) oraz w opisie wydania na GitHubie. W obu językach uwzględnij te same zmiany, ograniczenia i instrukcje aktualizacji. Funkcje dostępne tylko lokalnie trzymaj poza opisem stabilnego wydania.
+Pisz tytuł każdego wydania w GitHub Releases po angielsku. W opisie wydania i w [historii zmian](../CHANGELOG.md) umieść najpierw sekcję **English**, a pod nią równoważną sekcję **Polski**. W obu językach podaj pełną listę zmian, ograniczenia i instrukcje aktualizacji. W obu sekcjach dołącz odnośniki do źródeł i właściwej dokumentacji dla danego wydania. Funkcje dostępne tylko lokalnie opisuj w podglądzie lokalnym.
 
 [GitHub Actions](../.github/workflows/image.yml) buduje obraz i wykonuje testy. Pull request nie publikuje obrazu. Po pomyślnym przebiegu na `main` do GitHub Container Registry trafia obraz z tagiem SHA, a bieżący commit dostaje także `latest`. Publikacja korzysta z tymczasowego tokenu GitHub Actions, bez kluczy administratora serwera Discord.
 

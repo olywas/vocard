@@ -1,21 +1,6 @@
-# Zmiany w tym forku / Release notes
+# Release notes / Zmiany w tym forku
 
-**Podgląd lokalny / Local preview**
-
-**Polski**
-
-- Przy suwaku głośności w odtwarzaczu widać aktualny procent. Na większym ekranie suwak jest dłuższy i łatwiej trafić w wybraną wartość. Strzałkami zmienisz głośność o jeden punkt procentowy.
-- W diagnostyce dźwięku alert o ramkach pokazuje liczniki z poprzedniej pełnej minuty. Ping głosowy Discorda ma osobną etykietę. W raporcie znajdziesz też nazwę komponentu i etap przetwarzania.
-- „Polecane na dziś” i podobne utwory mają osobny limit dla każdego słuchacza. Intensywne wyszukiwanie nie zużywa tej puli. Gdy zabraknie punktów na pobranie historii lub poleceń, panel raz ponowi odczyt po czasie wskazanym przez bota. Po kolejnej odmowie nadal możesz użyć „Spróbuj ponownie”.
-- Wybierz **Konsola DJ** w menu. Przyciskami zmienisz tempo i tonację. Zapisz pozycję pod A, B lub C i naciśnij ponownie, żeby do niej wrócić. Punkty znikają przy zmianie utworu.
-- Obracaj płytę myszą lub palcem. Ćwierć obrotu przesuwa pozycję o 6 sekund. Większy skok zrobisz, przeciągając środkową etykietę w bok. Czas zmienia się od razu, a bot przewija utwór po puszczeniu płyty.
-- W sekcji **Efekty** wybierz **Wejście i wyjście**. Domyślne przejście trwa 1 s. Możesz też wybrać 0,5 s, 2 s, 3 s lub **Od razu**. Ten sam czas dotyczy włączenia i wyłączenia efektu. Przeglądarka zapamiętuje wybór dla konta.
-- Vaporwave i Nightcore stopniowo zmieniają tempo i tonację. Wyłączenie efektu przywraca ustawienia ręczne. Wybór jednego z tych efektów zastępuje drugi.
-- Obrót i 8D zastępują się wzajemnie. Poprawiliśmy ustawienia karaoke, filtra dolnoprzepustowego i przesteru. Podczas pauzy zmiana efektu działa od razu.
-- Gdy szybko odwrócisz zmianę tempa, bot oszacuje, jak daleko zaszło przejście. Regulacja korektora podczas włączania filtra dolnoprzepustowego może skrócić jego wejście.
-- Korektor ma 15 pasm i widok trzech pokręteł. Oba pokazują te same ustawienia. W trybie edycji możesz przesuwać bloki, zmieniać ich rozmiary i przywrócić układ domyślny. Przeglądarka zapamiętuje układ osobno dla każdego konta.
-- Rozwiń wykres przejścia, żeby sprawdzić, co zagra dalej. Połowa ustawionego czasu przypada na wyciszenie utworu, a druga połowa na wejście kolejnego. Funkcja wymaga następnego utworu w kolejce. Radio na żywo nie obsługuje przejść.
-- Widok demonstracyjny używa przykładowej kolejki. Konsola czeka na ocenę i nie jest jeszcze dostępna w `latest`.
+**Local preview / Podgląd lokalny**
 
 **English**
 
@@ -32,21 +17,36 @@
 - Expand the transition graph to see what's next. Half the duration fades out the current track and the other half fades in the next one. Transitions require another track in the queue and are unavailable for live radio.
 - The visual demo uses a sample queue. The console is awaiting review and isn't included in `latest` yet.
 
+**Polski**
+
+- Przy suwaku głośności w odtwarzaczu widać aktualny procent. Na większym ekranie suwak jest dłuższy i łatwiej trafić w wybraną wartość. Strzałkami zmienisz głośność o jeden punkt procentowy.
+- W diagnostyce dźwięku alert o ramkach pokazuje liczniki z poprzedniej pełnej minuty. Ping głosowy Discorda ma osobną etykietę. W raporcie znajdziesz też nazwę komponentu i etap przetwarzania.
+- „Polecane na dziś” i podobne utwory mają osobny limit dla każdego słuchacza. Intensywne wyszukiwanie nie zużywa tej puli. Gdy zabraknie punktów na pobranie historii lub poleceń, panel raz ponowi odczyt po czasie wskazanym przez bota. Po kolejnej odmowie nadal możesz użyć „Spróbuj ponownie”.
+- Wybierz **Konsola DJ** w menu. Przyciskami zmienisz tempo i tonację. Zapisz pozycję pod A, B lub C i naciśnij ponownie, żeby do niej wrócić. Punkty znikają przy zmianie utworu.
+- Obracaj płytę myszą lub palcem. Ćwierć obrotu przesuwa pozycję o 6 sekund. Większy skok zrobisz, przeciągając środkową etykietę w bok. Czas zmienia się od razu, a bot przewija utwór po puszczeniu płyty.
+- W sekcji **Efekty** wybierz **Wejście i wyjście**. Domyślne przejście trwa 1 s. Możesz też wybrać 0,5 s, 2 s, 3 s lub **Od razu**. Ten sam czas dotyczy włączenia i wyłączenia efektu. Przeglądarka zapamiętuje wybór dla konta.
+- Vaporwave i Nightcore stopniowo zmieniają tempo i tonację. Wyłączenie efektu przywraca ustawienia ręczne. Wybór jednego z tych efektów zastępuje drugi.
+- Obrót i 8D zastępują się wzajemnie. Poprawiliśmy ustawienia karaoke, filtra dolnoprzepustowego i przesteru. Podczas pauzy zmiana efektu działa od razu.
+- Gdy szybko odwrócisz zmianę tempa, bot oszacuje, jak daleko zaszło przejście. Regulacja korektora podczas włączania filtra dolnoprzepustowego może skrócić jego wejście.
+- Korektor ma 15 pasm i widok trzech pokręteł. Oba pokazują te same ustawienia. W trybie edycji możesz przesuwać bloki, zmieniać ich rozmiary i przywrócić układ domyślny. Przeglądarka zapamiętuje układ osobno dla każdego konta.
+- Rozwiń wykres przejścia, żeby sprawdzić, co zagra dalej. Połowa ustawionego czasu przypada na wyciszenie utworu, a druga połowa na wejście kolejnego. Funkcja wymaga następnego utworu w kolejce. Radio na żywo nie obsługuje przejść.
+- Widok demonstracyjny używa przykładowej kolejki. Konsola czeka na ocenę i nie jest jeszcze dostępna w `latest`.
+
 ---
 
 ## 1.1.10 · 14 grudnia 2026
-
-### Polski
-
-- Przeciągnij pełny link Spotify na panel, żeby go wyszukać. Upuść link do utworu na prawą kolejkę, żeby dodać go na końcu. Link do playlisty zawsze otwiera podgląd z wyborem utworów.
-- Po potwierdzeniu dodania utworu lub importu panel czyści użyte zapytanie. Jeśli w międzyczasie wpiszesz coś nowego, wyszukiwarka zachowa nowy tekst.
-- Podczas przeciągania panel podświetla cel. Zmiana kolejności utworów w kolejce nadal działa po staremu.
 
 ### English
 
 - Drag a full Spotify link onto the dashboard to search. Drop a track link onto the queue on the right to add it to the end. Playlist links always open a preview where you can select tracks.
 - Once the bot confirms the addition or import, the dashboard clears the search it used. It keeps any new text you typed while waiting.
 - The dashboard highlights the drop target. You can still drag tracks to reorder the queue.
+
+### Polski
+
+- Przeciągnij pełny link Spotify na panel, żeby go wyszukać. Upuść link do utworu na prawą kolejkę, żeby dodać go na końcu. Link do playlisty zawsze otwiera podgląd z wyborem utworów.
+- Po potwierdzeniu dodania utworu lub importu panel czyści użyte zapytanie. Jeśli w międzyczasie wpiszesz coś nowego, wyszukiwarka zachowa nowy tekst.
+- Podczas przeciągania panel podświetla cel. Zmiana kolejności utworów w kolejce nadal działa po staremu.
 
 ## 1.1.9 · 13 grudnia 2026
 
