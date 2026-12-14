@@ -65,6 +65,8 @@ function makeConsole({ initial = {} } = {}) {
         "transition-enabled": new Control(),
         "effect-fade-time": new Control(),
         "effect-exit-time": new Control(),
+        "effect-fade-time-value": new Control(),
+        "effect-exit-time-value": new Control(),
     }
     const bands = Array.from({ length: 15 }, (_, index) => {
         const input = new Control()
@@ -87,6 +89,7 @@ function makeConsole({ initial = {} } = {}) {
         player: { guildId: "guild", isConnected: true, isDJ: true },
         mixer: new DjMixer(initial),
         tempoNumber: new Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+        effectTimeNumber: new Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
         showIssue() {},
         render() {
             this.syncPlayback()

@@ -1841,3 +1841,63 @@ msgstr "Przesuń w bok, aby zobaczyć pozostałe pasma"
 
 msgid "The curve shows the filter response before clipping. Loud peaks may still distort."
 msgstr "Krzywa pokazuje działanie filtra przed ograniczeniem sygnału. Głośne szczyty nadal mogą ulec zniekształceniu."
+
+msgid "Auto transition"
+msgstr "Przejście automatyczne"
+
+msgid "No upcoming track"
+msgstr "Brak kolejnego utworu"
+
+msgid "Scroll for more effects"
+msgstr "Przewiń listę, aby zobaczyć więcej efektów"
+
+msgid "At zero, effects change immediately."
+msgstr "Przy 0,00 s zmiana efektu jest natychmiastowa."
+
+msgid "Overlap {0} s"
+msgstr "Nakładanie {0} s"
+
+msgid "Overlap duration"
+msgstr "Czas nakładania utworów"
+
+msgid "Tracks overlap at equal power."
+msgstr "Utwory nakładają się zgodnie z krzywą stałej mocy."
+
+msgid "This audio server fades tracks one after the other."
+msgstr "Serwer audio najpierw wycisza jeden utwór, potem wprowadza drugi."
+
+msgid "Preparing the next track…"
+msgstr "Przygotowywanie kolejnego utworu…"
+
+msgid "Mixing tracks"
+msgstr "Trwa miksowanie utworów"
+
+msgid "Transition in progress"
+msgstr "Trwa przejście między utworami"
+
+msgid "Starting the transition…"
+msgstr "Uruchamianie przejścia…"
+
+msgid "Play a track to start a transition."
+msgstr "Odtwórz utwór, aby rozpocząć przejście."
+
+msgid "Play a track with a fixed duration to use transitions."
+msgstr "Włącz utwór o określonej długości, aby użyć przejścia."
+
+msgid "Resume playback to start a transition."
+msgstr "Wznów odtwarzanie, aby rozpocząć przejście."
+
+msgid "Waiting for the player to confirm the current track."
+msgstr "Oczekiwanie na potwierdzenie odtwarzanego utworu."
+
+msgid "Turn off single-track repeat to start a transition."
+msgstr "Wyłącz powtarzanie jednego utworu, aby rozpocząć przejście."
+
+msgid "Add another track to the queue."
+msgstr "Dodaj kolejny utwór do kolejki."
+
+msgid "Queue a track with a fixed duration."
+msgstr "Dodaj do kolejki utwór o określonej długości."
+
+msgid "Queue a track that starts from the beginning."
+msgstr "Dodaj do kolejki utwór odtwarzany od początku."

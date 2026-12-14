@@ -192,6 +192,7 @@ class Track {
         }
         this.isStream = object.isStream;
         this.length = Number(object.length);
+        this.position = Number(object.position ?? 0);
         this.trackId = object.trackId;
         this.uri = object.uri;
         this.requester = requester;
