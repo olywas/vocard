@@ -1,5 +1,6 @@
 """Retention, privacy and measurements shared by both processes."""
 from pathlib import Path
+from struct import Struct
 from tempfile import TemporaryDirectory
 import json
 import unittest
@@ -84,3 +85,40 @@ class LiveSamples(unittest.TestCase):
         first, second = audio_live.read_samples(self.audio, now_ms=self.start + 1000)
         self.assertEqual({name: first.get(name) for name in metrics}, metrics)
         self.assertFalse(metrics.keys() & second.keys())
+
+    def test_pacer_window_counters_are_optional_bounded_and_not_repeated(self):
+        metrics = {"pacer_sent": 51, "pacer_send_errors": 2, "pacer_fallbacks": 1, "pacer_active": 1}
+        packet = {"schema": 1, "sampled_at_ms": self.start, "interval_ms": 1250, **metrics}
+        live = self.jvm / "live.json"
+        live.write_text(json.dumps(packet))
+        self.write(self.start)
+        self.write(self.start + 1000)
+        packet.update(sampled_at_ms=self.start + 2000, pacer_sent=65535, pacer_send_errors=1.5,
+                      pacer_fallbacks=0, pacer_active=0)
+        live.write_text(json.dumps(packet))
+        self.write(self.start + 2000)
+        packet.update(sampled_at_ms=self.start + 3000, pacer_active=2, pacer_fallbacks=True)
+        live.write_text(json.dumps(packet))
+        self.write(self.start + 3000)
+        first, repeated, idle, invalid = audio_live.read_samples(self.audio, now_ms=self.start + 3000)
+        self.assertEqual({name: first.get(name) for name in metrics}, metrics)
+        self.assertFalse(metrics.keys() & repeated.keys())
+        self.assertEqual({name: idle[name] for name in metrics if name in idle},
+                         {"pacer_active": 0, "pacer_fallbacks": 0})
+        self.assertFalse(metrics.keys() & invalid.keys())
+
+    def test_new_ring_preserves_old_samples_and_replaces_overlapping_seconds(self):
+        self.audio.mkdir(mode=0o700)
+        old = Struct("<QQ16s19d25f")
+        old_ring = self.audio / "samples-v3.bin"
+        old_ring.touch(mode=0o600)
+        with old_ring.open("r+b") as f:
+            for i, ping in enumerate((7, 8)):
+                stamp = self.start + i * 1000
+                f.seek(old.size * (stamp // 1000 % 3600))
+                f.write(old.pack(stamp, 0, b"1.1.2", ping, *([-1] * 43)))
+        self.write(self.start + 1100, bot_ping_ms=14)
+        self.assertEqual(old_ring.stat().st_size, 568)
+        rows = audio_live.read_samples(self.audio, now_ms=self.start + 1100)
+        self.assertEqual([row.get("bot_ping_ms") for row in rows], [7, 14])
+        self.assertFalse(any("pacer_sent" in row for row in rows))

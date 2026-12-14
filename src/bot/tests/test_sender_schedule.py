@@ -26,6 +26,56 @@ class SenderTest(unittest.TestCase):
         stat.write_text("100 200 3\n")
         return stat
 
+    def helper(self, pid, parent="900", name="vocard-udp", state="S"):
+        task = self.base / pid / "task" / pid
+        task.mkdir(parents=True, exist_ok=True)
+        fields = ["0"] * 37
+        fields[0], fields[1], fields[19] = state, parent, "100"
+        (task / "stat").write_text(f"{pid} ({name}) " + " ".join(fields))
+        stat = task / "schedstat"
+        stat.write_text("100 200 3\n")
+        return stat
+
+    def test_external_sender_takes_over_and_falls_back_after_exit(self):
+        self.sample(1)
+        self.sender.write_text("1500100 200 53")
+        self.assertEqual(self.sample(2)["sender_slices"], 50)
+        self.assertEqual(self.schedule.active_worker, self.sender.parent)
+        helper = self.helper("904")
+        self.assertEqual(self.sample(3), {})
+        helper.write_text("2000100 5000200 53")
+        self.sender.write_text("5500100 200 100")
+        self.assertEqual(self.sample(4), dict(sender_wait_ms=5, sender_run_ms=2, sender_slices=50,
+                                              sender_interval_ms=1000))
+        self.assertEqual(self.schedule.active_worker, helper.parent)
+        self.helper("904", state="Z")
+        self.assertEqual(self.sample(5), {})
+        self.sender.write_text("6000100 200 150")
+        self.assertEqual(self.sample(6)["sender_slices"], 50)
+        self.assertEqual(self.schedule.active_worker, self.sender.parent)
+
+    def test_discards_samples_when_multiple_helpers_are_live(self):
+        first = self.helper("904")
+        self.sample(1)
+        self.assertEqual(self.schedule.active_worker, first.parent)
+        self.helper("905")
+        self.sample(2)
+        self.assertEqual(self.sample(3), {})
+        self.assertIsNone(self.schedule.active_worker)
+        self.helper("905", state="Z")
+        self.assertEqual(self.sample(4), {})
+        self.assertEqual(self.schedule.active_worker, first.parent)
+
+    def test_ignores_external_process_with_other_parent_or_name(self):
+        wrong_parent = self.helper("904", parent="1")
+        wrong_name = self.helper("905", name="unrelated")
+        self.sample(1)
+        wrong_parent.write_text("500000000 1000000000 90")
+        wrong_name.write_text("500000000 1000000000 90")
+        self.sender.write_text("1500100 200 53")
+        self.assertEqual(self.sample(2)["sender_slices"], 50)
+        self.assertEqual(self.schedule.active_worker, self.sender.parent)
+
     def sample(self, t, playing=True):
         return self.schedule.sample(t * sampler.SECOND, playing)
 

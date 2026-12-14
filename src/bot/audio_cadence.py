@@ -4,7 +4,7 @@ import logging
 from collections import deque
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
-from os import pread
+from os import getenv, pread
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic_ns
@@ -16,6 +16,7 @@ CGROUP = Path('/sys/fs/cgroup')
 MS = 1_000_000
 SECOND = 1_000 * MS
 SENDER_COMM = 'QueueManagerPoo'
+UDP_HELPER_COMM = 'vocard-udp'
 SENDER_MAX_AGE = 2 * SECOND
 LATE_READ = 40 * MS
 WAIT_CHANNELS = {
@@ -111,11 +112,22 @@ def _delta(before, after, unit=1):
     return (after - before) // unit
 
 
-def _sender_stat(task):
+def _lavalink_pid():
+    pid = getenv('VOCARD_LAVALINK_PID', '')
+    return pid if len(pid) <= 10 and _number(pid) else None
+
+
+def _sender_stat(task, only_helper=False):
     head, _, tail = _resource_text(task, 'stat').rpartition(') ')
+    comm = head.partition(' (')[2]
     fields = tail.split()
-    # These are state (3), starttime (22) and processor (39) in proc_pid_stat(5).
-    if head.partition(' (')[2] != SENDER_COMM or len(fields) < 37:
+    # These are state (3), ppid (4), starttime (22) and processor (39) in proc_pid_stat(5).
+    if len(fields) < 37:
+        return None
+    if comm == UDP_HELPER_COMM:
+        if fields[1] != _lavalink_pid() or fields[0] in ('Z', 'X', 'x'):
+            return None
+    elif only_helper or comm != SENDER_COMM:
         return None
     if len(fields[19]) > 20 or (started := _number(fields[19])) is None:
         return None

@@ -142,6 +142,8 @@ Panel przez HTTPS i WebSocket wysyła polecenia. Lavalink pobiera nagranie na se
 
 Przy głośności **100% w panelu** i wyłączonych efektach Lavaplayer może [przekazać zgodny Opus bez ponownego kodowania](https://github.com/lavalink-devs/lavaplayer/tree/2.2.7). Jeśli chcesz ściszyć muzykę tylko dla siebie, zmień głośność bota u siebie w Discordzie. Suwak panelu działa dla całego kanału.
 
+W 1.3.0-beta.2 na Linuksie osobny proces `vocard-udp` wysyła przygotowane przez Lavalink pakiety głosowe. Startuje z 30 ms zapasu. Krótkie zatrzymanie samej Javy można dzięki temu przetrwać, jeśli w kolejce jest dość gotowych pakietów. Przy awarii nadajnika bot wraca do wbudowanej kolejki Koe. W raporcie audio szukaj `pacer_sent`, `pacer_send_errors` i `pacer_fallbacks`. To pomiary lokalne, bez potwierdzenia odbioru przez Discord.
+
 Od wersji 1.1.4 testujemy [kolejkę wysyłki UDP](https://github.com/lavalink-devs/Lavalink/blob/4.3.0/LavalinkServer/src/main/java/lavalink/server/config/KoeConfiguration.kt) o długości 600 ms zamiast 400 ms. Pozwala ona dłużej wysyłać dźwięk podczas krótkiego zastoju producenta ramek. Po pauzie lub zatrzymaniu możesz jeszcze usłyszeć około 0,6 s dźwięku. Dane źródłowe są nadal buforowane do 8 s. Opóźnienia już wysłanych pakietów koryguje odbiornik.
 
 Od wersji 1.1.5 po zmianie efektu bot odświeża dźwięk od bieżącej pozycji utworu. Przy przełączaniu może być słychać krótkie powtórzenie fragmentu. Radio, transmisje na żywo i końcówki nagrań korzystają z normalnego buforowania. Jeśli Lavalink przyjął filtr, ale nie udało się odświeżyć pozycji, efekt pojawi się po odtworzeniu przygotowanych ramek. Raport zapisze wtedy kod `AUDIO_FILTER_REFRESH_FAILED`.

@@ -1,9 +1,11 @@
 # Release notes / Zmiany w tym forku
 
-## 1.3.0-beta.2 · Unreleased / W przygotowaniu
+## 1.3.0-beta.2 · Beta
 
 ### English
 
+- Short Java pauses can now be covered by a separate Linux process that sends already prepared voice packets every 20 ms. The queue stays at 600 ms. The first transmission gets a 30 ms head start for buffering. If the sender fails, Vocard switches back to Koe.
+- The audio report includes confirmed sends, send errors and fallback events. These are local measurements. A pause of the entire host or packet loss after transmission can still interrupt playback.
 - `/ping` shows separate bot and voice gateway readings in milliseconds and the channel’s actual region setting, including Automatic. Removed the hard-coded US location.
 - In Up next, use the trash button to remove one track. Open the three-dot menu to copy the song details or open and copy its source link when available. Moving or removing a repeated track now targets the selected occurrence.
 - Linux audio reports can include a snapshot of the active UDP sender thread during a gap. This helps investigate stalls without changing playback or recording audio.
@@ -17,6 +19,8 @@
 
 ### Polski
 
+- Podczas krótkiej pauzy Javy osobny proces w Linuksie wysyła przygotowane wcześniej pakiety głosowe co 20 ms. Kolejka nadal mieści 600 ms dźwięku. Przy pierwszym starcie nadajnik czeka 30 ms na zebranie zapasu. W razie awarii bot wraca do wysyłania przez Koe.
+- Raport audio zawiera potwierdzenia wysyłki, błędy i przełączenia na Koe. Pomiar kończy się na serwerze bota. Zatrzymanie całego serwera lub utrata pakietów po wysłaniu nadal mogą przerwać odsłuch.
 - `/ping` pokazuje osobno opóźnienie bramy bota i bramy głosowej w milisekundach oraz ustawienie regionu kanału, w tym tryb automatyczny. Usunęliśmy wpisaną na stałe lokalizację w USA.
 - W sekcji „Dalej w kolejce” kosz usuwa jeden utwór. Menu pod trzema kropkami pozwala skopiować dane utworu oraz otworzyć lub skopiować dostępny link. Przy powtórkach przenoszenie i usuwanie dotyczy wskazanej pozycji.
 - W Linuksie raport audio może pokazać stan aktywnego wątku wysyłającego UDP podczas przerwy. Pomiar nie zmienia odtwarzania i nie nagrywa dźwięku.

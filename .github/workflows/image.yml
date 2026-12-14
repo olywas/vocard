@@ -3,7 +3,7 @@ name: Test and publish Vocard 1.3 beta
 on:
   pull_request:
   push:
-    branches: [codex/vocard-1.3.0-beta.1]
+    branches: [codex/vocard-1.3.0-beta.2]
   workflow_dispatch:
 
 permissions:
@@ -36,6 +36,10 @@ jobs:
           node tests/check-render.cjs
           node tests/check-session.cjs
           node --test tests/check-search-load.cjs
+      - name: Verify the voice packet scheduler on loopback
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/vocard-udp" docker/udp/pacer.c
+          python3 docker/udp/test_pacer.py "$RUNNER_TEMP/vocard-udp"
       - name: Build once for Linux amd64
         run: |
           docker build --platform linux/amd64 --tag vocard:check \
@@ -44,12 +48,12 @@ jobs:
       - name: Test the image with synthetic credentials
         run: sh tests/verify.sh vocard:check
       - name: Publish only the tested beta
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/vocard-1.3.0-beta.1'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/vocard-1.3.0-beta.2'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          version=1.3.0-beta.1
+          version=1.3.0-beta.2
           # A published prerelease freezes its version, even on a manual rerun.
           existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref')
           if grep -Fqx "refs/tags/v$version" <<< "$existing"; then

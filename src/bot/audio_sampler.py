@@ -8,7 +8,7 @@ from pathlib import Path
 from time import monotonic, monotonic_ns, time
 from uuid import uuid4
 
-from audio_cadence import PROC_NET, SECOND, SENDER_COMM, _cgroup_path, _number, _resource_text
+from audio_cadence import PROC_NET, SECOND, SENDER_COMM, _cgroup_path, _lavalink_pid, _number, _resource_text, _sender_stat
 
 LOG = logging.getLogger("vocard")
 SAMPLE_SECONDS = 1.0
@@ -130,28 +130,42 @@ def _bot_metrics(node, now, voice_max_age_ms):
 
 
 class _SenderSchedule:
-    """Linux schedstat deltas across Lavalink's native UDP queue workers.
-
-    The comm field holds the first 15 bytes of QueueManagerPool-<n>. Sum
-    per-thread differences, never a lifetime total or a process-wide metric.
-    """
+    """Linux schedstat deltas for the external sender or Java's fallback worker pool."""
     def __init__(self):
-        pid = os.getenv("VOCARD_LAVALINK_PID", "")
-        self.root = PROC / pid / "task" if len(pid) <= 10 and _number(pid) else None
+        pid = _lavalink_pid()
+        self.root = PROC / pid / "task" if pid else None
         self.workers = ()
+        self.helpers = ()
         self.active_worker = None
-        self.refresh = 0
+        self.refresh = self.helper_refresh = 0
         self.last = None
 
     @staticmethod
     def _sender(task):
         return _resource_text(task, "comm").strip() == SENDER_COMM
 
-    def sample(self, now, playing):
-        previous, self.last = self.last, None
-        self.active_worker = None
-        if not playing or self.root is None:
-            return {}
+    def _helpers(self, now):
+        if now < self.helper_refresh and all(
+            (stat := _sender_stat(task, only_helper=True)) is not None and stat[0] == started
+            for task, started in self.helpers
+        ):
+            return self.helpers
+        self.helper_refresh = now + 2 * SECOND
+        # Any Java thread can fork the helper, so use process entries in this namespace.
+        found = []
+        try:
+            for process in PROC.iterdir():
+                pid = process.name
+                if len(pid) > 10 or not _number(pid):
+                    continue
+                task = process / "task" / pid
+                if (stat := _sender_stat(task, only_helper=True)) is not None:
+                    found.append((task, stat[0]))
+        except OSError:
+            return ()
+        return tuple(sorted(found))
+
+    def _java_workers(self, now):
         if now >= self.refresh:
             self.refresh = now + 5 * SECOND
             try:
@@ -160,11 +174,26 @@ class _SenderSchedule:
                 self.workers = ()
             if self.workers:
                 self.refresh = now + 30 * SECOND
-        if not self.workers:
+        return self.workers
+
+    def sample(self, now, playing):
+        previous, self.last = self.last, None
+        self.active_worker = None
+        if not playing or self.root is None:
+            return {}
+        helpers = self._helpers(now)
+        if helpers != self.helpers:
+            previous = None
+            self.refresh = 0
+        self.helpers = helpers
+        if len(helpers) > 1:
+            return {}
+        workers = (helpers[0][0],) if helpers else self._java_workers(now)
+        if not workers:
             return {}
         counters = {}
-        for task in self.workers:
-            if not self._sender(task):
+        for task in workers:
+            if not helpers and not self._sender(task):
                 self.refresh = 0
                 return {}
             parts = _resource_text(task, "schedstat").split()
@@ -172,6 +201,8 @@ class _SenderSchedule:
                 return {}
             counters[task] = tuple(map(int, parts))
         self.last = now, counters
+        if helpers:
+            self.active_worker = workers[0]
         if previous is None or previous[1].keys() != counters.keys():
             return {}
         then, before = previous

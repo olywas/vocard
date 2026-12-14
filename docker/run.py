@@ -182,7 +182,7 @@ def child_environments(values, passwords):
     return {
         "mongo": common,
         "cipher": common | {"HOST": LOOPBACK, "PORT": "8001", "XDG_CACHE_HOME": "/tmp/.cache"},
-        "lavalink": common | {"LAVALINK_SERVER_PASSWORD": passwords["audio"]} | spotify,
+        "lavalink": common | {"LAVALINK_SERVER_PASSWORD": passwords["audio"], "VOCARD_RELEASE": python["VOCARD_RELEASE"]} | spotify,
         "dashboard": python | discord_ids | {
             "HOST": LOOPBACK,
             "PORT": "8000",

@@ -130,6 +130,14 @@ class AudioCadenceTests(unittest.TestCase):
                 self.assertGreaterEqual(row['gap_ms'], 60)
                 self.assertFalse(any(key.startswith('sender_gap_') for key in row))
 
+    def test_confirmed_gap_records_external_sender_and_its_recovery_wait(self):
+        with patch.dict('os.environ', {'VOCARD_LAVALINK_PID': '900'}):
+            row = self._run_worker_gap('external')
+            wrong_parent = self._run_worker_gap('external_wrong_parent')
+        self.assertEqual(row.get('sender_gap_state'), 'S')
+        self.assertEqual(row['sender_gap_wait_ms'], 7)
+        self.assertNotIn('sender_gap_state', wrong_parent)
+
     def test_missing_wchan_or_reused_worker_preserves_only_valid_details(self):
         row = self._run_worker_gap('reused')
         self.assertEqual(row['sender_gap_wchan'], 'unknown')
@@ -152,7 +160,10 @@ class AudioCadenceTests(unittest.TestCase):
         def write_stat(start):
             values = ['0'] * 37
             values[0], values[19], values[36] = 'S', str(start), '3'
-            stat.write_text('4242 (QueueManagerPoo) ' + ' '.join(values), encoding='ascii')
+            external = case in ('external', 'external_wrong_parent')
+            comm = 'vocard-udp' if external else 'QueueManagerPoo'
+            values[1] = '900' if case == 'external' else '1'
+            stat.write_text(f'4242 ({comm}) ' + ' '.join(values), encoding='ascii')
 
         if case != 'missing':
             write_stat(100)

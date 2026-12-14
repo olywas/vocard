@@ -65,6 +65,21 @@ Pisz tytuł każdego wydania w GitHub Releases po angielsku. W opisie wydania i 
 
 Etap `opus-build` weryfikuje sumę źródeł Xiph i łączy bibliotekę statycznie z modułem JNI. Etap `patched` podmienia w JAR powiązania Opus, zachowując oryginalny connector dla pozostałych formatów. [Test](../tests/OpusCheck.java) sprawdza stereo 48 kHz, granice buforów i wersję biblioteki w dwóch kolejnościach ładowania modułów. Przy aktualizacji Lavaplayer sprawdź zgodność klas w `docker/opus` i telemetrii z nowym interfejsem.
 
+### Wysyłka głosu na Linuksie
+
+Koe 3.2.0 przygotowuje zaszyfrowane pakiety. Zmiany w `PatchAudioTelemetry` wiążą pracę pomocnika z cyklem połączenia głosowego. `VocardSender` przekazuje binarne pakiety i adres docelowy przez anonimowy potok. Limit 30 ramek po 20 ms obejmuje cały tor do potwierdzenia wyniku `sendto`. Pomocnik działa z uprawnieniami Lavalinka, z pustym środowiskiem i bez portu sterowania. Zegar monotoniczny wyznacza odstępy. Po spóźnieniu pojedynczy odstęp można skrócić o najwyżej 2 ms według zegara nadajnika. Odbiorca może zmierzyć inne odstępy.
+
+Brak procesu, zamknięty potok, trzy kolejne błędy wysyłki lub zanik potwierdzeń (600 ms po gotowości, 2 s na rozruch) przełączają połączenie na Koe. Niepewne pakiety mogą wtedy przepaść, aby uniknąć powtórzeń. Kolejne połączenie ponawia próbę. Do porównań przy bezpośrednim uruchomieniu Javy służy `-Dvocard.udp.legacy=true`. Nie zmieniaj ustawień serwera do testów lokalnych.
+
+W JSONL `pacer_active` wskazuje okno z aktywnością potwierdzeń, `pacer_sent` i `pacer_send_errors` podają lokalne wyniki wysyłki odczytane w tym oknie, a `pacer_fallbacks` zlicza przełączenia. Po postoju JVM potwierdzenia mogą pojawić się w kolejnym oknie. Nie interpretuj ich czasu jako czasu wysyłki ani potwierdzenia odsłuchu.
+
+Testy procesu w Linuksie wykonaj z katalogu repozytorium. Testy integracji Java i przełączenia na Koe wykonuje także budowa obrazu.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -o /tmp/vocard-udp docker/udp/pacer.c
+python3 docker/udp/test_pacer.py /tmp/vocard-udp
+```
+
 Podczas porównania zachowaj źródło, głośność, filtry i ten sam kanał. AAC lub MP3 wymaga kodowania. Zgodny Opus przy głośności odtwarzacza 100% bez efektów może przejść bez niego. W diagnostyce porównaj czas kodowania, zapas ramek i najdłuższe przerwy UDP. Osobno zanotuj czas do pierwszego dźwięku oraz momenty zaniku podczas odtwarzania.
 
 Własny fork publikuje do `ghcr.io/właściciel/repozytorium`. Zmień w pliku YAML nazwę obrazu na swoją, małymi literami. Przy pierwszym wydaniu sprawdź [widoczność pakietu](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility). Publiczny kod i publiczny obraz mają odrębne ustawienia.
