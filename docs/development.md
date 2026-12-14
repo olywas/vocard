@@ -31,7 +31,7 @@ Każdy użytkownik ma dwie niezależne pule IPC po 500 punktów. Jedna obsługuj
 
 Kod `IPC_REQUEST_RATE_LIMITED` wskazuje na limit lokalny, `SPOTIFY_IMPORT_RATE_LIMIT` na odpowiedź HTTP 429 podczas importu. Przy pierwszym kodzie bot przekazuje `error.retryAfterMs` dla `getRecommendation` i `initUser`. Panel ponawia taki odczyt raz z nowym identyfikatorem po podanym czasie (1–1000 ms) i 50 ms zapasu. Po drugiej odmowie lub braku poprawnej wskazówki pozostawia komunikat, identyfikator zdarzenia i przycisk. Nie ponawia automatycznie operacji zmieniających kolejkę.
 
-## Konsola DJ w podglądzie lokalnym
+## Konsola DJ
 
 Panel przesyła `fadeMs` w jednym komunikacie `updateFilter` przy dodaniu, usunięciu lub wyłączeniu efektów. Brak pola i wartość zero zachowują natychmiastową zmianę. Ustawienie czasu dotyczy kolejnych poleceń z tej przeglądarki. Dźwięk jest wspólny dla kanału.
 

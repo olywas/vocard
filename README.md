@@ -91,6 +91,15 @@ Podgląd obejmuje do 1000 dostępnych utworów i jest ważny przez 10 minut. Zap
 
 Potrzebne są oba klucze Spotify opisane poniżej. Najlepiej użyć publicznej playlisty utworzonej przez użytkownika. Spotify może odmówić odczytu list prywatnych i redakcyjnych. [Zasady dostępności pozycji w API](https://developer.spotify.com/personal/documentation/web-api/reference/get-playlists-items). Bot korzysta z metadanych utworów, a dźwięk wyszukuje na YouTube.
 
+## Konsola DJ
+
+Dołącz do kanału głosowego z botem i otwórz **Konsola DJ**. Sterowanie wymaga uprawnień DJ-a. Zmiany dźwięku słyszy cały kanał.
+
+- Przeciągnij tempo lub tonację w poziomie. Przytrzymaj brzeg płyty i obracaj ją, żeby wykonać scratch. Etykieta na środku służy do przewijania. Punkty A, B i C przechowują pozycje w bieżącym utworze.
+- W **Korektorze** wybierz profil i reguluj 15 pasm albo trzy pokrętła. Wykres pokazuje wpływ filtra w dB. Ręczne podbicie może powodować przester.
+- W **Efektach** ustaw czas wejścia i wyjścia. **Łagodne przejście** wycisza bieżący utwór, po czym wprowadza następny z kolejki. Radio na żywo nie obsługuje scratchu ani przejść między utworami.
+- **Edytuj układ** pozwala przestawiać bloki i zmieniać ich rozmiar. Przeglądarka zapamiętuje układ dla Twojego konta.
+
 ## Co można ustawić w przeglądarce?
 
 - **Profil → Ustawienia** — język panelu, tryb ciemny i kolor interfejsu. Panel domyślnie otwiera się po polsku.

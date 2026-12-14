@@ -1,8 +1,8 @@
 # Release notes / Zmiany w tym forku
 
-**Local preview / Podgląd lokalny**
+## 1.2.0 · 14 grudnia 2026
 
-**English**
+### English
 
 - The bot keeps up to 256 user profiles in memory and checks for idle copies every minute. After five minutes of inactivity, the next cleanup releases the cached copy. Saved playlists, history and settings stay in MongoDB.
 - Dashboard tabs share diagnostic reads. The dashboard releases completed results automatically and keeps up to ten pending notifications, prioritizing errors.
@@ -13,7 +13,7 @@
 - Open **DJ Console** and drag the tempo or pitch number left or right. Use the buttons or arrow keys for fine adjustments. Press A, B or C to save a cue and press it again to jump back. Cues clear on track change.
 - Hold the highlighted rim to stop the sound, then turn the record forward or backward. Scratch follows your hand using the playing song. In Slip mode the song keeps its place in the set and blends back in over 80 ms when you let go. Drag the center label to seek. Live radio cannot be scratched.
 - Scratch controls use a separate queue. Releasing the record takes priority over stale moves. The player returns to the song automatically after 300 ms without a control update. Discord playback still depends on the voice buffer and network.
-- On nodes without scratch support, the browser provides a local sound and the rim seeks on release. The local demo uses a test riff.
+- On nodes without scratch support, the browser provides a local sound and the rim seeks on release.
 - Audio diagnostics separate bot gateway latency from voice latency. **More measurements** shows how often the sender runs, where frames wait, and how much space remains in the UDP queue. The one-hour report includes these measurements.
 - Choose separate **Fade in** and **Fade out** times for effects, from **Immediately** to 5 s. Both default to 1 s. The browser remembers them per account. Switching between mutually exclusive effects uses the longer time.
 - Vaporwave and Nightcore gradually change tempo and pitch. Turning the effect off restores your manual settings. Selecting either effect replaces the other.
@@ -23,9 +23,12 @@
 - The three knobs now preserve individual band settings. Moving a knob back from its limit restores the original contour in the same session, unless someone has edited those bands.
 - Turn the three EQ knobs by their rims or drag from the center. The pointers follow your hand and share settings with the 15 bands. Move and resize blocks in layout editing mode or restore the default layout. The browser saves a separate layout for each account.
 - Expand the transition graph to follow the playhead across the two curves. The player fades one track out, then fades the next one in. The two tracks do not overlap. This requires another track in the queue and is unavailable for live radio.
-- The visual demo uses a sample queue. The console is awaiting review and isn't included in `latest` yet.
 
-**Polski**
+**Update** — Pull `ghcr.io/olywas/vocard:latest`, recreate the container with the same `/config` mount, then refresh open tabs. No YAML changes are needed. The sender buffer remains at 600 ms. We tested the audio path locally with synthetic signals and simulated Discord sessions. We have not verified how the new effects sound on a live Discord channel.
+
+[Setup](https://github.com/olywas/vocard/blob/v1.2.0/README.md) · [TrueNAS YAML](https://github.com/olywas/vocard/blob/v1.2.0/deploy/docker/compose.truenas.latest.yaml) · [Changes since 1.1.10](https://github.com/olywas/vocard/compare/v1.1.10...v1.2.0)
+
+### Polski
 
 - Bot przechowuje w pamięci do 256 profili i co minutę sprawdza ich aktywność. Po pięciu minutach bezczynności najbliższe sprzątanie zwalnia kopię profilu z RAM. Zapisane playlisty, historia i ustawienia pozostają w MongoDB.
 - Karty panelu współdzielą odczyty diagnostyczne. Panel automatycznie zwalnia gotowe wyniki i przechowuje do dziesięciu oczekujących powiadomień z pierwszeństwem dla błędów.
@@ -36,7 +39,7 @@
 - Wybierz **Konsola DJ** i przeciągnij liczbę tempa lub tonacji w lewo albo w prawo. Do drobnych zmian użyj przycisków lub strzałek. Naciśnij A, B lub C, żeby zapisać pozycję. Naciśnij ponownie, żeby do niej wrócić. Punkty znikają przy zmianie utworu.
 - Przytrzymaj podświetlony brzeg, żeby zatrzymać dźwięk. Obracaj płytę w przód lub w tył. Scratch wykorzystuje fragment granego utworu. W trybie Slip utwór biegnie dalej w tle. Po puszczeniu wraca płynnie w ciągu 80 ms. Przesuń środkową etykietę, żeby przewinąć utwór. Radio na żywo nie obsługuje scratchu.
 - Ruchy płyty mają osobną kolejkę. Puszczenie ma pierwszeństwo przed zaległymi ruchami. Po 300 ms bez sygnału muzyka zaczyna wracać automatycznie. Czas reakcji w Discordzie zależy też od bufora głosowego i sieci.
-- Gdy serwer nie obsługuje scratchu, przeglądarka odtwarza lokalny dźwięk, a po puszczeniu brzegu przewija utwór. Lokalne demo korzysta z testowego riffu.
+- Gdy serwer nie obsługuje scratchu, przeglądarka odtwarza lokalny dźwięk, a po puszczeniu brzegu przewija utwór.
 - Diagnostyka dźwięku rozróżnia ping bramy bota i głosu. W sekcji **Więcej pomiarów** widać rytm pracy nadajnika, oczekiwanie ramek i wolne miejsca w kolejce UDP. Godzinny raport zawiera te same pomiary.
 - W sekcji **Efekty** ustaw osobno czas wejścia i wyjścia, od **Od razu** do 5 s. Domyślnie oba trwają po 1 s. Przeglądarka zapamiętuje je dla Twojego konta. Przy zamianie dwóch wykluczających się efektów obowiązuje dłuższy czas.
 - Vaporwave i Nightcore stopniowo zmieniają tempo i tonację. Wyłączenie efektu przywraca ustawienia ręczne. Wybór jednego z tych efektów zastępuje drugi.
@@ -46,7 +49,10 @@
 - Trzy pokrętła zachowują różnice między pasmami. Powrót ze skrajnego położenia w tej samej sesji przywraca poprzedni kształt krzywej, o ile nikt nie zmienił tych pasm.
 - Obracaj pokrętła korektora za krawędź lub przeciągaj od środka. Wskazówki reagują od razu. Trzy pokrętła i 15 pasm współdzielą ustawienia. W trybie edycji możesz przesuwać bloki, zmieniać ich rozmiary i przywrócić układ domyślny. Przeglądarka zapamiętuje układ osobno dla każdego konta.
 - Rozwiń wykres przejścia, żeby śledzić ruch wskaźnika po dwóch krzywych. Odtwarzacz najpierw wycisza jeden utwór, potem wprowadza kolejny. Utwory nie nakładają się. Funkcja wymaga następnego utworu w kolejce. Radio na żywo nie obsługuje przejść.
-- Widok demonstracyjny używa przykładowej kolejki. Konsola czeka na ocenę i nie jest jeszcze dostępna w `latest`.
+
+**Aktualizacja** — Pobierz `ghcr.io/olywas/vocard:latest`, odtwórz kontener z tym samym katalogiem `/config` i odśwież otwarte karty. YAML pozostaje bez zmian. Bufor wysyłki nadal wynosi 600 ms. Tor audio sprawdziliśmy lokalnie na sygnałach testowych i w symulowanych sesjach Discorda. Brzmienie nowych efektów na rzeczywistym kanale Discorda nie zostało jeszcze sprawdzone.
+
+[Instrukcja](https://github.com/olywas/vocard/blob/v1.2.0/README.md) · [Podgląd YAML-a TrueNAS](https://github.com/olywas/vocard/blob/v1.2.0/deploy/docker/compose.truenas.latest.yaml) · [Zmiany względem 1.1.10](https://github.com/olywas/vocard/compare/v1.1.10...v1.2.0)
 
 ---
 
