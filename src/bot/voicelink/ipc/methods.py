@@ -220,11 +220,12 @@ async def initPlayer(player: Player, member: Member, data: Dict) -> Dict:
             "avatarUrl": member.display_avatar.url,
             "name": member.name
         } for member in player.channel.members ],
-        "tracks": [ {"trackId": track.track_id, "requesterId": str(track.requester.id)} for track in player.queue._queue ],
+        "tracks": [track.queue_payload for track in player.queue._queue],
         "repeatMode": player.queue.repeat.lower(),
         "channelName": player.channel.name,
         "currentQueuePosition": player.queue._position + (0 if player.is_playing else 1),
         "currentPosition": 0 or player.position if player.is_playing else 0,
+        "currentEndMs": getattr(player, "_playback_end_ms", None) or 0,
         "playbackId": getattr(player, "_playback_id", None),
         "isPlaying": player.is_playing,
         "isPaused": player.is_paused,

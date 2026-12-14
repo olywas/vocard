@@ -29,7 +29,8 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
                 self.cancelled.set()
                 return {}
             if method == RequestMethod.POST:
-                if self.stalled or sum(method == RequestMethod.POST for method, *_ in self.commands) == 1:
+                if self.stalled or sum(method == RequestMethod.POST and body['encodedTrack'] == data['encodedTrack']
+                                       for method, _, body in self.commands) == 1:
                     self.preparing.set()
                     return {'phase': 'preparing'}
                 self.mixing.set()
@@ -41,8 +42,15 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
             return {'phase': 'complete', 'positionMs': 2340}
 
         if self.lost_adoption and method == RequestMethod.GET:
+            if self.failed_gets:
+                self.failed_gets -= 1
+                raise TimeoutError
             return self.lost_adoption
-        reply = await test_dj_audio.DjAudioTests.node_request(self, method, query, data or {})
+        if self.suppress_start and (data or {}).get('track', {}).get('encoded') == 'encoded-second':
+            self.patches.append(data)
+            reply = {}
+        else:
+            reply = await test_dj_audio.DjAudioTests.node_request(self, method, query, data or {})
         if (data or {}).get('track', {}).get('encoded') == 'encoded-second':
             reply = {'track': data['track'], 'state': {'position': 2410}}
             if self.adoption_blocked:
@@ -63,10 +71,11 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
         self.cancelled = asyncio.Event()
         self.duration_ms = duration_ms
         self.fail_get = self.stalled = False
-        self.adoption_blocked = self.lose_reply = False
+        self.adoption_blocked = self.lose_reply = self.suppress_start = False
         self.adopting = asyncio.Event()
         self.release_adoption = asyncio.Event()
         self.lost_adoption = None
+        self.failed_gets = 0
         self.assertIsNone(await self.change(type='transition', enabled=False, duration=duration_ms / 1000))
 
     async def wait_for(self, event):
@@ -113,7 +122,7 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
                                                     'userData': {'playbackId': self.player._playback_id}}})
         self.assertFalse(any('encodedTrack' in patch for patch in self.patches))
         self.assertEqual(self.commands[0], (RequestMethod.POST, 'vocard/sessions/fake/players/2/crossfade', {
-            'playbackId': old, 'encodedTrack': second.track_id, 'volume': 80, 'durationMs': 2340,
+            'playbackId': old, 'encodedTrack': second.track_id, 'volume': 80, 'durationMs': 2340, 'tempo': 1,
         }))
         self.assertTrue(any(query.endswith(f'/crossfade?playbackId={old}') for _, query, _ in self.commands))
         self.assertFalse(self.cancelled.is_set())
@@ -179,6 +188,69 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for_current(second)
         self.assertEqual(len(self.patches), 2)
         self.assertEqual(self.player.queue._position, 2)
+
+    async def test_lost_patch_and_first_lookup_confirm_following_track_before_it_ends(self):
+        await self.enable_node()
+        _, second = await self.start_queue()
+        third = self.track('third')
+        self.player.queue.put(third)
+        self.lose_reply = True
+        self.failed_gets = 1
+        self.suppress_start = True
+        self.assertIsNone(await self.change(type='transitionNow'))
+        self.complete.set()
+        await self.wait_for_current(second)
+        self.assertEqual(self.failed_gets, 0)
+        self.assertEqual(len(self.patches), 2)
+        await self.end_track('finished')
+        await self.wait_for_current(third)
+
+    async def test_socket_event_confirms_adoption_when_rest_replies_are_unavailable(self):
+        await self.enable_node()
+        _, second = await self.start_queue()
+        old = self.player._playback_id
+        self.lose_reply = self.suppress_start = True
+        self.failed_gets = 3
+        prior_send = self.node.send.side_effect
+
+        async def send_and_dispatch_event(method, query, data=None):
+            try:
+                return await prior_send(method, query, data)
+            finally:
+                if (data or {}).get('track', {}).get('encoded') == 'encoded-second':
+                    async def events():
+                        await self.end_track('replaced', playback=old)
+                        await self.player._dispatch_event({'type': 'TrackStartEvent', 'track': data['track']})
+
+                    self.pending.append(asyncio.create_task(events()))
+
+        self.node.send.side_effect = send_and_dispatch_event
+        self.assertIsNone(await self.change(type='transitionNow'))
+        self.complete.set()
+        await self.wait_for_current(second)
+        self.assertGreater(self.failed_gets, 0)
+        self.assertEqual(len(self.patches), 2)
+
+    async def test_transition_finished_is_published_before_slow_discord_controller_update(self):
+        await self.enable_node()
+        _, second = await self.start_queue()
+        controller_entered, controller_wait = asyncio.Event(), asyncio.Event()
+
+        async def update_controller():
+            controller_entered.set()
+            await controller_wait.wait()
+
+        self.player.invoke_controller = update_controller
+        self.assertIsNone(await self.change(type='transitionNow'))
+        self.complete.set()
+        try:
+            await self.wait_for(controller_entered)
+            self.assertIs(self.player.current, second)
+            terminal = self.player._ipc_client.send.await_args.args[0]
+            self.assertEqual(terminal['type'], 'transitionNow')
+            self.assertFalse(terminal['transition']['active'])
+        finally:
+            controller_wait.set()
 
     async def test_adopted_track_is_added_to_requester_history_once(self):
         await self.enable_node()
@@ -265,6 +337,65 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.state())['transition']['phase'], 'mix')
         self.assertIs(self.player.current, first)
         self.assertFalse(self.cancelled.is_set())
+
+    async def test_auto_prepares_new_head_once_after_earlier_head_changes(self):
+        await self.enable_node(duration_ms=4000)
+        _, second = await self.start_queue(position=55_200)
+        self.assertIsNone(await self.change(type='transition', enabled=True, duration=4))
+        await self.wait_for(self.preparing)
+        third = self.track('third')
+        await self.player.add_track(third, at_front=True)
+        async with asyncio.timeout(1):
+            while not any(data and data['encodedTrack'] == third.track_id for _, _, data in self.commands):
+                await asyncio.sleep(.005)
+        await self.player.remove_track(1)
+        self.assertIs(self.player.queue.tracks()[0], second)
+        async with asyncio.timeout(1):
+            while self.player._dj_transition.task:
+                await asyncio.sleep(.005)
+        self.assertEqual([data['encodedTrack'] for _, _, data in self.commands if data], [second.track_id, third.track_id])
+
+    async def test_native_rejects_clip_end_on_either_track_and_short_b_at_slow_tempo(self):
+        await self.enable_node(duration_ms=4000)
+        first, second = await self.start_queue()
+        for track in (first, second):
+            track.end_time = 40_000
+            rejected = await self.change(type='transitionNow')
+            self.assertIn('DJ_TRANSITION_UNAVAILABLE', rejected['msg'])
+            track.end_time = None
+        self.player._tempo = .5
+        second.length = 4020
+        rejected = await self.change(type='transitionNow')
+        self.assertIn('DJ_TRANSITION_UNAVAILABLE', rejected['msg'])
+        self.assertEqual(self.commands, [])
+        second.length = 4021
+        self.assertIsNone(await self.change(type='transitionNow'))
+        await self.wait_for(self.preparing)
+        self.assertEqual(self.commands[0][2]['tempo'], .5)
+
+    async def test_track_events_send_explicit_clip_bounds_to_the_panel(self):
+        await self.enable_node()
+        first, second = await self.start_queue(with_next=False)
+        third, fourth = self.track('third'), self.track('fourth')
+        second.position, second.end_time = 3000, 9000
+        third.is_seekable = False
+        await self.player.add_track([second, third, fourth])
+        added = self.player._ipc_client.send.await_args.args[0]
+        self.assertEqual(added['trackBounds'], [{'startMs': 3000, 'endMs': 9000}, {'isSeekable': False}, {}])
+        self.assertEqual(added['tracks'], [track.track_id for track in (second, third, fourth)])
+        state = await self.state()
+        self.assertEqual(state['tracks'][1]['startMs'], 3000)
+        self.assertEqual(state['tracks'][1]['endMs'], 9000)
+        self.assertNotIn('startMs', state['tracks'][2])
+        self.assertFalse(state['tracks'][2]['isSeekable'])
+        await self.player.shuffle('queue')
+        shuffled = self.player._ipc_client.send.await_args.args[0]
+        self.assertEqual(next(track['endMs'] for track in shuffled['tracks'] if track['trackId'] == second.track_id), 9000)
+        self.assertFalse(next(track['isSeekable'] for track in shuffled['tracks'] if track['trackId'] == third.track_id))
+        await self.player.play(first, end=50_000)
+        await self.player._send_track_update()
+        self.assertEqual(self.player._ipc_client.send.await_args.args[0]['currentEndMs'], 50_000)
+        self.assertEqual((await self.state())['currentEndMs'], 50_000)
 
     async def test_duration_rejects_excess_precision_and_stale_request_does_not_start_mixing(self):
         await self.enable_node()

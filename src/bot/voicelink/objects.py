@@ -129,6 +129,21 @@ class Track:
         self.end_time: Optional[int] = None
         self._radio_approval = None
 
+    @property
+    def queue_bounds(self) -> dict:
+        bounds = {}
+        if self.position:
+            bounds["startMs"] = self.position
+        if self.end_time:
+            bounds["endMs"] = self.end_time
+        if self.is_seekable is False:
+            bounds["isSeekable"] = False
+        return bounds
+
+    @property
+    def queue_payload(self) -> dict:
+        return {"trackId": self.track_id, "requesterId": str(self.requester.id), **self.queue_bounds}
+
     def __eq__(self, other) -> bool:
         """Checks equality between two tracks."""
         if isinstance(other, Track):

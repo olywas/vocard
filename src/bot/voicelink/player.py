@@ -199,6 +199,7 @@ class Player(VoiceProtocol):
         self._play_lock = asyncio.Lock()
         self._playback_id: Optional[str] = None
         self._playback_end_ms: Optional[int] = None
+        self._crossfade_confirmation = None
         self._recommendation_attempt: Optional[str] = None
         self._recommendation_task: Optional[asyncio.Task] = None
         self._prepared_recommendations: Optional[Tuple[float, List[Track]]] = None
@@ -516,9 +517,18 @@ class Player(VoiceProtocol):
         """Dispatches an event based on the type of event data received."""
         event_type = data.get("type")
         if event_type.startswith("Track"):
+            playback = ((data.get("track") or {}).get("userData") or {}).get("playbackId")
+            if pending := getattr(self, "_crossfade_confirmation", None):
+                candidate, node, session, confirmed = pending
+                if self._node is node and node._session_id == session:
+                    if playback == candidate and event_type in ("TrackStartEvent", "TrackEndEvent"):
+                        confirmed.set()
+                    elif (playback == self._playback_id and event_type == "TrackEndEvent"
+                            and data.get("reason") == "replaced"):
+                        # Do not block the socket before it delivers the replacement's events.
+                        return
             # A late end/error may belong to a previous play of the same URL.
             async with self._play_lock:
-                playback = ((data.get("track") or {}).get("userData") or {}).get("playbackId")
                 if playback and playback != self._playback_id:
                     return
                 await self._handle_event(event_type, data)
@@ -724,11 +734,13 @@ class Player(VoiceProtocol):
 
         await self._publish_track_update(track)
 
-    async def _publish_track_update(self, track):
+    async def _publish_track_update(self, track, *, transition_completed=False):
         # A short fade-in can finish while Discord is still updating the controller.
         try:
             if track is self._current:
                 await self._send_track_update()
+            if transition_completed:
+                await self.send_filter_state("transitionNow")
         finally:
             await self.invoke_controller()
             await self.update_voice_status()
@@ -747,6 +759,7 @@ class Player(VoiceProtocol):
             "playbackId": self._playback_id if track else None,
             "isPaused": self._paused,
             "currentPosition": int(position),
+            "currentEndMs": self._playback_end_ms or 0,
         })
 
     async def invoke_controller(self):
@@ -1005,32 +1018,50 @@ class Player(VoiceProtocol):
         node, session, _ = remote
         playback = uuid4().hex
         data = {"track": {"encoded": encoded, "userData": {"playbackId": playback}}}
-        end_position = int(track.end_time or 0)
-        if end_position:
-            data["endTime"] = str(end_position)
         route = f"sessions/{session}/players/{self.guild.id}"
+        confirmed = asyncio.Event()
+        self._crossfade_confirmation = (playback, node, session, confirmed)
         try:
-            async with asyncio.timeout(1.5):
-                result = await node.send(RequestMethod.PATCH, route, data)
-        except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError, TimeoutError):
-            # The PATCH may have succeeded before its response was lost. Resending
-            # the track would restart the already adopted decoder.
-            async with asyncio.timeout(1.5):
-                result = await node.send(RequestMethod.GET, route)
-        remote_track = result.get("track") or {}
-        if (node is not self._node or session != node._session_id
-                or (remote_track.get("userData") or {}).get("playbackId") != playback):
-            raise VoicelinkException("Lavalink did not confirm crossfade adoption")
+            result = await self._confirm_crossfade_adoption(node, session, playback, route, data, confirmed)
+        finally:
+            self._crossfade_confirmation = None
         confirmed_position = (result.get("state") or {}).get("position")
         start = max(value for value in (0, position, confirmed_position) if type(value) is int)
         self.queue.get()
-        self._set_playback(track, playback, start, end_position)
+        self._set_playback(track, playback, start, 0)
         self._clear_control_votes()
         self._record_track_history(track)
         sync_cadence(self._node)
         source = track.source if track.source in AUDIO_REPORT_SOURCES else "other"
         self._logger.info("AUDIO_PLAYBACK_START version=%s component=player playback=%s source=%s live=%s volume=%s restored=%s",
                           RELEASE, playback, source, track.is_stream, self.volume, False)
+
+    async def _confirm_crossfade_adoption(self, node, session, playback, route, data, confirmed):
+        # A lost PATCH response does not imply a failed adoption. Never resend
+        # the track, since that could restart a decoder already playing B.
+        error = None
+        for method in (RequestMethod.PATCH, RequestMethod.GET, RequestMethod.GET, RequestMethod.GET):
+            if node is not self._node or session != node._session_id:
+                break
+            try:
+                async with asyncio.timeout(1.5 if method == RequestMethod.PATCH else .5):
+                    result = await node.send(method, route, data if method == RequestMethod.PATCH else {})
+            except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError, TimeoutError) as failure:
+                error = failure
+            else:
+                remote_track = result.get("track") or {}
+                if ((remote_track.get("userData") or {}).get("playbackId") == playback
+                        and node is self._node and session == node._session_id):
+                    return result
+            if method == RequestMethod.GET:
+                try:
+                    async with asyncio.timeout(.1):
+                        await confirmed.wait()
+                except TimeoutError:
+                    continue
+                if node is self._node and session == node._session_id:
+                    return {}
+        raise VoicelinkException("Lavalink did not confirm crossfade adoption") from error
 
     def _validate_time(self, track: Track, start_time: int, end_time: int) -> None:
         """Validates the start and end times for a track."""
@@ -1102,7 +1133,12 @@ class Player(VoiceProtocol):
                 if self.channel.members and len([m for m in self.channel.members if not m.bot]) > 0:
                     self._cancel_inactive_cleanup_timer()
                 if self.is_ipc_connected:
-                    await self.send_ws({"op": "addTrack", "tracks": [track.track_id for track in tracks], "position": -1 if is_list else position}, tracks[0].requester)
+                    payload = {"op": "addTrack", "tracks": [track.track_id for track in tracks],
+                               "position": -1 if is_list else position}
+                    bounds = [track.queue_bounds for track in tracks]
+                    if any(bounds):
+                        payload["trackBounds"] = bounds
+                    await self.send_ws(payload, tracks[0].requester)
 
                 self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been added {len(tracks)} tracks into the queue.")
                 return len(tracks) if is_list else position
@@ -1150,6 +1186,7 @@ class Player(VoiceProtocol):
             if transition:
                 await transition.cancel()
                 transition.attempted_playback = None
+                transition.auto_targets.clear()
                 transition.schedule()
         if self.is_ipc_connected:
             await self.send_ws({"op": "updatePosition", "position": position}, requester)
@@ -1176,6 +1213,7 @@ class Player(VoiceProtocol):
                 if pause:
                     await transition.cancel()
                     transition.attempted_playback = None
+                    transition.auto_targets.clear()
                 transition.schedule()
         sync_cadence(self._node)
         self.pause_votes.clear() if pause else self.resume_votes.clear()
@@ -1215,7 +1253,7 @@ class Player(VoiceProtocol):
         if self.is_ipc_connected:
             await self.send_ws({
                 "op": "shuffleTrack",
-                "tracks": [{"trackId": track.track_id, "requesterId": str(track.requester.id)} for track in replacement],
+                "tracks": [track.queue_payload for track in replacement],
                 "queue_type": queue_type
             }, requester)
 
@@ -1267,6 +1305,7 @@ class Player(VoiceProtocol):
             "filters": [{"tag": effect.tag, "scope": effect.scope, "payload": effect.payload}
                         for effect in self.filters.get_filters()],
             "mixer": self.filters.mixer,
+            "playbackTempo": self._tempo,
             "transition": transition.state if transition else {"enabled": False, "duration": 4, "active": False,
                                                                "crossfade": False},
             "capabilities": {"crossfade": transition.crossfade if transition else False},
