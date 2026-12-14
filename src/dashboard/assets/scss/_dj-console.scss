@@ -703,6 +703,17 @@
 @container dj-layout (max-width: 27rem) {
     .main-container #dj-page {
         .dj-record { max-width: 20rem; }
+        .dj-graph-track strong {
+            font-size: 0.875rem;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 2;
+        }
+        .dj-duration { flex-basis: 100%; order: 1; }
+        .dj-switch { flex: 1 1 100%; }
+        .dj-graph-toggle { margin-inline-start: auto; }
         .dj-eq-plot { --dj-plot-height: 7rem; }
         .dj-response-caption { min-height: 2.45rem; align-content: center; }
         .dj-response-caption .dj-response-hot { order: 1; width: 100%; }

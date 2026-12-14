@@ -278,7 +278,7 @@ class DjEqResponse {
 }
 
 function djSeekable(track) {
-    return Boolean(track && !track.isStream && Number.isFinite(track.length) && track.length > 0);
+    return Boolean(track && !track.isStream && track.isSeekable !== false && Number.isFinite(track.length) && track.length > 0);
 }
 
 class DjCues {
@@ -523,6 +523,8 @@ class DjConsole {
         this.ready = false;
         this.vinyl = false;
         this.playbackIdle = false;
+        this.currentEndMs = 0;
+        this.playbackTempo = 1;
         this.playbackToken = null;
         this.playbackTrack = null;
         this.mixer = new DjMixer();
@@ -614,6 +616,7 @@ class DjConsole {
             if (!this.ready) this.reset();
         }
         if (data.op === "initPlayer" || data.op === "trackUpdate") {
+            this.currentEndMs = data.currentEndMs ?? 0;
             this.playbackIdle = data.op === "initPlayer" ? data.isPlaying === false : data.trackId === null;
             const track = this.currentTrack;
             const matches = data.op === "initPlayer" || data.trackId === track?.trackId;
@@ -626,6 +629,9 @@ class DjConsole {
             }
         }
         if (data.mixer) this.mixer = new DjMixer(data.mixer);
+        if (data.op === "initPlayer" || data.mixer || Number.isFinite(data.playbackTempo)) {
+            this.playbackTempo = data.playbackTempo ?? this.mixer.speed;
+        }
         if (data.op === "initPlayer" || typeof data.capabilities?.crossfade === "boolean") {
             this.crossfadeCapability = data.capabilities?.crossfade === true;
         }
@@ -699,6 +705,7 @@ class DjConsole {
             } else if (djPart === "graph-toggle") {
                 this.showGraph(this.nodes.graph.hidden);
             } else if (djPart === "transition-now" && this.canTransition()) {
+                if (this.nodes.graph.hidden) this.showGraph(true);
                 this.submit("transitionNow", { playbackId: this.playbackId });
             }
         });
@@ -1096,7 +1103,6 @@ class DjConsole {
         this.nodes["graph-toggle"].setAttribute("aria-expanded", String(show));
         this.nodes.graph.closest("[data-dj-block]").classList.toggle("is-expanded", show);
         this.nodes.graph.hidden = !show;
-        this.nodes["transition-now"].hidden = !show;
         this.renderTransition();
     }
 
@@ -1290,6 +1296,15 @@ class DjConsole {
         return (this.transition.crossfade ?? this.crossfadeCapability) === true;
     }
 
+    pairRestriction(current, next, seconds) {
+        if (!djSeekable(next) || next.length <= next.position) return "transitionFinite";
+        if (!this.crossfade) return "";
+        if (next.startMs > 0 || next.position > 0) return "transitionOffset";
+        if (this.currentEndMs > 0 || current?.endMs > 0 || next.endMs > 0) return "transitionClip";
+        const tempo = Math.max(1, this.playbackTempo ?? 1);
+        return next.length <= seconds * 1000 * tempo + 20 ? "transitionShort" : "";
+    }
+
     transitionReason() {
         if (!this.canControl) return this.ready ? "readOnly" : "connect";
         const { active, phase } = this.transition;
@@ -1305,9 +1320,7 @@ class DjConsole {
         if (this.player.repeat === "track") return "transitionRepeat";
         const next = djNextTrack(this.player);
         if (!next) return "transitionQueue";
-        if (!djSeekable(next) || next.length <= next.position) return "transitionFinite";
-        if (this.crossfade && next.position > 0) return "transitionOffset";
-        return "";
+        return this.pairRestriction(this.currentTrack, next, this.previewDuration ?? this.transitionDraft.duration);
     }
 
     get graphPhase() {
@@ -1338,7 +1351,17 @@ class DjConsole {
         return pair;
     }
 
+    receiveClock({ playbackId, elapsedMs, stalled }) {
+        const state = this.transition;
+        if (state.phase !== "mix" || state.playbackId !== playbackId || this.playbackId !== playbackId
+                || !Number.isFinite(elapsedMs) || elapsedMs < state.elapsedMs || elapsedMs > state.phaseDurationMs) return;
+        this.transition = { ...state, elapsedMs, stalled };
+        this.phaseStart = performance.now() - elapsedMs;
+        if (!this.nodes.graph.hidden) this.renderPlayhead(this.activeEnvelope);
+    }
+
     renderPlayhead(envelope) {
+        this.activeEnvelope = envelope;
         const graph = this.nodes.graph;
         const view = graph.ownerDocument?.defaultView;
         if (this.transitionFrame != null) {
@@ -1361,11 +1384,16 @@ class DjConsole {
         // A legacy handoff stays at silence until the new playback is confirmed.
         const [from, to, milliseconds] = bounds[phase] ?? [split, split, 0];
         const reducedMotion = view?.matchMedia("(prefers-reduced-motion: reduce)");
+        // A missing engine update must not animate a stalled mix through to the end.
+        const { elapsedMs = 0, clockWindowMs, stalled } = this.transition;
+        const limit = phase === "mix" && Number.isFinite(clockWindowMs)
+            ? Math.min(milliseconds, elapsedMs + (stalled ? 0 : clockWindowMs)) : milliseconds;
         const frame = time => {
-            const progress = milliseconds ? djClamp((time - this.phaseStart) / milliseconds, 0, 1) : 1;
+            const elapsed = Math.min(time - this.phaseStart, limit);
+            const progress = milliseconds ? djClamp(elapsed / milliseconds, 0, 1) : 1;
             const percent = Math.round((from + (to - from) * progress) / DJ_GRAPH_WIDTH * 10000) / 100;
             graph.style.setProperty("--dj-playhead", `${percent}%`);
-            this.transitionFrame = view && !reducedMotion.matches && progress < 1
+            this.transitionFrame = view && !reducedMotion.matches && elapsed < limit
                 ? view.requestAnimationFrame(frame) : null;
         };
         frame(performance.now());
@@ -1375,8 +1403,7 @@ class DjConsole {
         const text = localeTexts.dj;
         const { active, phaseDurationMs, outDurationMs } = this.transition;
         const currentFinite = djSeekable(current);
-        const pair = currentFinite && djSeekable(next) && next.length > (next.position ?? 0)
-            && (!this.crossfade || !(next.position > 0));
+        const pair = currentFinite && Boolean(next) && !this.pairRestriction(current, next, seconds);
         const phase = this.graphPhase;
         const half = seconds * 500;
         let outMs = half;
@@ -1445,6 +1472,7 @@ class DjConsole {
         const { current, next } = pair;
         for (const [key, track] of [["current", current], ["next", next]]) {
             this.renderCover(this.nodes[`${key}-cover`], track);
+            this.nodes[`${key}-title`].title = track?.title || "";
             this.nodes[`${key}-title`].textContent = track?.title || (key === "next" ? text.noNextTrack : text.noTrack);
         }
         this.renderEnvelope(seconds, pair);

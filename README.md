@@ -97,7 +97,9 @@ Dołącz do kanału głosowego z botem i otwórz **Konsola DJ**. Sterowanie wyma
 
 - Przeciągnij tempo lub tonację w poziomie. Przytrzymaj brzeg płyty i obracaj ją, żeby wykonać scratch. Etykieta na środku służy do przewijania. Punkty A, B i C przechowują pozycje w bieżącym utworze.
 - W **Korektorze** wybierz profil i reguluj 15 pasm albo trzy pokrętła. Wykres pokazuje wpływ filtra w dB. Ręczne podbicie może powodować przester.
-- W **Efektach** ustaw czas wejścia i wyjścia. **Łagodne przejście** wycisza bieżący utwór, po czym wprowadza następny z kolejki. Radio na żywo nie obsługuje scratchu ani przejść między utworami.
+- W **Efektach** znajdziesz 8D w pierwszym rzędzie. Przewiń listę, aby zobaczyć pozostałe efekty. **Wejście** i **Wyjście** regulujesz niezależnie od 0 do 5 s. Ustaw 0 s, aby zmienić efekt od razu.
+- Włącz **Przejście automatyczne**, żeby połączyć końcówkę utworu z początkiem następnego, lub wybierz **Przejdź teraz**, żeby zacząć miks od razu. Ustaw od 1 do 12 s nakładania. Na wykresie widać, jak pierwszy utwór cichnie, a drugi staje się głośniejszy. Drugi utwór gra dalej od miejsca, do którego doszedł podczas miksu.
+- Do miksu potrzebne są dwa utwory z możliwością przewijania. Dodaj do kolejki pełny utwór dłuższy niż czas nakładania przy wybranym tempie. Wyłącz powtarzanie pojedynczego utworu. Radio na żywo nie obsługuje scratchu ani przejść.
 - **Edytuj układ** pozwala przestawiać bloki i zmieniać ich rozmiar. Przeglądarka zapamiętuje układ dla Twojego konta.
 
 ## Co można ustawić w przeglądarce?

@@ -1,5 +1,21 @@
 # Release notes / Zmiany w tym forku
 
+## 1.3.0-dev.1 · Unreleased / W przygotowaniu
+
+### English
+
+- The DJ console now mixes two queued tracks at once on the bundled audio engine. Set the overlap from 1 to 12 seconds in 0.01-second steps. The graph shows the two gain curves and follows the engine's mix position. A late start shortens the overlap to the time left in the outgoing track.
+- You can turn on automatic transitions before adding a second track. The manual button stays visible when the graph is collapsed and explains what is missing. Live streams, tracks with an end marker and incoming tracks with a start offset are excluded. Older audio nodes retain sequential fades.
+- 8D is in the first row of the scrollable effects list. Set effect fade-in and fade-out separately from 0 to 5 seconds. Zero applies the change immediately.
+- The DJ controls now fit between the navigation and the queue on narrower screens. No Compose changes are required.
+
+### Polski
+
+- Wbudowany silnik miksuje dwa utwory z kolejki jednocześnie. Czas nakładania można ustawić od 1 do 12 s z dokładnością do 0,01 s. Wykres pokazuje głośność obu ścieżek i postęp miksu. Przy późnym starcie silnik skraca nakładanie do czasu, który pozostał do końca utworu.
+- Automatykę można włączyć przed dodaniem następnego utworu. Przycisk „Przejdź teraz” pozostaje widoczny po zwinięciu wykresu. Panel wyjaśnia, co blokuje miks. Wyłączone są transmisje na żywo, utwory z wyznaczonym końcem i kolejny utwór z przesuniętym początkiem. Starsze węzły zachowują przejście sekwencyjne.
+- 8D znajduje się w pierwszym rzędzie przewijanej listy efektów. Wejście i wyjście efektu mają osobne suwaki od 0 do 5 s. Zero oznacza zmianę natychmiastową.
+- Konsola mieści się między menu i kolejką także na węższych ekranach. Konfiguracja Compose pozostaje bez zmian.
+
 ## 1.2.0 · 14 grudnia 2026
 
 ### English

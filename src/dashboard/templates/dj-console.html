@@ -76,7 +76,7 @@
             </div>
         </section>
 
-        <section class="dj-panel dj-transition" data-dj-block="transition" aria-labelledby="dj-transition-title">
+        <section class="dj-panel dj-transition is-expanded" data-dj-block="transition" aria-labelledby="dj-transition-title">
             <div class="dj-transition-controls">
                 <h2 class="dj-visually-hidden" id="dj-transition-title">{{ _('Smooth transition') }}</h2>
                 <label class="dj-switch">
@@ -88,12 +88,12 @@
                         aria-label="{{ _('Transition duration') }}" data-dj-part="duration" disabled>
                     <output data-dj-part="duration-value" aria-hidden="true">4 s</output>
                 </div>
-                <button type="button" class="dj-transition-now" data-dj-part="transition-now" aria-describedby="dj-transition-status" disabled hidden>{{ dj_icon('play_arrow') }} {{ _('Transition now') }}</button>
-                <button class="dj-icon-button dj-graph-toggle" type="button" data-dj-part="graph-toggle" aria-expanded="false"
+                <button type="button" class="dj-transition-now" data-dj-part="transition-now" aria-describedby="dj-transition-status" disabled>{{ dj_icon('play_arrow') }} {{ _('Transition now') }}</button>
+                <button class="dj-icon-button dj-graph-toggle" type="button" data-dj-part="graph-toggle" aria-expanded="true"
                     aria-controls="dj-transition-graph" aria-label="{{ _('Transition graph') }}" title="{{ _('Transition graph') }}">{{ dj_icon('show_chart') }}</button>
             </div>
             <p class="dj-transition-status" data-dj-part="transition-status" id="dj-transition-status" role="status"></p>
-            <div class="dj-transition-graph" id="dj-transition-graph" data-dj-part="graph" hidden>
+            <div class="dj-transition-graph" id="dj-transition-graph" data-dj-part="graph">
                 <div class="dj-graph-tracks">
                     <div class="dj-graph-track">
                         <img data-dj-part="current-cover" alt="" hidden>

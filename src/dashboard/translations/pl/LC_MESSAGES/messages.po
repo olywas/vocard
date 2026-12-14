@@ -1899,5 +1899,11 @@ msgstr "Dodaj kolejny utwór do kolejki."
 msgid "Queue a track with a fixed duration."
 msgstr "Dodaj do kolejki utwór o określonej długości."
 
+msgid "Play full tracks without an end marker to mix them."
+msgstr "Aby połączyć utwory, odtwórz je bez ustawionego czasu zakończenia."
+
+msgid "Shorten the overlap or queue a longer track."
+msgstr "Skróć czas nakładania albo dodaj dłuższy utwór do kolejki."
+
 msgid "Queue a track that starts from the beginning."
 msgstr "Dodaj do kolejki utwór odtwarzany od początku."

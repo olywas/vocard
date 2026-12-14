@@ -375,6 +375,38 @@ function makeTransitionDeck(messages = []) {
     return deck
 }
 
+test("crossfade eligibility matches clipped tracks, tempo, and live slider changes", () => {
+    const deck = makeTransitionDeck()
+    deck.update({}, "initPlayer")
+    assert.equal(deck.canTransition(), true)
+    const next = deck.player.queue[1]
+    next.isSeekable = false
+    assert.equal(deck.transitionReason(), "transitionFinite")
+    delete next.isSeekable
+    next.endMs = 45_000
+    assert.equal(deck.transitionReason(), "transitionClip")
+    deck.render()
+    assert.equal(deck.nodes["envelope-in"].attrs.d, "")
+    delete next.endMs
+    deck.receive({ op: "trackUpdate", playbackId: "one-1", trackId: "one", currentEndMs: 42_000 })
+    assert.equal(deck.transitionReason(), "transitionClip")
+    deck.receive({ op: "trackUpdate", playbackId: "one-1", trackId: "one", currentEndMs: 0 })
+    next.startMs = 200
+    assert.equal(deck.transitionReason(), "transitionOffset")
+    delete next.startMs
+    next.length = 12_020
+    deck.receive({ op: "updateFilter", playbackTempo: 1.5 })
+    assert.equal(deck.transitionReason(), "transitionShort")
+    deck.previewDuration = 7.99
+    assert.equal(deck.canTransition(), true)
+    deck.previewDuration = 8
+    next.length = 12_021
+    assert.equal(deck.canTransition(), true)
+    deck.nodes.graph.closest = () => ({ classList: { toggle() {} } })
+    deck.showGraph(false)
+    assert.ok(!deck.nodes["transition-now"].hidden)
+})
+
 test("the collapsed graph explains the empty queue and accepts automatic settings", () => {
     const messages = []
     const deck = makeTransitionDeck(messages)
@@ -478,6 +510,33 @@ test("the playhead advances between server updates and reduced motion stops fram
     deck.update({ active: true, phase: "mix", phaseDurationMs: 2000, elapsedMs: 1500 })
     assert.equal(graph.props["--dj-playhead"], "58.33%")
     assert.equal(frame, null)
+})
+
+test("a stale or stalled mix clock cannot silently advance the playhead", () => {
+    const deck = makeTransitionDeck()
+    let frame
+    const graph = deck.nodes.graph
+    graph.ownerDocument = { defaultView: {
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: cb => { frame = cb; return 1 },
+        cancelAnimationFrame: () => { frame = null },
+    } }
+    deck.update({}, "initPlayer")
+    deck.update({ active: true, phase: "mix", phaseDurationMs: 2000, elapsedMs: 500,
+        playbackId: "one-1", clockWindowMs: 450 })
+    const tick = frame
+    frame = null // requestAnimationFrame callbacks fire once
+    tick(13_000)
+    assert.equal(graph.props["--dj-playhead"], "49.17%")
+    assert.equal(frame, null)
+    deck.receiveClock({ playbackId: "one-1", elapsedMs: 800, stalled: true })
+    assert.equal(graph.props["--dj-playhead"], "46.67%")
+    assert.equal(frame, null)
+    deck.receiveClock({ playbackId: "stale", elapsedMs: 1600, stalled: false })
+    assert.equal(frame, null)
+    deck.receiveClock({ playbackId: "one-1", elapsedMs: 1000, stalled: false })
+    assert.equal(graph.props["--dj-playhead"], "50%")
+    assert.equal(typeof frame, "function")
 })
 
 test("server-selected target and outgoing track stay visible through the queue update", () => {

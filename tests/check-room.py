@@ -129,7 +129,7 @@ async def login(client, stack, code):
     state = replies["initPlayer"]
     assert state["guildId"] == GUILD and not state["tracks"]
     assert state["mixer"] == {"equalizer": [0] * 15, "speed": 1, "pitch": 1}
-    assert state["transition"] == {"enabled": False, "duration": 4, "active": False}
+    assert state["transition"] == {"enabled": False, "duration": 4, "active": False, "crossfade": True}
     assert state["isDj"] == (code == "test-only")
     return ws, stations
 
@@ -140,14 +140,14 @@ async def check_dj(sockets):
     await listener.send_json({"op": "updateFilter", "type": "mixer", "pitch": 1.5})
     await receive(listener, "errorMsg")
     levels = [0.12, 0.08] + [0] * 13
-    for action, fields in [
+    for sequence, (action, fields) in enumerate([
         ("mixer", {"equalizer": levels, "speed": 1.05}),
-        ("transition", {"enabled": True, "duration": 5}),
+        ("transition", {"enabled": True, "duration": 5.37}),
         ("resetEffects", {}),
         ("transition", {"enabled": False, "duration": 4}),
         ("reset", {}),
-    ]:
-        request_id = "dj-room-" + action + str(fields.get("duration", ""))
+    ], start=1):
+        request_id = f"dj-room-{sequence}"
         await dj.send_json({"op": "updateFilter", "type": action, "requestId": request_id, **fields})
         for observer in sockets:
             data = await receive(observer, "updateFilter")
@@ -156,7 +156,7 @@ async def check_dj(sockets):
             assert data["mixer"]["speed"] == (1.05 if action != "reset" else 1)
             assert data["mixer"]["pitch"] == 1
             if action == "transition":
-                assert data["transition"] == {**fields, "active": False}
+                assert data["transition"] == {**fields, "active": False, "crossfade": True}
     print("OK: DJ permissions, request IDs, mixer and transitions in both sessions")
 
 

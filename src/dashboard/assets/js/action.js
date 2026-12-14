@@ -94,6 +94,7 @@ function toggleQueueView(init = false) {
 
 function changePage(page, stack = false, removeAfterPop = true) {
     page = libraryPage(page, document.getElementById("main-page").dataset.state)
+    document.querySelector(".main-grid-container")?.classList.toggle("dj-open", page === "dj-page")
     if (page !== "dj-page") document.getElementById("dj-page")?.dispatchEvent(new Event("dj-leave"))
     const $backMainBtn = $(".back-page-btn")
     const $headerBtn = $(".header-btn")

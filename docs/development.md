@@ -39,6 +39,14 @@ Bot przekazuje stan początkowy i docelowy do `filters.pluginFilters.vocardFx`. 
 
 Podczas budowy obrazu `VocardFxCheck` sprawdza wyniki przetwarzania próbek, czas, pozycję i zachowanie po przewinięciu. Do odsłuchu na Discordzie sprawdź oba kierunki przejścia, szybką zmianę presetu oraz zakończenie utworu. Potwierdzenie polecenia w panelu oznacza przyjęcie ustawień. Czas dotarcia dźwięku do słuchacza zależy też od buforów i sieci.
 
+### Nakładanie utworów
+
+Lokalny węzeł ogłasza `crossfade` przez `/v4/vocard/capabilities`. Przy braku obsługi panel opisuje sekwencyjne wyciszenie i wejście. W automacie bot zaczyna przygotowanie następnego utworu na sekundę przed planowanym miksem. Przy ręcznym starcie czeka na gotowość źródła. Gdy w kolejce brakuje następnego utworu, nadal można zapisać ustawienia automatu.
+
+Wtyczka wykorzystuje bufor przygotowanego utworu B. Rozgrzewa dekoder A i enkoder wyjścia poprzednimi pakietami. Dla każdej próbki pozycji t od 0 do 1 stosuje wzmocnienia `cos(πt/2)` oraz `sin(πt/2)`, sumuje kanały i ogranicza wynik do zakresu PCM. Długość wynika z ustawienia i pozostałego czasu A przy bieżącym tempie. Zegar liczy przetworzone ramki 20 ms. Po miksie przejęcie B zachowuje jego odtwarzacz i pozycję. Kodowanie wspólnego wyjścia trwa do końca przejętego utworu lub następnej zmiany. W trybie natywnym utwory z markerem końca oraz B z przesuniętym startem są wykluczone.
+
+Podczas miksu bot odczytuje postęp co około 100 ms. Panel dostaje krótką korektę zegara co około 300 ms oraz po zatrzymaniu i wznowieniu. Wskaźnik może wyprzedzić ostatnie potwierdzenie o najwyżej 450 ms. Wykres przedstawia sterowanie głośnością w silniku. Bufor wysyłki, sieć i klient Discorda mogą opóźniać odsłuch. Test `VocardCrossfadeCheck` obejmuje sygnał, czas, zmianę tempa, przerwy strumieni i przekazanie odtwarzania.
+
 ## Publikacja
 
 Pisz tytuł każdego wydania w GitHub Releases po angielsku. W opisie wydania i w [historii zmian](../CHANGELOG.md) umieść najpierw sekcję **English**, a pod nią równoważną sekcję **Polski**. W obu językach podaj pełną listę zmian, ograniczenia i instrukcje aktualizacji. W obu sekcjach dołącz odnośniki do źródeł i właściwej dokumentacji dla danego wydania. Funkcje dostępne tylko lokalnie opisuj w podglądzie lokalnym.

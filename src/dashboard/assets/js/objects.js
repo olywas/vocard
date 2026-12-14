@@ -199,6 +199,15 @@ class Track {
     }
 }
 
+// Queue bounds set by /play live outside the encoded Lavalink track.
+function decodeQueueTrack(id, requester, bounds) {
+    const track = decode(id, requester);
+    if (bounds?.isSeekable === false) track.isSeekable = false;
+    if (bounds?.startMs > 0) track.startMs = bounds.startMs;
+    if (bounds?.endMs > 0) track.endMs = bounds.endMs;
+    return track;
+}
+
 class Bot {
     constructor(params) {
         this.avatar = params.botAvatar;
@@ -358,10 +367,7 @@ const methods = {
             ...(data.tracks
                 .map((track) => {
                     try {
-                        return decode(
-                            track?.trackId,
-                            player.users[track?.requesterId]
-                        );
+                        return decodeQueueTrack(track?.trackId, player.users[track?.requesterId], track);
                     } catch (error) {
                         console.error(
                             `Failed to decode track id ${track?.trackId}: ${error}`
@@ -443,9 +449,9 @@ const methods = {
 
     addTrack: function (player, data) {
         let tracks = data.tracks
-            .map((trackId) => {
+            .map((trackId, index) => {
                 try {
-                    return decode(trackId, player.users[data?.requesterId]);
+                    return decodeQueueTrack(trackId, player.users[data?.requesterId], data.trackBounds?.[index]);
                 } catch (error) {
                     console.error(
                         `Failed to decode track id ${trackId}: ${error}`
@@ -620,7 +626,7 @@ const methods = {
 
         const decodedTrack = (track) => {
             try {
-                return decode(track?.trackId, player.users[track?.requesterId]);
+                return decodeQueueTrack(track?.trackId, player.users[track?.requesterId], track);
             } catch (error) {
                 console.error(
                     `Failed to decode track id ${track?.trackId}: ${error}`
@@ -1130,6 +1136,10 @@ class Player {
     handleMessage(msg) {
         const data = JSON.parse(msg);
         const op = data.op;
+        if (op === "updateFilter" && data.type === "transitionClock") {
+            if (data.guildId === this.guildId) this.dj?.receiveClock(data);
+            return;
+        }
         const validMethods = Object.keys(methods);
 
         if (validMethods.includes(op)) {

@@ -15,6 +15,8 @@ RELEASE = os.getenv("VOCARD_RELEASE", "dev")
 VOLUME_INTERVAL = 0.6
 HANDOFF_TIMEOUT = 8
 CROSSFADE_POLL_INTERVAL = 0.1
+CROSSFADE_CLOCK_INTERVAL = 0.25
+CROSSFADE_CLOCK_WINDOW_MS = 450
 CROSSFADE_PREPARATION_LEAD = 1.0
 TRANSITION_FAILED = (
     "DJ_TRANSITION_FAILED ({0}): the audio transition could not finish. Check the player and try again."
@@ -39,6 +41,8 @@ class DjTransition:
         self.out_duration = 0
         self.phase_started = 0.0
         self.mix_duration_ms = 0
+        self.mix_elapsed_ms = 0
+        self.mix_stalled = False
         self.remote = None
         self.remote_requested = False
         self.deferred_end = None
@@ -52,8 +56,8 @@ class DjTransition:
         state = {"enabled": self.enabled, "duration": self.duration,
                  "active": self.phase is not None, "crossfade": self.crossfade}
         if self.phase in ("preparing", "mix"):
-            elapsed = round((monotonic() - self.phase_started) * 1000) if self.phase == "mix" else 0
-            state.update(phase=self.phase, elapsedMs=max(0, min(self.mix_duration_ms, elapsed)),
+            state.update(phase=self.phase, elapsedMs=self.mix_elapsed_ms, stalled=self.mix_stalled,
+                         clockWindowMs=CROSSFADE_CLOCK_WINDOW_MS,
                          phaseDurationMs=self.mix_duration_ms, playbackId=self.remote[2],
                          targetTrackId=self.target.track_id, targetQueuePosition=self.player.queue._position + 1)
             return state
@@ -172,6 +176,7 @@ class DjTransition:
             self.remote = (node, node._session_id, self.attempted_playback)
             self.phase = "preparing"
             self.mix_duration_ms = round(self.duration * 1000)
+            self.mix_elapsed_ms, self.mix_stalled = 0, False
             return
         self.phase = "out"
         self.phase_started = monotonic()
@@ -303,6 +308,7 @@ class DjTransition:
 
     async def _run_crossfade(self, *, manual):
         player, remote, target = self.player, self.remote, self.target
+        next_clock = 0.0
         notice = None if manual else asyncio.create_task(player.send_filter_state("transitionNow"))
         try:
             deadline = monotonic() + HANDOFF_TIMEOUT
@@ -355,14 +361,28 @@ class DjTransition:
                         if (type(elapsed) is not int or type(duration) is not int
                                 or not 1 <= duration <= 12_000 or not 0 <= elapsed <= duration):
                             raise ValueError("Invalid Lavalink crossfade clock")
-                        self.phase_started = monotonic() - elapsed / 1000
+                        now = monotonic()
+                        self.phase_started = now - elapsed / 1000
                         self.mix_duration_ms = duration
+                        stalled = self.phase == "mix" and elapsed == self.mix_elapsed_ms
+                        clock_changed = stalled != self.mix_stalled
+                        self.mix_elapsed_ms, self.mix_stalled = elapsed, stalled
                         if self.phase != "mix":
                             self.phase = "mix"
                             deadline = self.phase_started + duration / 1000 + HANDOFF_TIMEOUT
                             if notice and not notice.done():
                                 notice.cancel()
                             notice = asyncio.create_task(player.send_filter_state("transitionNow"))
+                            next_clock = now + CROSSFADE_CLOCK_INTERVAL
+                        elif (player.is_ipc_connected and notice.done() and
+                              (clock_changed or now >= next_clock)):
+                            # Reconcile the playhead without resending the queue, effects or track IDs.
+                            await asyncio.gather(notice, return_exceptions=True)
+                            notice = asyncio.create_task(player.send_ws({
+                                "op": "updateFilter", "type": "transitionClock", "playbackId": remote[2],
+                                "elapsedMs": elapsed, "stalled": stalled,
+                            }))
+                            next_clock = now + CROSSFADE_CLOCK_INTERVAL
                     elif phase != "preparing" or self.phase != "preparing":
                         raise ValueError("Invalid Lavalink crossfade phase")
                 await asyncio.sleep(CROSSFADE_POLL_INTERVAL)

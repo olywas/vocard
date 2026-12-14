@@ -71,7 +71,7 @@ const api = vm.runInNewContext(source + `
     ({ buildTrackRowHtml, buildTrackCardHtml, buildPlaylistCardHtml, buildPlaylistHtml, buildQueueTrackHtml, buildLyricHtml,
         DashboardSearch, searchTrackRow, members: Player.prototype.updateChannelMemberView, Track, CurrentArtistPortrait, ToastManager,
         getTracks: methods.getTracks, updatePlaylist: methods.updatePlaylist, rateLimited: methods.rateLimited,
-        initPlayerState: Player.prototype.init, decode,
+        initPlayerState: Player.prototype.init, decode, decodeQueueTrack,
         updateTime: Player.prototype.updateTime, trackUpdate: methods.trackUpdate, updatePause: methods.updatePause,
         initBot: methods.initBot, closeBot: methods.closeConnection, Player, Socket,
         selectBot: Player.prototype.updateSelectedBot, DashboardLibrary })`, context)
@@ -404,6 +404,12 @@ const encodedSpotify = (identifier, picture) => Buffer.concat([
 ]).toString("base64")
 const sent = []
 const portraitContainer = { hidden: true, children: [], replaceChildren(...children) { this.children = children } }
+const bounds = { startMs: 900, endMs: 3500, isSeekable: false }
+const clip = api.decodeQueueTrack(encodedSpotify(artistIdentifier), null, bounds)
+assert.equal(clip.startMs, 900)
+assert.equal(clip.endMs, 3500)
+assert.equal(clip.isSeekable, false)
+assert.equal(api.decodeQueueTrack(encodedSpotify(artistIdentifier)).startMs, undefined)
 const participant = { currentTrack: api.decode(encodedSpotify(artistIdentifier)), selectedBot: {}, send: msg => sent.push(msg) }
 const artistPortrait = new api.CurrentArtistPortrait(participant, portraitContainer)
 participant.artistPortrait = artistPortrait

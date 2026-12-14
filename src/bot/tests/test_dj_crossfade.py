@@ -38,7 +38,7 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
             if self.fail_get:
                 raise NodeException('source unavailable', status=409)
             if not self.complete.is_set():
-                return {'phase': 'mix', 'elapsedMs': 360, 'phaseDurationMs': self.duration_ms}
+                return {'phase': 'mix', 'elapsedMs': getattr(self, 'progress_ms', 360), 'phaseDurationMs': self.duration_ms}
             return {'phase': 'complete', 'positionMs': 2340}
 
         if self.lost_adoption and method == RequestMethod.GET:
@@ -126,6 +126,29 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
         }))
         self.assertTrue(any(query.endswith(f'/crossfade?playbackId={old}') for _, query, _ in self.commands))
         self.assertFalse(self.cancelled.is_set())
+
+    async def test_stalled_clock_is_broadcast_and_resumes_with_the_next_frame(self):
+        await self.enable_node()
+        _, second = await self.start_queue()
+        await self.change(type='transitionNow')
+        await self.wait_for(self.mixing)
+        def pulses():
+            return [call.args[0] for call in self.player._ipc_client.send.await_args_list
+                    if call.args[0].get('type') == 'transitionClock']
+        async with asyncio.timeout(1):
+            while not any(item.get('stalled') for item in pulses()):
+                await asyncio.sleep(.01)
+        frozen = (await self.state())['transition']
+        self.assertTrue(frozen['stalled'])
+        self.assertEqual(frozen['elapsedMs'], 360)
+        self.assertEqual(pulses()[-1]['playbackId'], self.player._playback_id)
+        self.progress_ms = 480
+        async with asyncio.timeout(1):
+            while pulses()[-1]['stalled']:
+                await asyncio.sleep(.01)
+        self.assertEqual(pulses()[-1]['elapsedMs'], 480)
+        self.complete.set()
+        await self.wait_for_current(second)
 
     async def test_changed_queue_target_cancels_the_mix_without_consuming_it(self):
         await self.enable_node()
