@@ -15,6 +15,7 @@ final class VocardCrossfadePcm implements AutoCloseable {
     private static final int RATE = DISCORD_OPUS.sampleRate;
     private static final int CHANNELS = DISCORD_OPUS.channelCount;
     private static final int SAMPLES = DISCORD_OPUS.chunkSampleCount;
+    private static final int RESTORE_SAMPLES = 3 * SAMPLES;
     private static final int PACKET_BYTES = VocardScratch.MAX_PACKET_BYTES;
 
     private final ByteBuffer packet = ByteBuffer.allocateDirect(PACKET_BYTES);
@@ -25,6 +26,10 @@ final class VocardCrossfadePcm implements AutoCloseable {
     private final OpusEncoder encoder;
     private OpusDecoder active;
     private OpusDecoder incoming;
+    private int restorePosition = RESTORE_SAMPLES;
+    private double restoreGain;
+    private boolean outgoingAvailable;
+    private boolean incomingAvailable;
 
     VocardCrossfadePcm() {
         active = new OpusDecoder(RATE, CHANNELS);
@@ -38,6 +43,9 @@ final class VocardCrossfadePcm implements AutoCloseable {
 
     void start() {
         incoming = new OpusDecoder(RATE, CHANNELS);
+        restorePosition = RESTORE_SAMPLES;
+        outgoingAvailable = true;
+        incomingAvailable = true;
     }
 
     void warm(byte[] data, int length) {
@@ -50,22 +58,28 @@ final class VocardCrossfadePcm implements AutoCloseable {
         if (outgoing != null) {
             decode(active, outgoing, first);
         }
-        decode(incoming, next, second);
+        if (next != null) {
+            decode(incoming, next, second);
+        }
         mixed.clear();
-        double start = elapsedMs * (RATE / 1000);
-        double fadeSamples = durationMs * (RATE / 1000);
+        boolean recoverOutgoing = outgoing != null && !outgoingAvailable;
+        boolean recoverIncoming = next != null && !incomingAvailable;
         for (int i = 0; i < SAMPLES; i++) {
-            double progress = Math.min(1, (start + i) / fadeSamples);
-            double angle = progress * Math.PI / 2;
-            double outGain = Math.cos(angle);
-            double inGain = Math.sin(angle);
+            double elapsed = next == null ? elapsedMs : elapsedMs + i / (RATE / 1000.0);
+            double angle = fadeAngle(elapsed, durationMs);
+            double recovery = (i + 1) / (double) SAMPLES;
+            double outGain = Math.cos(angle) * (recoverOutgoing ? recovery : 1);
+            double inGain = Math.sin(angle) * (recoverIncoming ? recovery : 1);
             for (int channel = 0; channel < CHANNELS; channel++) {
                 int sample = i * CHANNELS + channel;
                 double out = outgoing == null ? 0 : first.get(sample) * outGain;
-                double value = out + second.get(sample) * inGain;
+                double in = next == null ? 0 : second.get(sample) * inGain;
+                double value = out + in;
                 mixed.put((short) Math.round(Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value))));
             }
         }
+        outgoingAvailable = outgoing != null;
+        incomingAvailable = next != null;
         mixed.flip();
         encode(target, outgoing == null ? next : outgoing, mixed);
     }
@@ -75,12 +89,50 @@ final class VocardCrossfadePcm implements AutoCloseable {
             decode(active, outgoing, first);
         }
         decode(incoming, next, second);
+        if (!incomingAvailable) {
+            for (int i = 0; i < SAMPLES; i++) {
+                double gain = (i + 1) / (double) SAMPLES;
+                scaleSample(second, i, gain);
+            }
+        }
+        incomingAvailable = true;
         encode(target, outgoing == null ? next : outgoing, second);
     }
 
     void continueActive(MutableAudioFrame frame) {
         decode(active, frame, first);
+        if (restorePosition < RESTORE_SAMPLES) {
+            for (int i = 0; i < SAMPLES; i++) {
+                double gain = restoreGain + (1 - restoreGain) * ++restorePosition / RESTORE_SAMPLES;
+                scaleSample(first, i, gain);
+            }
+        }
         encode(frame, frame, first);
+    }
+
+    void restoreActive(int elapsedMs, int durationMs) {
+        restoreGain = Math.cos(fadeAngle(elapsedMs, durationMs));
+        restorePosition = 0;
+    }
+
+    void markMissing() {
+        outgoingAvailable = false;
+        incomingAvailable = false;
+    }
+
+    void markIncomingMissing() {
+        incomingAvailable = false;
+    }
+
+    private static void scaleSample(ShortBuffer pcm, int index, double gain) {
+        for (int channel = 0; channel < CHANNELS; channel++) {
+            int sample = index * CHANNELS + channel;
+            pcm.put(sample, (short) Math.round(pcm.get(sample) * gain));
+        }
+    }
+
+    private static double fadeAngle(double elapsedMs, int durationMs) {
+        return Math.min(1, elapsedMs / durationMs) * Math.PI / 2;
     }
 
     void adopt() {

@@ -528,11 +528,18 @@ public class TrackPrefetchPlugin {
                     return prepareCrossfade(id, observed, candidate, encoded, volume, durationMs, tempo);
                 }
                 if (current.outgoing != observed || !id.equals(current.playbackId) || current.requestedDurationMs != durationMs ||
-                    current.tempo != tempo ||
                     !Arrays.equals(current.encoded, encoded)) {
                     return crossfadeError(409, "CROSSFADE_BUSY");
                 }
-                if (current.started || current.warming || !current.isReady()) {
+                if (current.started) {
+                    return current.response();
+                }
+                if (tooShortForCrossfade(current.next.track, durationMs, tempo)) {
+                    failCrossfade("CROSSFADE_TRACK_TOO_SHORT", null);
+                    return crossfadeFailure.response();
+                }
+                current.tempo = tempo;
+                if (current.warming || !current.isReady()) {
                     return current.response();
                 }
                 if (crossfadeOutput != null) {
@@ -585,6 +592,7 @@ public class TrackPrefetchPlugin {
                 long remaining = current.outgoing.getDuration() - current.outgoing.getPosition();
                 double steps = Math.floor(Math.max(0, remaining) / (current.tempo * 10));
                 current.phaseDurationMs = (int) Math.max(10, Math.min(current.requestedDurationMs, steps * 10));
+                current.outgoingTimecode = current.outgoing.getPosition();
                 crossfadeOutput.start();
                 scratchOutput.reset();
                 current.started = true;
@@ -608,7 +616,7 @@ public class TrackPrefetchPlugin {
                 !DISCORD_OPUS.equals(manager.getConfiguration().getOutputFormat())) {
                 return crossfadeError(409, "CROSSFADE_PLAYBACK_UNAVAILABLE");
             }
-            if (candidate.getDuration() <= (durationMs + VocardCrossfadePcm.FRAME_MS) * Math.max(1, tempo)) {
+            if (tooShortForCrossfade(candidate, durationMs, tempo)) {
                 return crossfadeError(409, "CROSSFADE_TRACK_TOO_SHORT");
             }
             Preparation preparation = pending.get();
@@ -629,6 +637,10 @@ public class TrackPrefetchPlugin {
             crossfadeFailure = null;
             crossfade = new Crossfade(id, outgoing, local, preparation, encoded, durationMs, tempo);
             return crossfade.response();
+        }
+
+        private boolean tooShortForCrossfade(AudioTrack track, int durationMs, double tempo) {
+            return track.getDuration() <= (durationMs + VocardCrossfadePcm.FRAME_MS) * Math.max(1, tempo);
         }
 
         private synchronized ResponseEntity<?> crossfadeStatus(String id) {
@@ -678,6 +690,9 @@ public class TrackPrefetchPlugin {
             pending.compareAndSet(current.next, null);
             if (crossfadeOutput != null) {
                 crossfadeOutput.discardIncoming();
+                if (restoreEnd && current.started && !current.outgoingEnded) {
+                    crossfadeOutput.restoreActive(current.elapsedMs, current.phaseDurationMs);
+                }
             }
             if (restoreEnd && current.outgoingEnded) {
                 finishOutgoing(current.outgoing);
@@ -888,50 +903,23 @@ public class TrackPrefetchPlugin {
         }
 
         private boolean provideCrossfade(Crossfade current, MutableAudioFrame target) {
-            MutableAudioFrame outgoing = current.outgoingFrame;
-            boolean available = !current.outgoingEnded && current.outgoing.provide(outgoing);
-            if (available && outgoing.isTerminator()) {
-                current.outgoingEnded = true;
-                available = false;
-            }
-            if (!available && !current.outgoingEnded) {
-                return false;
-            }
-            if (available) {
-                current.outgoingTimecode = outgoing.getTimecode();
-            } else {
-                current.outgoingTimecode += VocardCrossfadePcm.FRAME_MS;
-            }
+            MutableAudioFrame outgoing = pollOutgoing(current);
             if (current.incomingEnded) {
                 return false;
             }
             try {
-                if (current.next.failure != null) {
+                if (current.next.failure != null && !current.complete()) {
                     failCrossfade("CROSSFADE_SOURCE_FAILED", current.next.failure);
-                } else if (current.next.track.provide(current.incomingFrame)) {
-                    if (current.incomingFrame.isTerminator()) {
-                        if (current.complete()) {
-                            current.incomingEnded = true;
-                            return false;
-                        }
-                        failCrossfade("CROSSFADE_SOURCE_ENDED", null);
-                    } else {
-                        MutableAudioFrame clock = available ? outgoing : null;
-                        if (current.complete()) {
-                            crossfadeOutput.continueIncoming(target, clock, current.incomingFrame);
-                        } else {
-                            crossfadeOutput.mix(target, clock, current.incomingFrame, current.elapsedMs, current.phaseDurationMs);
-                            current.elapsedMs = Math.min(current.phaseDurationMs, current.elapsedMs + VocardCrossfadePcm.FRAME_MS);
-                            if (current.complete()) {
-                                current.completed = System.nanoTime();
-                            }
-                        }
-                        target.setTimecode(current.outgoingTimecode);
-                        current.lastOutput = System.nanoTime();
-                        return true;
+                } else {
+                    MutableAudioFrame incoming = current.next.track.provide(current.incomingFrame) ? current.incomingFrame : null;
+                    if (incoming == null || !incoming.isTerminator()) {
+                        return renderCrossfade(current, target, outgoing, incoming);
                     }
-                } else if (current.complete()) {
-                    return false;
+                    if (current.complete()) {
+                        current.incomingEnded = true;
+                        return false;
+                    }
+                    failCrossfade("CROSSFADE_SOURCE_ENDED", null);
                 }
             } catch (RuntimeException | LinkageError problem) {
                 closeCrossfadeOutput();
@@ -939,7 +927,7 @@ public class TrackPrefetchPlugin {
                     failCrossfade("CROSSFADE_OUTPUT_FAILED", problem);
                 }
             }
-            if (available) {
+            if (outgoing != null) {
                 target.store(outgoing.getData(), 0, outgoing.getDataLength());
                 target.setFormat(outgoing.getFormat());
                 target.setVolume(outgoing.getVolume());
@@ -949,7 +937,46 @@ public class TrackPrefetchPlugin {
                     continueActiveOutput(target);
                 }
             }
-            return available;
+            return outgoing != null;
+        }
+
+        private MutableAudioFrame pollOutgoing(Crossfade current) {
+            if (current.outgoingEnded || !current.outgoing.provide(current.outgoingFrame)) {
+                return null;
+            }
+            if (current.outgoingFrame.isTerminator()) {
+                current.outgoingEnded = true;
+                return null;
+            }
+            return current.outgoingFrame;
+        }
+
+        private boolean renderCrossfade(Crossfade current, MutableAudioFrame target, MutableAudioFrame outgoing,
+                                        MutableAudioFrame incoming) {
+            if (current.complete()) {
+                if (incoming == null) {
+                    crossfadeOutput.markIncomingMissing();
+                    return false;
+                }
+                crossfadeOutput.continueIncoming(target, outgoing, incoming);
+            } else {
+                if (outgoing == null && incoming == null) {
+                    crossfadeOutput.markMissing();
+                    return false;
+                }
+                crossfadeOutput.mix(target, outgoing, incoming, current.elapsedMs, current.phaseDurationMs);
+                if (incoming != null) {
+                    current.elapsedMs = Math.min(current.phaseDurationMs, current.elapsedMs + VocardCrossfadePcm.FRAME_MS);
+                    current.lastOutput = System.nanoTime();
+                    if (current.complete()) {
+                        current.completed = current.lastOutput;
+                    }
+                }
+            }
+            long nextTimecode = current.outgoingTimecode + VocardCrossfadePcm.FRAME_MS;
+            current.outgoingTimecode = outgoing == null ? nextTimecode : Math.max(current.outgoingTimecode, outgoing.getTimecode());
+            target.setTimecode(current.outgoingTimecode);
+            return true;
         }
 
         private boolean canScratch(AudioTrack track) {
@@ -1088,7 +1115,7 @@ public class TrackPrefetchPlugin {
         final Preparation next;
         final byte[] encoded;
         final int requestedDurationMs;
-        final double tempo;
+        double tempo;
         final long created = System.nanoTime();
         final MutableAudioFrame outgoingFrame = new MutableAudioFrame(ByteBuffer.allocate(VocardScratch.MAX_PACKET_BYTES));
         final MutableAudioFrame incomingFrame = new MutableAudioFrame(ByteBuffer.allocate(VocardScratch.MAX_PACKET_BYTES));

@@ -34,6 +34,8 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import kotlinx.serialization.json.Json;
@@ -65,6 +67,15 @@ public final class VocardCrossfadeCheck {
         }
         try (var test = new Harness(source)) {
             adoptIncomingEnd(test);
+        }
+        try (var test = new Harness(source)) {
+            incomingContinuesWithoutOutgoing(test);
+        }
+        try (var test = new Harness(source)) {
+            outgoingHoldsItsGainWhileIncomingStalls(test);
+        }
+        try (var test = new Harness(source)) {
+            outgoingRecoversAfterIncomingTimesOut(test);
         }
         try (var test = new Harness(source)) {
             shortenToOutgoing(test);
@@ -187,7 +198,13 @@ public final class VocardCrossfadeCheck {
         require(test.post("b", 1000, "A", LOCAL, 5.1).getStatusCode().value() == 400, "Accepted invalid tempo");
         require(test.post("barely-b", 1000, "A", LOCAL, 2.0).getStatusCode().value() == 409,
             "B was too short at the requested tempo");
-        require(phase(test.post("b", 1000, "A", LOCAL, 2.0)).equals("preparing"), "Failed to prepare at tempo 2");
+        require(phase(test.post("barely-b", 1000, "A", LOCAL, 1.0)).equals("preparing"),
+            "B was not prepared at the original tempo");
+        var shortTrack = test.post("barely-b", 1000, "A", LOCAL, 2.0);
+        require(shortTrack.getStatusCode().value() == 409 && shortTrack.getBody() instanceof Map<?, ?> problem &&
+            "CROSSFADE_TRACK_TOO_SHORT".equals(problem.get("code")), "A tempo change skipped rechecking B's length");
+        require(test.delete("A").getStatusCode().value() == 204, "Failed to clear the rejected preparation");
+        require(phase(test.post("b", 1000, "A", LOCAL, 1.0)).equals("preparing"), "Failed to prepare at tempo 1");
         for (int i = 0; i < 10; i++) {
             test.provide();
         }
@@ -203,9 +220,83 @@ public final class VocardCrossfadeCheck {
         for (int i = 0; i < 25; i++) {
             test.provide();
         }
-        response = test.post("b", 1000, "A", LOCAL, 2.0);
+        response = test.post("b", 1000, "A", LOCAL, 1.5);
         require(phase(response).equals("complete") && number(response, "elapsedMs") == 500,
             "Mix time or POST retry did not retain the shortened length");
+    }
+
+    private static void incomingContinuesWithoutOutgoing(Harness test) throws Exception {
+        AudioTrack outgoing = test.start("gap-a");
+        test.begin("b", 1000);
+        try (var decoder = new Decode()) {
+            for (int i = 0; i < 55; i++) {
+                test.provide();
+                decoder.accept(test.frame.getData());
+            }
+            require(outgoing.getPosition() == 800, "The outgoing fixture did not stall at 800 ms");
+            require(phase(test.status()).equals("complete") && number(test.status(), "positionMs") == 1080,
+                "A stall stopped ready B before or after completion");
+            require(decoder.level(SECOND) > 8000 && decoder.level(FIRST) < 400,
+                "Audio fell back to the stalled outgoing track");
+            test.player.startTrack(test.track("b", "B"), false);
+            test.provide();
+            require(test.frame.getTimecode() == 1100, "B resumed from the wrong playhead");
+        }
+    }
+
+    private static void outgoingHoldsItsGainWhileIncomingStalls(Harness test) throws Exception {
+        test.start("a");
+        test.begin("gap-b", 1600);
+        try (var decoder = new Decode()) {
+            for (int i = 0; i < 55; i++) {
+                test.provide();
+                decoder.accept(test.frame.getData());
+            }
+            require(phase(test.status()).equals("mix") && number(test.status(), "elapsedMs") == 1000,
+                "The mix clock advanced during a gap in B");
+            double held = decoder.level(FIRST);
+            require(held > 4900 && held < 8100 && decoder.level(SECOND) < 500,
+                "A did not stay at approximately 56% gain during a gap in B: " + held);
+            CountDownLatch resumed = test.source.released("gap-b");
+            test.source.open("gap-b").countDown();
+            require(resumed.await(2, TimeUnit.SECONDS), "B did not resume after releasing the fixture");
+            for (int i = 0; i < 4; i++) {
+                test.provide();
+                decoder.accept(test.frame.getData());
+            }
+            require(number(test.status(), "elapsedMs") == 1080 && decoder.level(SECOND) > 8000 &&
+                Math.abs(decoder.level(FIRST) - held) < 1600, "Recovery did not resume the last gain envelope");
+        }
+    }
+
+    private static void outgoingRecoversAfterIncomingTimesOut(Harness test) throws Exception {
+        test.start("a");
+        test.begin("timeout-b", 1600);
+        try (var decoder = new Decode()) {
+            for (int i = 0; i < 55; i++) {
+                test.provide();
+                decoder.accept(test.frame.getData());
+            }
+            require(number(test.status(), "elapsedMs") == 1000, "The incoming timeout fixture did not stall");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            ResponseEntity<?> status;
+            do {
+                require(System.nanoTime() < deadline, "The incoming stall did not time out");
+                Thread.sleep(25);
+                status = test.status();
+            } while (status.getStatusCode().is2xxSuccessful());
+            require(status.getBody() instanceof Map<?, ?> problem && "CROSSFADE_OUTPUT_TIMEOUT".equals(problem.get("code")),
+                "The stall produced an unrelated error");
+            test.provide();
+            decoder.accept(test.frame.getData());
+            require(decoder.level(FIRST) < 9500, "Timeout jumped immediately to the full outgoing level");
+            for (int i = 0; i < 5; i++) {
+                test.provide();
+                decoder.accept(test.frame.getData());
+            }
+            require(decoder.level(FIRST) > 10500 && decoder.level(SECOND) < 500,
+                "The outgoing track did not recover to full level after the timeout");
+        }
     }
 
     private static Map<?, ?> body(ResponseEntity<?> response) {
@@ -318,6 +409,11 @@ public final class VocardCrossfadeCheck {
     private static final class Fixtures implements AudioSourceManager {
         final byte[][] first = packets(FIRST);
         final byte[][] second = packets(SECOND);
+        private final ConcurrentHashMap<String, CountDownLatch> gates = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<String, CountDownLatch> released = new ConcurrentHashMap<>();
+
+        CountDownLatch open(String id) { return gates.computeIfAbsent(id, key -> new CountDownLatch(1)); }
+        CountDownLatch released(String id) { return released.computeIfAbsent(id, key -> new CountDownLatch(1)); }
 
         AudioTrack track(String id) {
             int count = switch (id) {
@@ -343,9 +439,20 @@ public final class VocardCrossfadeCheck {
                     byte[][] data = info.identifier.endsWith("b") ? second : first;
                     executor.executeProcessingLoop(() -> {
                         int count = "near-end".equals(info.identifier) ? 20 : (int) (info.length / 20);
+                        int stallAt = switch (info.identifier) {
+                            case "gap-a" -> 41;
+                            case "gap-b", "timeout-b" -> 50;
+                            default -> -1;
+                        };
                         while (sequence < count) {
+                            if (sequence == stallAt) {
+                                open(info.identifier).await();
+                            }
                             executor.getAudioBuffer().consume(new ImmutableAudioFrame(sequence * 20L,
                                 data[sequence], 100, DISCORD_OPUS));
+                            if (sequence == stallAt) {
+                                released(info.identifier).countDown();
+                            }
                             sequence++;
                         }
                     }, seek -> sequence = (int) (seek / 20));
