@@ -74,6 +74,8 @@ SCOPES = {
     "default_controller": dict,
     "stage_announce_template": str
 }
+PANEL_EFFECT_ALTERNATIVES = {"nightcore": ("vaporwave",), "vaporwave": ("nightcore",),
+                             "rotation": ("8d",), "8d": ("rotation",)}
 
 
 @dataclass(frozen=True)
@@ -497,6 +499,12 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
     if not player.is_privileged(member):
         return _dj_error("DJ_PERMISSION_DENIED", "dj_required", member, reply)
 
+    fade_ms = 0
+    if action in ("add", "remove", "resetEffects"):
+        fade_ms = data.get("fadeMs", 0)
+        if type(fade_ms) is not int or not 0 <= fade_ms <= 3_000:
+            return _dj_error("DJ_CONTROL_FAILED", "effect_fade_invalid", member, reply)
+
     try:
         if action == "mixer":
             values = {key: data[key] for key in ("equalizer", "speed", "pitch") if key in data}
@@ -516,7 +524,7 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
             if reason := await player._dj_transition.start(member, reply, playback_id=data.get("playbackId")):
                 return _dj_error(f"DJ_TRANSITION_{reason.upper()}", reason, member, reply)
         elif action in ("reset", "resetEffects"):
-            await player.reset_filter(requester=member, reset_mixer=action == "reset", reply=reply)
+            await player.reset_filter(requester=member, reset_mixer=action == "reset", reply=reply, fade_ms=fade_ms)
         elif action == "add":
             tag = data.get("tag")
             factory = Filters.get_available_filters().get(tag) if isinstance(tag, str) else None
@@ -539,9 +547,13 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
                                for name, value in requested.items())):
                     return _dj_error("DJ_CONTROL_FAILED", "effect_values", member, reply)
                 effect = factory(**{aliases.get(name, name): value for name, value in requested.items()})
-            await player.add_filter(filter=effect, requester=member, replace=True, reply=reply)
+            elif tag == "distortion" and "fadeMs" in data and payload == {}:
+                # LavaDSP multiplies the trigonometric terms. The cosine and tangent terms below equal one.
+                effect = factory(sin_scale=0.99, cos_scale=0, tan_offset=1, tan_scale=0)
+            await player.add_filter(filter=effect, requester=member, replace=True, reply=reply, fade_ms=fade_ms,
+                                    replace_tags=PANEL_EFFECT_ALTERNATIVES.get(tag, ()))
         elif action == "remove" and isinstance(tag := data.get("tag"), str):
-            await player.remove_filter(filter_tag=tag, requester=member, reply=reply)
+            await player.remove_filter(filter_tag=tag, requester=member, reply=reply, fade_ms=fade_ms)
         else:
             return _dj_error("DJ_CONTROL_FAILED", "operation", member, reply)
     except Exception as error:

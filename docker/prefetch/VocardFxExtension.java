@@ -1,0 +1,231 @@
+package vocard.prefetch;
+
+import com.github.natanbc.lavadsp.distortion.DistortionPcmAudioFilter;
+import com.github.natanbc.lavadsp.karaoke.KaraokePcmAudioFilter;
+import com.github.natanbc.lavadsp.lowpass.LowPassPcmAudioFilter;
+import com.github.natanbc.lavadsp.rotation.RotationPcmAudioFilter;
+import com.github.natanbc.lavadsp.timescale.TimescalePcmAudioFilter;
+import com.github.natanbc.lavadsp.tremolo.TremoloPcmAudioFilter;
+import com.github.natanbc.lavadsp.vibrato.VibratoPcmAudioFilter;
+import com.sedmelluq.discord.lavaplayer.filter.FloatPcmAudioFilter;
+import com.sedmelluq.discord.lavaplayer.format.AudioDataFormat;
+import dev.arbjerg.lavalink.api.AudioFilterExtension;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Properties;
+import java.util.UUID;
+import kotlinx.serialization.json.JsonElement;
+import kotlinx.serialization.json.JsonObject;
+import kotlinx.serialization.json.JsonPrimitive;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import static kotlinx.serialization.json.JsonElementKt.getDoubleOrNull;
+import static kotlinx.serialization.json.JsonElementKt.getIntOrNull;
+
+@Component
+public final class VocardFxExtension implements AudioFilterExtension {
+    private static final Logger LOG = LoggerFactory.getLogger(VocardFxExtension.class);
+    private static final int MAX_DURATION_MS = 3_000;
+    private static final String VERSION = version();
+
+    @Override
+    public String getName() {
+        return "vocardFx";
+    }
+
+    @Override
+    public boolean isEnabled(JsonElement config) {
+        try {
+            return Transition.parse(config).enabled();
+        } catch (IllegalArgumentException invalid) {
+            LOG.warn("DJ_FX_CONFIG_INVALID id={} version={} component=vocardFx stage=validate field={}",
+                UUID.randomUUID(), VERSION, invalid.getMessage());
+            return false;
+        }
+    }
+
+    @Override
+    public FloatPcmAudioFilter build(JsonElement config, AudioDataFormat format, FloatPcmAudioFilter downstream) {
+        Transition transition;
+        try {
+            transition = Transition.parse(config);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        if (!transition.enabled()) {
+            return null;
+        }
+        int frames = Math.max(1, (int) ((long) transition.durationMs * format.sampleRate / 1_000));
+        return new VocardFxFilter(transition.from, transition.to, frames, format, downstream);
+    }
+
+    private static String version() {
+        var properties = new Properties();
+        try (var metadata = VocardFxExtension.class.getResourceAsStream("/lavalink-plugins/vocard-prefetch.properties")) {
+            if (metadata != null) {
+                properties.load(metadata);
+            }
+        } catch (IOException ignored) {
+            // Diagnostics remain available if the build metadata cannot be read.
+        }
+        return properties.getProperty("version", "dev");
+    }
+
+    private record Transition(int durationMs, Effects from, Effects to) {
+        static Transition parse(JsonElement config) {
+            if (!(config instanceof JsonObject payload)) {
+                throw new IllegalArgumentException("vocardFx");
+            }
+            JsonElement value = payload.get("durationMs");
+            Integer duration = value instanceof JsonPrimitive primitive && !primitive.isString()
+                ? getIntOrNull(primitive) : null;
+            if (duration == null || duration < 1 || duration > MAX_DURATION_MS) {
+                throw new IllegalArgumentException("durationMs");
+            }
+            return new Transition(duration, Effects.parse(payload.get("from"), "from"),
+                Effects.parse(payload.get("to"), "to"));
+        }
+
+        boolean enabled() {
+            return from.enabled() || to.enabled();
+        }
+    }
+
+    record Effects(Timescale timescale, List<FixedEffect> fixed) {
+        static Effects parse(JsonElement element, String endpoint) {
+            if (!(element instanceof JsonObject object)) {
+                throw new IllegalArgumentException(endpoint);
+            }
+            var timescale = Timescale.IDENTITY;
+            var fixed = new ArrayList<FixedEffect>();
+            // Build from downstream to upstream, as Lavalink's FilterChain does.
+            for (Kind kind : Kind.values()) {
+                JsonElement config = object.get(kind.key);
+                if (config == null) {
+                    continue;
+                }
+                if (!(config instanceof JsonObject fields)) {
+                    throw new IllegalArgumentException(kind.key);
+                }
+                if (kind == Kind.TIMESCALE) {
+                    timescale = new Timescale(
+                        setting(fields, "speed", 1, 0.05, 5),
+                        setting(fields, "pitch", 1, 0.05, 5),
+                        setting(fields, "rate", 1, 0.05, 5));
+                } else {
+                    FixedEffect effect = FixedEffect.parse(kind, fields);
+                    if (effect.enabled()) {
+                        fixed.add(effect);
+                    }
+                }
+            }
+            return new Effects(timescale, List.copyOf(fixed));
+        }
+
+        boolean enabled() {
+            return !timescale.equals(Timescale.IDENTITY) || !fixed.isEmpty();
+        }
+    }
+
+    enum Kind {
+        KARAOKE("karaoke"),
+        TIMESCALE("timescale"),
+        TREMOLO("tremolo"),
+        VIBRATO("vibrato"),
+        DISTORTION("distortion"),
+        ROTATION("rotation"),
+        LOW_PASS("lowPass");
+
+        final String key;
+
+        Kind(String key) {
+            this.key = key;
+        }
+    }
+
+    record Timescale(double speed, double pitch, double rate) {
+        static final Timescale IDENTITY = new Timescale(1, 1, 1);
+    }
+
+    record FixedEffect(Kind kind, List<Float> values) {
+        static FixedEffect parse(Kind kind, JsonObject fields) {
+            return new FixedEffect(kind, switch (kind) {
+                case KARAOKE -> List.of(
+                    setting(fields, "level", 1),
+                    setting(fields, "monoLevel", 1),
+                    setting(fields, "filterBand", 220),
+                    setting(fields, "filterWidth", 100));
+                case TREMOLO, VIBRATO -> List.of(
+                    (float) setting(fields, "frequency", 2, Float.MIN_NORMAL, kind == Kind.VIBRATO ? 14 : Float.MAX_VALUE),
+                    (float) setting(fields, "depth", 0.5, 0, 1));
+                case DISTORTION -> List.of(
+                    setting(fields, "sinOffset", 0),
+                    setting(fields, "sinScale", 1),
+                    setting(fields, "cosOffset", 0),
+                    setting(fields, "cosScale", 1),
+                    setting(fields, "tanOffset", 0),
+                    setting(fields, "tanScale", 1),
+                    setting(fields, "offset", 0),
+                    setting(fields, "scale", 1));
+                case ROTATION -> List.of(setting(fields, "rotationHz", 0));
+                case LOW_PASS -> List.of(setting(fields, "smoothing", 20));
+                case TIMESCALE -> throw new IllegalArgumentException(kind.key);
+            });
+        }
+
+        boolean enabled() {
+            return switch (kind) {
+                case KARAOKE -> true;
+                case TREMOLO, VIBRATO -> values.get(1) != 0;
+                case DISTORTION -> !values.equals(List.of(0f, 1f, 0f, 1f, 0f, 1f, 0f, 1f));
+                case ROTATION -> values.get(0) != 0;
+                case LOW_PASS -> values.get(0) > 1;
+                case TIMESCALE -> throw new IllegalArgumentException(kind.key);
+            };
+        }
+
+        FloatPcmAudioFilter build(AudioDataFormat format, FloatPcmAudioFilter downstream) {
+            return switch (kind) {
+                case KARAOKE -> new KaraokePcmAudioFilter(downstream, format.channelCount, format.sampleRate)
+                    .setLevel(values.get(0))
+                    .setMonoLevel(values.get(1))
+                    .setFilterBand(values.get(2))
+                    .setFilterWidth(values.get(3));
+                case TREMOLO -> new TremoloPcmAudioFilter(downstream, format.channelCount, format.sampleRate)
+                    .setFrequency(values.get(0)).setDepth(values.get(1));
+                case VIBRATO -> new VibratoPcmAudioFilter(downstream, format.channelCount, format.sampleRate)
+                    .setFrequency(values.get(0)).setDepth(values.get(1));
+                case DISTORTION -> new DistortionPcmAudioFilter(downstream, format.channelCount)
+                    .setSinOffset(values.get(0)).setSinScale(values.get(1))
+                    .setCosOffset(values.get(2)).setCosScale(values.get(3))
+                    .setTanOffset(values.get(4)).setTanScale(values.get(5))
+                    .setOffset(values.get(6)).setScale(values.get(7));
+                case ROTATION -> new RotationPcmAudioFilter(downstream, format.sampleRate)
+                    .setRotationSpeed(values.get(0));
+                case LOW_PASS -> new LowPassPcmAudioFilter(downstream, format.channelCount)
+                    .setSmoothing(values.get(0));
+                case TIMESCALE -> throw new IllegalArgumentException(kind.key);
+            };
+        }
+    }
+
+    private static float setting(JsonObject fields, String key, float defaultValue) {
+        return (float) setting(fields, key, defaultValue, -Float.MAX_VALUE, Float.MAX_VALUE);
+    }
+
+    private static double setting(JsonObject fields, String key, double defaultValue, double min, double max) {
+        JsonElement element = fields.get(key);
+        if (element == null) {
+            return defaultValue;
+        }
+        Double value = element instanceof JsonPrimitive primitive && !primitive.isString()
+            ? getDoubleOrNull(primitive) : null;
+        if (value == null || !Double.isFinite(value) || value < min || value > max) {
+            throw new IllegalArgumentException(key);
+        }
+        return value == 0 ? 0 : value;
+    }
+}

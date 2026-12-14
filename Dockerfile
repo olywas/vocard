@@ -20,8 +20,10 @@ RUN javac --release 17 -cp 'BOOT-INF/lib/*' -d telemetry-tool telemetry/PatchAud
     javac --release 17 -cp 'BOOT-INF/lib/*' -d BOOT-INF/classes telemetry/AudioTelemetry.java telemetry/NativeOpusTelemetry.java && \
     jar uf Lavalink.jar BOOT-INF/classes
 COPY docker/prefetch/ prefetch/
-RUN javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d plugin prefetch/TrackPrefetchPlugin.java && \
-    jar --create --file vocard-prefetch.jar -C plugin . -C prefetch lavalink-plugins
+RUN javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d plugin prefetch/*.java && \
+    jar --create --file vocard-prefetch.jar -C plugin . -C prefetch lavalink-plugins && \
+    javac --release 17 -cp 'vocard-prefetch.jar:BOOT-INF/lib/*' -d check prefetch/tests/VocardFxCheck.java && \
+    java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/lib/*' vocard.prefetch.VocardFxCheck
 
 # Only the build stage needs a compiler. Keep CPU feature dispatch portable.
 FROM buildpack-deps:bookworm@sha256:a6dc188ea7bceef80df11e8a750580c5cc9f4a9a05fa343365b26d8b48109eb3 AS opus-build

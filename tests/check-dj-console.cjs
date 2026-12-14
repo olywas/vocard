@@ -6,6 +6,8 @@ const vm = require("node:vm")
 const path = "src/dashboard/assets/js/dj-console.js"
 const source = fs.existsSync(path) ? fs.readFileSync(path, "utf8") : ""
 const playerSource = fs.readFileSync("src/dashboard/assets/js/objects.js", "utf8")
+const stored = new Map()
+let storageAvailable = true
 const timers = new Map()
 let timerId = 0
 const dj = vm.runInNewContext(source + "\n" + playerSource + `\n;({
@@ -22,6 +24,10 @@ const dj = vm.runInNewContext(source + "\n" + playerSource + `\n;({
     clearTimeout(id) { timers.delete(id) },
     msToReadableTime: position => `${position} ms`,
     localeTexts: { effects: { tags: {} } },
+    preferences: {
+        getItem: key => storageAvailable ? stored.get(key) ?? null : null,
+        setItem: (key, value) => { if (storageAvailable) stored.set(key, value) },
+    },
 })
 
 test("three knobs read and edit the same fifteen bands", () => {
@@ -412,6 +418,73 @@ test("an update from the legacy effects panel cannot confirm another action with
 test("the effects-off action preserves the manual mix", () => {
     assert.ok(dj.effectChange)
     assert.deepEqual({ ...dj.effectChange("none", false) }, { type: "resetEffects" })
+})
+
+function bindEffectControls(messages, user) {
+    const deck = makeDeck(messages)
+    const listeners = new Map()
+    const select = { value: "1000", addEventListener: (type, listener) => listeners.set(`select-${type}`, listener) }
+    deck.render = () => {}
+    deck.showIssue = () => {}
+    deck.page = { dataset: { djUser: user }, addEventListener: (type, listener) => listeners.set(type, listener) }
+    deck.bands = []
+    deck.knobs = []
+    const dummy = { addEventListener() {} }
+    deck.nodes = new Proxy({ "effect-fade-time": select }, { get: (nodes, key) => nodes[key] ?? dummy })
+    deck.bind()
+    return {
+        deck,
+        select,
+        change(value) {
+            select.value = value
+            listeners.get("select-change")?.({ target: select })
+        },
+        click(part, active = false) {
+            listeners.get("click")({ target: { closest: () => ({ dataset: part, getAttribute: () => String(active) }) } })
+        },
+    }
+}
+
+test("the DJ sends the chosen fade once for enabling, removing, and clearing effects", () => {
+    const messages = []
+    const { click, change, deck } = bindEffectControls(messages, "first-account")
+    try {
+        click({ djEffect: "vaporwave" })
+        assert.deepEqual(messages.map(({ type, tag, fadeMs }) => [type, tag, fadeMs]), [["add", "vaporwave", 1000]])
+        deck.writes.accept({ requestId: messages[0].requestId })
+        change("500")
+        click({ djEffect: "vaporwave" }, true)
+        deck.writes.accept({ requestId: messages[1].requestId })
+        change("0")
+        click({ djPart: "reset-effects" })
+        assert.deepEqual(messages.map(({ type, tag, fadeMs }) => [type, tag, fadeMs]), [
+            ["add", "vaporwave", 1000], ["remove", "vaporwave", 500], ["resetEffects", undefined, 0],
+        ])
+    } finally {
+        deck.writes.reset()
+    }
+})
+
+test("the fade preference is restored only for the same account", () => {
+    const first = bindEffectControls([], "saved-account")
+    first.change("3000")
+    assert.equal(bindEffectControls([], "saved-account").select.value, "3000")
+    assert.equal(bindEffectControls([], "other-account").select.value, "1000")
+})
+
+test("an unsaved fade still applies when the account storage is unavailable", () => {
+    const messages = []
+    storageAvailable = false
+    const { change, click, deck } = bindEffectControls(messages, "without-storage")
+    try {
+        change("2000")
+        click({ djEffect: "vaporwave" })
+        assert.equal(messages[0].fadeMs, 2000)
+        assert.equal(bindEffectControls([], "without-storage").select.value, "1000")
+    } finally {
+        deck.writes.reset()
+        storageAvailable = true
+    }
 })
 
 test("six effects are featured and the others keep their server order", () => {

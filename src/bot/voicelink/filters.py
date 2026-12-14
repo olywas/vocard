@@ -24,10 +24,58 @@ SOFTWARE.
 import collections
 from .exceptions import FilterInvalidArgument, FilterTagAlreadyInUse, FilterTagInvalid
 
+from dataclasses import dataclass
 from typing import (
     Dict,
     List
 )
+
+TIMESCALE_DEFAULTS = {"speed": 1, "pitch": 1, "rate": 1}
+_FLOAT_MAX = float.fromhex("0x1.fffffep127")
+_FLOAT_MIN_NORMAL = float.fromhex("0x1p-126")
+_FLOAT_RANGE = (-_FLOAT_MAX, _FLOAT_MAX)
+# Match the ranges of the Lavalink VocardFxExtension. The native filters accept other values.
+EFFECT_FADE_RANGES = {
+    "timescale": dict.fromkeys(TIMESCALE_DEFAULTS, (0.05, 5)),
+    "karaoke": dict.fromkeys(("level", "monoLevel", "filterBand", "filterWidth"), _FLOAT_RANGE),
+    "tremolo": {"frequency": (_FLOAT_MIN_NORMAL, _FLOAT_MAX), "depth": (0, 1)},
+    "vibrato": {"frequency": (_FLOAT_MIN_NORMAL, 14), "depth": (0, 1)},
+    "distortion": dict.fromkeys(("sinOffset", "sinScale", "cosOffset", "cosScale",
+                                 "tanOffset", "tanScale", "offset", "scale"), _FLOAT_RANGE),
+    "rotation": {"rotationHz": _FLOAT_RANGE},
+    "lowPass": {"smoothing": _FLOAT_RANGE},
+}
+
+
+def supports_effect_fade(effects):
+    for name, options in effects.items():
+        ranges = EFFECT_FADE_RANGES[name]
+        if not isinstance(options, dict) or any(
+            key not in ranges or type(value) not in (int, float) or not ranges[key][0] <= value <= ranges[key][1]
+            for key, value in options.items()
+        ):
+            return False
+    return True
+
+
+@dataclass(frozen=True)
+class TimescaleFade:
+    playback_id: str
+    started: float
+    duration_ms: int
+    before: dict
+    after: dict
+
+    def at(self, now):
+        elapsed_ms = max(0, (now - self.started) * 1_000)
+        remaining_ms = self.duration_ms - elapsed_ms
+        if remaining_ms <= 0:
+            return 0, self.after
+        t = elapsed_ms / self.duration_ms
+        mix = t * t * (3 - 2 * t)
+        current = {name: start + (self.after[name] - start) * mix for name, start in self.before.items()}
+        return max(1, round(remaining_ms)), current
+
 
 class Filter:
     """
@@ -111,7 +159,8 @@ class Filters:
         if self._speed != 1 or self._pitch != 1:
             payload.update(Timescale(speed=self._speed, pitch=self._pitch).payload)
         for filter in self._filters:
-            payload.update(filter.payload)
+            for name, value in filter.payload.items():
+                payload["lowPass" if name == "lowpass" else name] = value
         return payload
 
     def get_filters(self) -> List[Filter]:
@@ -280,7 +329,7 @@ class Karaoke(Filter):
             "monoLevel": [0, 5],
             "filterBand": [0, 500],
             "filterWidth": [0, 300]
-        }, tag=tag, level=level, mono_level=mono_level, filter_band=filter_band, filter_width=filter_width)
+        }, tag=tag, level=level, monoLevel=mono_level, filterBand=filter_band, filterWidth=filter_width)
 
     def __repr__(self):
         return (f"<Voicelink.KaraokeFilter tag={self.tag} payload={self.payload}")

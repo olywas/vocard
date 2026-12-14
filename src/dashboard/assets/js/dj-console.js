@@ -1,6 +1,7 @@
 const DJ_MIN_GAIN = -0.25;
 const DJ_MAX_GAIN = 1;
 const DJ_PRIMARY_EFFECTS = ["karaoke", "tremolo", "vibrato", "rotation", "nightcore", "vaporwave"];
+const DJ_EFFECT_FADE_TIMES = ["0", "500", "1000", "2000", "3000"];
 const DJ_EQ_PRESETS = {
     bass: [0.18, 0.21, 0.2, 0.15, 0.08, 0.03, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     voice: [-0.08, -0.06, -0.04, -0.02, 0, 0.03, 0.06, 0.09, 0.12, 0.14, 0.12, 0.09, 0.03, 0, 0],
@@ -211,6 +212,10 @@ class DjWrites {
         return this.pending?.type === type || this.queue.some(command => command.type === type);
     }
 
+    get effectChange() {
+        return [this.pending, ...this.queue].find(command => ["add", "remove", "resetEffects"].includes(command?.type));
+    }
+
     discard(type) {
         this.queue = this.queue.filter(command => command.type !== type);
         if (this.pending?.type === type) {
@@ -371,6 +376,11 @@ class DjConsole {
         this.writes.submit(type, fields);
     }
 
+    submitEffect(tag, active = false) {
+        const { type, ...fields } = djEffectChange(tag, active);
+        this.submit(type, { ...fields, fadeMs: this.effectFadeMs });
+    }
+
     bind() {
         const page = this.page;
         page.addEventListener("click", event => {
@@ -381,14 +391,13 @@ class DjConsole {
                 const value = this.mixerDraft.step(djField, Number(djStep));
                 this.submit("mixer", { [djField]: value });
             } else if (djEffect) {
-                const { type, ...fields } = djEffectChange(djEffect, button.getAttribute("aria-pressed") === "true");
-                this.submit(type, fields);
+                this.submitEffect(djEffect, button.getAttribute("aria-pressed") === "true");
             } else if (djPad !== undefined && this.canSeek) {
                 const position = this.cues.activate(Number(djPad), this.deckPosition);
                 if (position !== null) this.seek(position);
                 this.renderPads();
             } else if (djPart === "reset-effects") {
-                this.submit(djEffectChange("none").type);
+                this.submitEffect("none");
             } else if (djPart === "reset-eq") {
                 this.previewGain = null;
                 this.submit("mixer", { equalizer: Array(15).fill(0) });
@@ -448,7 +457,22 @@ class DjConsole {
             this.submit("transition", { enabled: this.transitionDraft.enabled, duration: Number(event.target.value) });
         });
 
+        this.bindEffectFade();
         this.bindDeck();
+    }
+
+    bindEffectFade() {
+        const select = this.nodes["effect-fade-time"];
+        const user = this.page.dataset?.djUser;
+        const key = user ? `vocard.dj.effectFade.${user}` : null;
+        const saved = key ? preferences.getItem(key) : null;
+        select.value = DJ_EFFECT_FADE_TIMES.includes(saved) ? saved : "1000";
+        this.effectFadeMs = Number(select.value);
+        select.addEventListener("change", () => {
+            if (!DJ_EFFECT_FADE_TIMES.includes(select.value)) return;
+            this.effectFadeMs = Number(select.value);
+            if (key) preferences.setItem(key, select.value);
+        });
     }
 
     bindDeck() {
@@ -508,6 +532,7 @@ class DjConsole {
         this.nodes["switch-mode"].setAttribute("aria-pressed", String(show));
         this.nodes.effects.hidden = show;
         this.nodes["effects-title"].hidden = show;
+        this.nodes["effects-fade"].hidden = show;
         this.nodes["reset-effects"].hidden = show;
         this.nodes["pads-panel"].hidden = !show;
         this.nodes["pads-title"].hidden = !show;
@@ -581,9 +606,9 @@ class DjConsole {
         const all = this.ready ? this.player.availableFilters.map(({ tag }) => tag) : DJ_PRIMARY_EFFECTS;
         const { primary, extra } = djEffectGroups(all);
         const active = this.player.filters;
-        const busy = ["add", "remove", "resetEffects"].some(type => this.writes.has(type));
-        this.renderEffectList(this.nodes.effects, primary, active, busy);
-        this.renderEffectList(this.nodes["effects-extra"], extra, active, busy);
+        const change = this.writes.effectChange;
+        this.renderEffectList(this.nodes.effects, primary, active, change);
+        this.renderEffectList(this.nodes["effects-extra"], extra, active, change);
         const more = this.nodes["effects-more"];
         const visible = Boolean(extra.length && !this.nodes.effects.hidden);
         const expanded = visible && Boolean(this.moreEffects);
@@ -595,10 +620,12 @@ class DjConsole {
         more.textContent = !expanded && activeCount ? `${label} (${activeCount})` : label;
         more.setAttribute("aria-label", activeCount ? `${more.textContent} · ${localeTexts.dj.effectsExtraActive}` : label);
         this.nodes["effects-extra"].hidden = !expanded;
-        this.nodes["reset-effects"].disabled = !this.canControl || !active.length || busy;
+        const reset = this.nodes["reset-effects"];
+        reset.disabled = !this.canControl || !active.length || Boolean(change);
+        reset.setAttribute("aria-busy", String(change?.type === "resetEffects"));
     }
 
-    renderEffectList(list, tags, active, busy) {
+    renderEffectList(list, tags, active, change) {
         const key = tags.join(";");
         if (list.dataset.filters !== key) {
             list.dataset.filters = key;
@@ -618,8 +645,11 @@ class DjConsole {
             }));
         }
         for (const button of list.children) {
-            button.setAttribute("aria-pressed", String(active.some(filter => filter.tag === button.dataset.djEffect)));
-            button.disabled = !this.canControl || busy;
+            const tag = button.dataset.djEffect;
+            const pressed = active.some(filter => filter.tag === tag);
+            button.setAttribute("aria-pressed", String(pressed));
+            button.setAttribute("aria-busy", String(change?.tag === tag || (pressed && change?.type === "resetEffects")));
+            button.disabled = !this.canControl || Boolean(change);
         }
     }
 

@@ -29,6 +29,14 @@ Opcjonalną parę kluczy Spotify dostają Lavalink i proces bota. Panel wysyła 
 
 Lokalny budżet IPC wynosi 500 punktów na użytkownika i odnawia się o 5 punktów na sekundę. Wyszukiwanie i rekomendacje kosztują po 5. Kod `IPC_REQUEST_RATE_LIMITED` wskazuje na limit lokalny, `SPOTIFY_IMPORT_RATE_LIMIT` na odpowiedź HTTP 429 podczas importu. Limity równoległych operacji pozostają niezależne.
 
+## Konsola DJ w podglądzie lokalnym
+
+Panel przesyła `fadeMs` w jednym komunikacie `updateFilter` przy dodaniu, usunięciu lub wyłączeniu efektów. Brak pola i wartość zero zachowują natychmiastową zmianę. Ustawienie czasu dotyczy kolejnych poleceń z tej przeglądarki. Dźwięk jest wspólny dla kanału.
+
+Bot przekazuje stan początkowy i docelowy do `filters.pluginFilters.vocardFx`. Rozszerzenie w pakiecie `vocard-prefetch.jar` przetwarza próbki przed kodowaniem. Przy Vaporwave i Nightcore stopniowo zmienia parametry tempa i wysokości dźwięku. Pozostałe efekty przechodzą między dwoma wariantami tego samego sygnału. Korektor pozostaje w Lavalinku. Dla źródła z przewijaniem działa dotychczasowe pojedyncze odświeżenie bufora, jeśli odtwarzacz potwierdzi bieżący utwór. Radio musi najpierw odtworzyć zbuforowane dane. Przy braku wtyczki bot wraca do zwykłej zmiany filtrów i zapisuje `AUDIO_EFFECT_FADE_UNAVAILABLE`.
+
+Podczas budowy obrazu `VocardFxCheck` sprawdza wyniki przetwarzania próbek, czas, pozycję i zachowanie po przewinięciu. Do odsłuchu na Discordzie sprawdź oba kierunki przejścia, szybką zmianę presetu oraz zakończenie utworu. Potwierdzenie polecenia w panelu oznacza przyjęcie ustawień. Czas dotarcia dźwięku do słuchacza zależy też od buforów i sieci.
+
 ## Publikacja
 
 Przy każdym wydaniu dodaj sekcje **Polski** i **English** w [historii zmian](../CHANGELOG.md) oraz w opisie wydania na GitHubie. W obu językach uwzględnij te same zmiany, ograniczenia i instrukcje aktualizacji. Funkcje dostępne tylko lokalnie trzymaj poza opisem stabilnego wydania.

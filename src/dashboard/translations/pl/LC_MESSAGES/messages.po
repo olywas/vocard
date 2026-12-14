@@ -1694,3 +1694,15 @@ msgstr "Mniej"
 
 msgid "Additional effects are active"
 msgstr "Dodatkowe efekty są włączone"
+
+msgid "Fade in and out"
+msgstr "Wejście i wyjście"
+
+msgid "Immediately"
+msgstr "Od razu"
+
+msgid "0.5 s"
+msgstr "0,5 s"
+
+msgid "Sets how gradually effects are turned on and off. Track transitions have their own duration."
+msgstr "Ustawia czas łagodnego włączania i wyłączania efektów. Przejścia między utworami mają osobne ustawienie czasu."

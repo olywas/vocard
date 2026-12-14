@@ -47,6 +47,17 @@
         <section class="dj-panel dj-effects" data-dj-block="effects" aria-labelledby="dj-effects-title">
             <div class="dj-panel-heading">
                 <h2 id="dj-effects-title"><span data-dj-part="effects-title">{{ _('Effects') }}</span><span data-dj-part="pads-title" hidden>{{ _('Cue points') }}</span></h2>
+                {% set effect_fade_hint = _('Sets how gradually effects are turned on and off. Track transitions have their own duration.') %}
+                <label class="dj-effects-fade" data-dj-part="effects-fade" title="{{ effect_fade_hint }}">
+                    <span>{{ _('Fade in and out') }}</span>
+                    <select data-dj-part="effect-fade-time" aria-description="{{ effect_fade_hint }}">
+                        <option value="0">{{ _('Immediately') }}</option>
+                        <option value="500">{{ _('0.5 s') }}</option>
+                        <option value="1000" selected>1 s</option>
+                        <option value="2000">2 s</option>
+                        <option value="3000">3 s</option>
+                    </select>
+                </label>
                 <div class="dj-panel-actions">
                     <button class="dj-icon-button" type="button" data-dj-part="switch-mode" aria-pressed="false"
                         aria-controls="dj-effects-panel dj-pads-panel" aria-label="{{ _('Cue points') }}" title="{{ _('Cue points') }}">{{ dj_icon('bookmark') }}</button>

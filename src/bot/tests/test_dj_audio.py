@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from voicelink import NodePool, Player, Track
+from voicelink import NodePool, Player, Timescale, Track
 from voicelink.exceptions import NodeException, VoicelinkException
 from voicelink.ipc.methods import initPlayer, updateFilter, updatePosition
 
@@ -58,6 +58,14 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         if data.get("encodedTrack", False) is None:
             self.pending.append(asyncio.create_task(self.end_track("stopped")))
         return {}
+
+    async def confirm_filters(self, method, query, data):
+        await self.node_request(method, query, data)
+        return {
+            "filters": data.get("filters", {}), "state": {"position": 12_000},
+            "track": {"userData": {"playbackId": self.player._playback_id},
+                      "info": {"isSeekable": True, "isStream": False, "length": 60_000}},
+        }
 
     async def end_track(self, reason, playback=None):
         await self.player._dispatch_event({
@@ -116,6 +124,274 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         })
         await self.change(type="reset")
         self.assertEqual(self.patches[-1]["filters"], {})
+
+    async def test_effect_edits_while_paused_set_final_values_without_scheduling_a_fade(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        await self.player.set_pause(True, self.member)
+        self.patches.clear()
+        await self.change(type="add", tag="vaporwave", fadeMs=3_000)
+        await self.change(type="remove", tag="vaporwave", fadeMs=3_000)
+        self.assertEqual([patch["filters"] for patch in self.patches if "filters" in patch], [
+            {"timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1}}, {},
+        ])
+        self.assertIsNone(self.player._timescale_fade)
+        self.assertTrue(self.player.is_paused)
+
+    async def test_karaoke_fade_preserves_the_filter_band_and_mono_settings(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        for expected in [dict(level=1, monoLevel=1, filterBand=220, filterWidth=100),
+                         dict(level=1, monoLevel=0.75, filterBand=180, filterWidth=80)]:
+            custom = {} if expected["monoLevel"] == 1 else {"payload": {"karaoke": expected}}
+            self.patches.clear()
+            self.assertIsNone(await self.change(type="add", tag="karaoke", fadeMs=500, **custom))
+            self.assertEqual(self.patches[0]["filters"]["pluginFilters"]["vocardFx"]["to"]["karaoke"], expected)
+
+    async def test_effect_fade_preserves_eq_and_refreshes_once_at_confirmed_position(self):
+        levels = [0.2] + [0] * 14
+        await self.change(type="mixer", equalizer=levels)
+        await self.change(type="add", tag="rotation")
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        self.patches.clear()
+
+        result = await self.change(type="add", tag="lowpass", fadeMs=3_000, requestId="fade-low")
+
+        self.assertIsNone(result)
+        self.assertEqual(self.patches, [{"filters": {
+            "equalizer": [{"band": i, "gain": gain} for i, gain in enumerate(levels)],
+            "pluginFilters": {"vocardFx": {"durationMs": 3_000,
+                "from": {"rotation": {"rotationHz": 5}},
+                "to": {"rotation": {"rotationHz": 5}, "lowPass": {"smoothing": 20}}}},
+        }}, {"position": 12_000}])
+        state = self.player._ipc_client.send.await_args.args[0]
+        self.assertEqual(state["requestId"], "fade-low")
+        self.assertEqual([effect["tag"] for effect in state["filters"]], ["rotation", "lowpass"])
+
+    async def test_effect_fade_switches_presets_and_resets_to_manual_values(self):
+        await self.change(type="mixer", speed=1.1, pitch=0.9)
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        nightcore = {"timescale": {"speed": 1.25, "pitch": 1.3, "rate": 1}}
+        vaporwave = {"timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1}}
+        manual = {"timescale": {"speed": 1.1, "pitch": 0.9, "rate": 1}}
+
+        for index, (action, start, end) in enumerate([
+            ({"type": "add", "tag": "nightcore"}, manual, nightcore),
+            ({"type": "add", "tag": "vaporwave"}, nightcore, vaporwave),
+            ({"type": "resetEffects"}, vaporwave, manual),
+        ]):
+            with self.subTest(action=action), patch("voicelink.player.monotonic", create=True, return_value=100 + index):
+                self.patches.clear()
+                self.assertIsNone(await self.change(**action, fadeMs=900))
+                self.assertEqual(self.patches, [{"filters": {"pluginFilters": {"vocardFx": {
+                    "durationMs": 900, "from": start, "to": end,
+                }}}}, {"position": 12_000}])
+                self.assertEqual(self.player._tempo, end["timescale"]["speed"])
+        self.assertEqual((await self.state())["filters"], [])
+
+    async def test_panel_timescale_presets_replace_each_other_and_restore_manual_values(self):
+        await self.change(type="mixer", speed=1.1, pitch=0.9)
+        await self.change(type="add", tag="rotation")
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+
+        for tag, speed in (("nightcore", 1.25), ("vaporwave", 0.8), ("nightcore", 1.25)):
+            with self.subTest(tag=tag):
+                self.assertIsNone(await self.change(type="add", tag=tag, fadeMs=900))
+                state = self.player._ipc_client.send.await_args.args[0]
+                self.assertEqual([effect["tag"] for effect in state["filters"]], ["rotation", tag])
+                self.assertEqual(state["mixer"]["speed"], speed)
+
+        self.assertIsNone(await self.change(type="remove", tag="nightcore", fadeMs=900))
+        state = self.player._ipc_client.send.await_args.args[0]
+        self.assertEqual([effect["tag"] for effect in state["filters"]], ["rotation"])
+        self.assertEqual((state["mixer"]["speed"], state["mixer"]["pitch"]), (1.1, 0.9))
+        self.assertEqual(self.patches[-2]["filters"]["pluginFilters"]["vocardFx"]["to"], {
+            "timescale": {"speed": 1.1, "pitch": 0.9, "rate": 1}, "rotation": {"rotationHz": 5},
+        })
+
+    async def test_panel_rotation_presets_replace_each_other(self):
+        await self.change(type="add", tag="rotation")
+        await self.change(type="add", tag="8d")
+        self.assertEqual([effect["tag"] for effect in (await self.state())["filters"]], ["8d"])
+        self.assertEqual(self.patches[-1]["filters"], {"rotation": {"rotationHz": 0.2}})
+        await self.change(type="add", tag="rotation")
+        self.assertEqual([effect["tag"] for effect in (await self.state())["filters"]], ["rotation"])
+        self.assertEqual(self.patches[-1]["filters"], {"rotation": {"rotationHz": 5}})
+        await self.change(type="remove", tag="rotation")
+        self.assertEqual((await self.state())["filters"], [])
+        self.assertEqual(self.patches[-1]["filters"], {})
+
+    async def test_panel_distortion_preset_is_used_with_fade_ms_and_no_manual_settings(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        defaults = {"sinOffset": 0, "sinScale": 1, "cosOffset": 0, "cosScale": 1,
+                    "tanOffset": 0, "tanScale": 1, "offset": 0, "scale": 1}
+        preset = {**defaults, "sinScale": 0.99, "cosScale": 0, "tanOffset": 1, "tanScale": 0}
+
+        self.assertIsNone(await self.change(type="add", tag="distortion", fadeMs=900))
+        self.assertEqual(self.patches[-2]["filters"]["pluginFilters"]["vocardFx"]["to"], {"distortion": preset})
+        for fields, expected in (
+            ({"fadeMs": 0}, preset),
+            ({"fadeMs": 0, "payload": {"distortion": {"sinScale": 0.95}}}, {**defaults, "sinScale": 0.95}),
+            ({}, defaults),
+        ):
+            with self.subTest(fields=fields):
+                self.assertIsNone(await self.change(type="add", tag="distortion", **fields))
+                self.assertEqual(self.patches[-2]["filters"], {"distortion": expected})
+
+    async def test_timescale_fade_starts_from_the_current_values_when_reversed(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+
+        with patch("voicelink.player.monotonic", create=True, return_value=100) as clock:
+            await self.change(type="add", tag="vaporwave", fadeMs=1_000)
+            clock.return_value = 100.25
+            self.assertIsNone(await self.change(type="remove", tag="vaporwave", fadeMs=1_000))
+
+        fade = self.patches[-2]["filters"]["pluginFilters"]["vocardFx"]
+        self.assertEqual(fade, {
+            "durationMs": 1_000, "from": {"timescale": {"speed": 0.96875, "pitch": 0.96875, "rate": 1}}, "to": {},
+        })
+
+    async def test_eq_edit_keeps_the_remaining_timescale_fade_and_explicit_zero_ends_it(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+
+        with patch("voicelink.player.monotonic", create=True, return_value=100) as clock:
+            await self.change(type="add", tag="nightcore", fadeMs=1_000)
+            clock.return_value = 100.25
+            levels = [0.2] + [0] * 14
+            self.assertIsNone(await self.change(type="mixer", equalizer=levels))
+            updated = self.patches[-2]["filters"]
+            clock.return_value = 100.5
+            self.assertIsNone(await self.change(type="add", tag="vaporwave", fadeMs=0))
+
+        equalizer = [{"band": i, "gain": gain} for i, gain in enumerate(levels)]
+        self.assertEqual(updated["equalizer"], equalizer)
+        self.assertEqual(updated["pluginFilters"]["vocardFx"], {
+            "durationMs": 750, "from": {"timescale": {"speed": 1.0390625, "pitch": 1.046875, "rate": 1}},
+            "to": {"timescale": {"speed": 1.25, "pitch": 1.3, "rate": 1}},
+        })
+        self.assertEqual(self.patches[-2]["filters"], {
+            "equalizer": equalizer, "timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1},
+        })
+
+    async def test_timescale_ramp_from_previous_play_is_not_used_for_new_track(self):
+        track, _ = await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+
+        with patch("voicelink.player.monotonic", create=True, return_value=100) as clock:
+            await self.change(type="add", tag="vaporwave", fadeMs=1_000)
+            clock.return_value = 100.25
+            await self.player.play(track)
+            self.assertIsNone(await self.change(type="add", tag="nightcore", fadeMs=800))
+
+        fade = self.patches[-2]["filters"]["pluginFilters"]["vocardFx"]
+        self.assertEqual(fade["from"], {"timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1}})
+
+    async def test_effect_fade_uses_native_filters_for_plugin_incompatible_values(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        tremolo = {"frequency": 0, "depth": 0.5}
+        vaporwave = {"speed": 0.8, "pitch": 0.8, "rate": 1}
+        tiny_timescale = {"speed": 0.01, "pitch": 1, "rate": 1}
+
+        self.assertIsNone(await self.change(type="add", tag="tremolo", fadeMs=900,
+                                           payload={"tremolo": {"frequency": 0}}))
+        self.assertEqual(self.patches[-2]["filters"], {"tremolo": tremolo})
+        self.assertIsNone(await self.change(type="add", tag="vaporwave", fadeMs=900))
+        self.assertEqual(self.patches[-2]["filters"], {"tremolo": tremolo, "timescale": vaporwave})
+        self.assertIsNone(await self.change(type="resetEffects", fadeMs=900))
+        self.assertEqual(self.patches[-2]["filters"], {})
+        await self.player.add_filter(Timescale(speed=0.01))
+        self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=900))
+        self.assertEqual(self.patches[-2]["filters"], {"timescale": tiny_timescale, "rotation": {"rotationHz": 5}})
+
+    async def test_effect_fade_removal_carries_the_target_filters_to_the_next_play_once(self):
+        await self.change(type="add", tag="tremolo")
+        await self.change(type="add", tag="rotation")
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        self.patches.clear()
+        tremolo = {"tremolo": {"frequency": 2.0, "depth": 0.5}}
+
+        self.assertIsNone(await self.change(type="remove", tag="rotation", fadeMs=700))
+        self.assertEqual(self.patches, [{"filters": {"pluginFilters": {"vocardFx": {
+            "durationMs": 700, "from": {**tremolo, "rotation": {"rotationHz": 5}}, "to": tremolo,
+        }}}}, {"position": 12_000}])
+        await self.player.play(self.track("replacement"))
+        self.assertEqual(self.patches[-1]["filters"], tremolo)
+        await self.player.play(self.track("fresh"))
+        self.assertNotIn("filters", self.patches[-1])
+
+    async def test_effect_fade_falls_back_when_the_node_omits_the_plugin_filter(self):
+        await self.start_queue(with_next=False)
+
+        async def unconfigured_node(method, query, data):
+            result = await self.confirm_filters(method, query, data)
+            result["filters"] = {key: value for key, value in result["filters"].items()
+                                 if key != "pluginFilters"}
+            return result
+
+        self.node.send.side_effect = unconfigured_node
+        self.patches.clear()
+        with self.assertLogs(__name__, logging.WARNING) as logs:
+            self.assertIsNone(await self.change(type="add", tag="vaporwave", fadeMs=900))
+
+        target = {"timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1}}
+        self.assertEqual(self.patches, [
+            {"filters": {"pluginFilters": {"vocardFx": {"durationMs": 900, "from": {}, "to": target}}}},
+            {"filters": target},
+            {"position": 12_000},
+        ])
+        self.assertRegex(logs.output[0], r"AUDIO_EFFECT_FADE_UNAVAILABLE id=[a-f0-9]{32} version=\S+")
+        self.assertEqual((await self.state())["mixer"]["speed"], 0.8)
+        await self.player.play(self.track("next-with-native-filters"))
+        self.assertNotIn("filters", self.patches[-1])
+
+    async def test_effect_fade_never_seeks_a_live_track(self):
+        await self.start_queue(live=True, with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        self.patches.clear()
+
+        self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=1_000))
+        self.assertEqual(self.patches, [{"filters": {"pluginFilters": {"vocardFx": {
+            "durationMs": 1_000, "from": {}, "to": {"rotation": {"rotationHz": 5}},
+        }}}}])
+
+    async def test_effect_fade_does_not_interrupt_an_unchanged_effect(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        await self.change(type="add", tag="rotation", fadeMs=1_000)
+        self.patches.clear()
+
+        self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=1_000))
+        self.assertEqual(self.patches, [])
+
+    async def test_effect_fade_is_ordinary_while_idle_or_when_duration_is_zero(self):
+        self.assertIsNone(await self.change(type="add", tag="lowpass", fadeMs=800))
+        self.assertEqual(self.patches[-1], {"filters": {"lowPass": {"smoothing": 20}}})
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        self.patches.clear()
+
+        self.assertIsNone(await self.change(type="remove", tag="lowpass", fadeMs=0))
+        self.assertEqual(self.patches, [{"filters": {}}, {"position": 12_000}])
+
+    async def test_effect_fade_rejects_invalid_durations_before_changing_audio(self):
+        for action in ({"type": "add", "tag": "rotation"},
+                       {"type": "remove", "tag": "rotation"}, {"type": "resetEffects"}):
+            for value in (True, None, "650", 0.5, -1, 3_001):
+                with self.subTest(action=action, value=value):
+                    with self.assertLogs("vocard.ipc_client", logging.WARNING) as logs:
+                        response = await self.change(**action, fadeMs=value, requestId="bad-fade")
+                    self.assertIn("DJ_CONTROL_FAILED", response["msg"])
+                    self.assertEqual(response["requestId"], "bad-fade")
+                    self.assertIn("reason=effect_fade_invalid", logs.output[0])
+        self.assertEqual(self.patches, [])
 
     async def test_invalid_controls_leave_playback_unchanged(self):
         for data in [
