@@ -67,8 +67,10 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
                 || !format.equals(prior.format)) {
             return;
         }
-        from = prior.retiredTimescale;
-        fromMix = prior.currentFixedMix();
+        if (!from.equals(to.timescale()) || !fromMix.equals(List.of(new WeightedEffects(1, to.fixed())))) {
+            from = prior.retiredTimescale;
+            fromMix = prior.currentFixedMix();
+        }
         var chains = new LinkedHashMap<List<FixedEffect>, FixedChain>();
         prior.beforeTimescale.takeChains(chains);
         if (prior.afterTimescale != null) {

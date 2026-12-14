@@ -22,7 +22,7 @@ from cogs.listeners import Listeners
 from cogs.settings import Settings
 from voicelink import Config, IPCClient, MongoDBHandler, Node, Player, Track, VoicelinkException
 from voicelink.enums import LoopType, RequestMethod, SearchType
-from voicelink.filters import Filters, Rotation
+from voicelink.filters import Filters, Rotation, Tremolo
 from voicelink.exceptions import DuplicateTrack, NodeNotAvailable
 from voicelink.ipc.methods import METHODS, addTracks, process_methods, updateVolume
 from voicelink.objects import Playlist
@@ -1002,8 +1002,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         await player.play(player.current)
         initial = player.send.await_args.kwargs["data"]
         self.assertEqual(initial["volume"], 37)
-        player._filters = Mock()
-        player._filters.get_all_payloads.return_value = {"tremolo": {"depth": 0.5, "frequency": 2}}
+        player._filters = Filters()
+        player._filters.add_filter(filter=Tremolo(depth=0.5, frequency=2))
         player._paused = True
         await player.play(player.current, start=1500, restore_state=True)
         recovered = player.send.await_args.kwargs["data"]

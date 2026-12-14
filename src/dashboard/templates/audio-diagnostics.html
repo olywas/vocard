@@ -73,6 +73,7 @@
                 ]) }}
             </div>
             <p class="desc">{{ _('UDP shows time without an increase in the container’s outgoing packet counter. It does not measure losses at the listener.') }}</p>
+            <p class="desc">{{ _('Gateway ping tracks bot commands. Voice ping tracks the voice connection. Neither measures when a listener hears the sound.') }}</p>
             <p class="desc">{{ _('Gaps indicate missing measurements. Both pings use the last reported latency and may update less often than once per second.') }}</p>
             <p class="desc">{{ _('Source reads cover recognized HTTP media streams. Reads and encoding include track preparation. Container transfer includes other traffic.') }}</p>
             <h4>{{ _('Recent audio events') }}</h4>
@@ -80,7 +81,32 @@
             <div id="audio-events" hidden></div>
             <details id="audio-more" class="audio-more">
                 <summary>{{ _('More measurements') }}</summary>
+                <p class="desc">{{ _('Sender timings show the longest intervals in each sample. They may refer to different frames. Joining the UDP queue does not confirm delivery.') }}</p>
                 <div class="audio-charts">
+                    {{ audio_chart("sender-clock", _('Voice sender timing'), "ms", [
+                        ("koe_poll_gap_ms", _('Longest gap between polls'), 1, false),
+                        ("koe_ready_to_next_poll_ms", _('Frame ready to next poll'), 1, false)
+                    ]) }}
+                    {{ audio_chart("sender-frame", _('Audio frame processing'), "ms", [
+                        ("koe_poll_to_provide_ms", _('Before reading a frame'), 1, false),
+                        ("koe_provide_ms", _('Reading the audio frame'), 1, false),
+                        ("koe_write_ms", _('Copying the frame'), 1, false),
+                        ("koe_ready_to_queue_ms", _('Ready frame to UDP queue'), 1, false)
+                    ]) }}
+                    {{ audio_chart("sender-wait", _('Blocked sender cycles'), "", [
+                        ("koe_queue_full_ticks", _('Full UDP queue'), 1, false),
+                        ("koe_transport_blocked_ticks", _('Waiting for transport'), 1, false),
+                        ("koe_dave_blocked_ticks", _('Waiting for DAVE encryption'), 1, false)
+                    ]) }}
+                    {{ audio_chart("sender-slots", _('Free slots in the UDP queue'), "", [
+                        ("koe_queue_remaining_min", _('Fewest free slots'), 1, true),
+                        ("koe_queue_remaining_max", _('Most free slots'), 1, false)
+                    ]) }}
+                    {{ audio_chart("sender-count", _('Sender activity per sample'), "", [
+                        ("koe_poll_ticks", _('Sender cycles'), 1, false),
+                        ("koe_udp_packets_queued", _('Packets queued'), 1, false),
+                        ("koe_udp_queue_rejected", _('Packets rejected'), 1, false)
+                    ]) }}
                     {{ audio_chart("voice-age", _('Voice connection reports'), "ms", [
                         ("voice_age_ms", _('Time since the last Lavalink ping report'), 1, false)
                     ]) }}

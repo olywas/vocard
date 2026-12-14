@@ -42,7 +42,8 @@ class VoiceAccessError(VoicelinkException):
 class NodeException(Exception):
     """Base exception for nodes."""
 
-    def __init__(self, *args, status: int | None = None):
+    def __init__(self, *args, status: int | None = None, reference: str | None = None):
+        self.reference = reference
         super().__init__(*args)
         self.status = status
 

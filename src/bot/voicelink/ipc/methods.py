@@ -21,7 +21,8 @@ from discord.ext import commands
 from pymongo.errors import DocumentTooLarge
 from voicelink import Player, Track, Playlist, NodePool, LoopType, Filters, Config, MongoDBHandler, LangHandler, LYRICS_PLATFORMS, VoicelinkException
 from voicelink.audio_sources import validate_track_source
-from voicelink.exceptions import NodeNotAvailable, NoNodesAvailable, VoiceAccessError
+from voicelink.exceptions import NodeException, NodeNotAvailable, NoNodesAvailable, VoiceAccessError
+from voicelink.enums import RequestMethod
 from voicelink.filters import MAX_EFFECT_FADE_MS
 from voicelink.panel_search import empty_artist_reply, panel_search
 from voicelink.poland_chart import PolandChart
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 
 IPC_CAPACITY = 500
 IPC_CREDITS_PER_SECOND = 5
+SCRATCH_COUNTER: OrderedDict[int, tuple[float, float]] = OrderedDict()
 RATELIMIT_COUNTER: OrderedDict[int, tuple[float, float]] = OrderedDict()
 # Let mixes retain the full per-listener burst without spending playback credits.
 RECOMMENDATION_RATELIMIT_COUNTER: OrderedDict[int, tuple[float, float]] = OrderedDict()
@@ -227,6 +229,7 @@ async def initPlayer(player: Player, member: Member, data: Dict) -> Dict:
         "isPlaying": player.is_playing,
         "isPaused": player.is_paused,
         "isDj": player.is_privileged(member, check_user_join=False),
+        "vinyl": getattr(getattr(player, "node", None), "_scratch_enabled", False) is True,
         "autoplay": player.settings.get("autoplay", False),
         "volume": player.volume,
         **player.filter_state(),
@@ -473,6 +476,12 @@ async def toggleAutoplay(player: Player, member: Member, data: Dict) -> Dict:
 DJ_ERRORS = {
     "DJ_PERMISSION_DENIED":
         "DJ_PERMISSION_DENIED ({0}): only the DJ or server admins can change these audio settings.",
+    "DJ_SCRATCH_BUSY":
+        "DJ_SCRATCH_BUSY ({0}) · Another record is being scratched. Try again in a moment.",
+    "DJ_SCRATCH_RENDER_FAILED":
+        "DJ_SCRATCH_RENDER_FAILED ({0}) · Scratch audio failed. Wait five seconds and try again.",
+    "DJ_SCRATCH_UNAVAILABLE":
+        "DJ_SCRATCH_UNAVAILABLE ({0}): scratch is unavailable. Play a seekable song and try again.",
     "DJ_MIXER_INVALID":
         "DJ_MIXER_INVALID ({0}): check the equalizer, tempo and pitch values and try again.",
     "DJ_TRANSITION_INVALID":
@@ -486,15 +495,55 @@ DJ_ERRORS = {
 }
 
 
-def _dj_error(code, reason, member, reply):
-    reference = uuid4().hex
-    IPC_LOGGER.warning("%s id=%s version=%s component=ipc op=updateFilter reason=%s",
-                       code, reference, os.getenv("VOCARD_RELEASE", "dev"), reason)
+def _dj_error(code, reason, member, reply, *, operation="updateFilter", reference=None):
+    reference = reference or uuid4().hex
+    IPC_LOGGER.warning(code + " id=%s version=%s component=ipc stage=audio op=%s reason=%s",
+                       reference, os.getenv("VOCARD_RELEASE", "dev"), operation, reason)
     return {**error_msg(DJ_ERRORS[code], reference, user_id=member.id, level="error"), **reply}
 
 
 def _dj_number(value, minimum, maximum):
     return type(value) in (int, float) and minimum <= value <= maximum
+
+
+async def updateScratch(player: Player, member: Member, data: Dict) -> Optional[Dict]:
+    """Apply the newest hand motion without waiting for a decoder or taking the playback lock."""
+    def unavailable(reason):
+        return _dj_error("DJ_SCRATCH_UNAVAILABLE", reason, member, {}, operation="updateScratch")
+
+    if not player.is_privileged(member):
+        return _dj_error("DJ_PERMISSION_DENIED", "dj_required", member, {}, operation="updateScratch")
+    rate, release, token = data.get("rate"), data.get("release"), data.get("playbackId")
+    if type(release) is not bool or not _dj_number(rate, -3, 3):
+        return unavailable("invalid_motion")
+    if not token or token != player._playback_id:
+        return unavailable("playback_changed")
+    track = player.current
+    node = player.node
+    if getattr(node, "_scratch_enabled", False) is not True:
+        return unavailable("scratch_disabled")
+    if not (track and track.is_seekable and not track.is_stream and player.is_playing
+            and node._available and node._session_id):
+        return unavailable("track_unavailable")
+    if not release and (player.is_paused or not player.volume or player._dj_transition.phase is not None):
+        return unavailable("inactive")
+    route = f"vocard/sessions/{node._session_id}/players/{player.guild.id}/scratch"
+    try:
+        async with asyncio.timeout(0.12):
+            await node.send(method=RequestMethod.POST, query=route, data={
+                "playbackId": token, "rate": 0 if release else rate, "release": release,
+            })
+    except NodeException as error:
+        if error.status == 429:
+            return _dj_error("DJ_SCRATCH_BUSY", "scratch_busy", member, {}, operation="updateScratch")
+        if error.status == 503 and error.reference:
+            return _dj_error("DJ_SCRATCH_RENDER_FAILED", "scratch_render", member, {},
+                             operation="updateScratch", reference=error.reference)
+        reason = {403: "scratch_local_required", 404: "scratch_missing",
+                  409: "scratch_not_ready"}.get(error.status, "NodeException")
+        return unavailable(reason)
+    except Exception as error:
+        return unavailable(type(error).__name__)
 
 
 async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[Dict]:
@@ -503,9 +552,9 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
     if not player.is_privileged(member):
         return _dj_error("DJ_PERMISSION_DENIED", "dj_required", member, reply)
 
-    fade_ms = 0
-    if action in ("add", "remove", "resetEffects"):
-        fade_ms = data.get("fadeMs", 0)
+    fade_ms = None
+    if action in ("add", "remove", "resetEffects") and "fadeMs" in data:
+        fade_ms = data["fadeMs"]
         if type(fade_ms) is not int or not 0 <= fade_ms <= MAX_EFFECT_FADE_MS:
             return _dj_error("DJ_CONTROL_FAILED", "effect_fade_invalid", member, reply)
 
@@ -555,7 +604,8 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
                 # LavaDSP multiplies the trigonometric terms. The cosine and tangent terms below equal one.
                 effect = factory(sin_scale=0.99, cos_scale=0, tan_offset=1, tan_scale=0)
             await player.add_filter(filter=effect, requester=member, replace=True, reply=reply, fade_ms=fade_ms,
-                                    replace_tags=PANEL_EFFECT_ALTERNATIVES.get(tag, ()))
+                                    replace_tags=PANEL_EFFECT_ALTERNATIVES.get(tag, ()),
+                                    panel_effect=fade_ms is not None)
         elif action == "remove" and isinstance(tag := data.get("tag"), str):
             await player.remove_filter(filter_tag=tag, requester=member, reply=reply, fade_ms=fade_ms)
         else:
@@ -965,6 +1015,7 @@ METHODS: Dict[str, Union[SystemMethod, PlayerMethod]] = {
     "updateVolume": PlayerMethod(updateVolume, credit=2),
     "updatePause": PlayerMethod(updatePause),
     "updatePosition": PlayerMethod(updatePosition),
+    "updateScratch": PlayerMethod(updateScratch, credit=0),
     "toggleAutoplay": PlayerMethod(toggleAutoplay),
     "updateFilter": PlayerMethod(updateFilter),
     "searchAndPlay": PlayerMethod(searchAndPlay, credit=5, auto_connect=True)
@@ -1396,6 +1447,19 @@ def _panel_retry_after_ms(user_id: int, cost: int, *, now: float, recommendation
     return 0
 
 
+def _take_scratch_tick(user_id, now):
+    # Independent of the search and playback budgets. Allow 25 Hz motion plus releases.
+    while SCRATCH_COUNTER and now - next(iter(SCRATCH_COUNTER.values()))[0] >= 1:
+        SCRATCH_COUNTER.popitem(last=False)
+    last, tokens = SCRATCH_COUNTER.get(user_id, (now, 6))
+    available = min(6, tokens + max(0, now - last) * 30)
+    if available < 1:
+        return False
+    SCRATCH_COUNTER[user_id] = (now, available - 1)
+    SCRATCH_COUNTER.move_to_end(user_id)
+    return True
+
+
 async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) -> None:
     if not isinstance(data, dict):
         return
@@ -1404,6 +1468,8 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
     if not method or (user_id := ipc_user_id(data)) is None:
         return
 
+    if op == "updateScratch" and not _take_scratch_tick(user_id, monotonic()):
+        return  # Drop stale motion instead of queueing commands. The renderer releases on silence.
     guild_id = Config().guild_id
     callback = data.get("callback")
     discovering = op == "initBot"
@@ -1450,7 +1516,9 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
             return
 
         unavailable_code = "IPC_MEMBER_UNAVAILABLE"
-        member = await get_ipc_member(guild, user_id, allow_missing=not discovering)
+        # Do not issue REST lookups at hand-motion frequency. The active voice member must be cached.
+        member = (guild.get_member(user_id) if op == "updateScratch"
+                  else await get_ipc_member(guild, user_id, allow_missing=not discovering))
         if member is None or member.bot:
             if discovering:
                 reason = "member_missing" if member is None else "member_is_bot"

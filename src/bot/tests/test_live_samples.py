@@ -68,3 +68,19 @@ class LiveSamples(unittest.TestCase):
         link.symlink_to(self.audio)
         with self.assertRaises(OSError):
             audio_live.read_samples(link, now_ms=self.start)
+
+    def test_sender_timings_share_the_frame_window_and_are_not_repeated(self):
+        metrics = {
+            "koe_queue_remaining_min": 0, "koe_queue_remaining_max": 15,
+            "koe_poll_ticks": 45, "koe_queue_full_ticks": 3, "koe_transport_blocked_ticks": 0,
+            "koe_dave_blocked_ticks": 1, "koe_udp_packets_queued": 42, "koe_udp_queue_rejected": 0,
+            "koe_poll_gap_ms": 180.255, "koe_poll_to_provide_ms": 0.1, "koe_provide_ms": 0.02,
+            "koe_write_ms": 0.004, "koe_ready_to_queue_ms": 3.987, "koe_ready_to_next_poll_ms": 175.235,
+        }
+        packet = {"schema": 1, "sampled_at_ms": self.start, "interval_ms": 1000, **metrics}
+        (self.jvm / "live.json").write_text(json.dumps(packet))
+        self.write(self.start)
+        self.write(self.start + 1000)
+        first, second = audio_live.read_samples(self.audio, now_ms=self.start + 1000)
+        self.assertEqual({name: first.get(name) for name in metrics}, metrics)
+        self.assertFalse(metrics.keys() & second.keys())

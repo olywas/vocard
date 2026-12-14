@@ -54,7 +54,8 @@ from . import events
 from .config import Config
 from .pool import Node, NodePool, sync_cadence
 from .objects import Track, Playlist
-from .filters import EFFECT_FADE_RANGES, TIMESCALE_DEFAULTS, EffectFade, Filter, Filters, supports_effect_fade
+from .filters import (EFFECT_FADE_RANGES, TIMESCALE_DEFAULTS, EffectFade, Filter, Filters, effect_filter_payload,
+                      supports_effect_fade)
 from .dj_transition import DjTransition
 from .enums import SearchType, LoopType, RequestMethod, TrackRecType
 from .events import VoicelinkEvent, TrackEndEvent, TrackStartEvent, TrackExceptionEvent
@@ -938,11 +939,14 @@ class Player(VoiceProtocol):
                 return self._current
             if restore_state:
                 data["paused"] = self._paused
+            steady_effects = None
             if restore_state or getattr(self, "_restore_filters_on_play", False):
-                data["filters"] = self.filters.get_all_payloads()
+                filters = self.filters.get_all_payloads()
+                steady_effects = self.filters.steady_effect_payload(filters)
+                data["filters"] = steady_effects or filters
             data["volume"] = await transition.volume_for_play(track, restore_state=restore_state) if transition else self.volume
             try:
-                await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
+                result = await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
             except Exception:
                 if transition:
                     transition.schedule()
@@ -958,6 +962,13 @@ class Player(VoiceProtocol):
             if transition:
                 transition.played(data["volume"])
             sync_cadence(self._node)
+            if steady_effects and not self._effect_filter_acknowledged(result):
+                self._log_effect_filter_unavailable()
+                try:
+                    await self.send(method=RequestMethod.PATCH, data={"filters": filters})
+                except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError) as error:
+                    self._logger.warning("AUDIO_EFFECT_RESTORE_FAILED id=%s version=%s component=player error=%s",
+                                         uuid4().hex, RELEASE, type(error).__name__)
         source = track.source if track.source in AUDIO_REPORT_SOURCES else "other"
         self._logger.info("AUDIO_PLAYBACK_START version=%s component=player playback=%s source=%s live=%s volume=%s restored=%s",
                           RELEASE, playback, source, track.is_stream, self.volume, restore_state)
@@ -1232,37 +1243,47 @@ class Player(VoiceProtocol):
         fx = {"durationMs": fade_ms, "from": before, "to": after}
         if source_mix != single_source:
             fx["fromMix"] = [{"effects": effects, "weight": weight} for effects, weight in source_mix]
-        payload = {name: value for name, value in filters.items() if name not in EFFECT_FADE_RANGES}
-        payload["pluginFilters"] = {**payload.get("pluginFilters", {}), "vocardFx": fx}
-        return payload, EffectFade(playback, now, fade_ms, start, end, source_mix, fixed_after)
+        return effect_filter_payload(filters, fx), EffectFade(playback, now, fade_ms, start, end, source_mix, fixed_after)
 
-    async def _apply_filters(self, change, fast_apply, *, fade_ms=0, continue_fade=False):
+    @staticmethod
+    def _effect_filter_acknowledged(response):
+        match response:
+            case {"filters": {"pluginFilters": {"vocardFx": dict()}}}:
+                return True
+        return False
+
+    def _log_effect_filter_unavailable(self):
+        self._logger.warning("AUDIO_EFFECT_FADE_UNAVAILABLE id=%s version=%s component=player reason=plugin_missing",
+                             uuid4().hex, RELEASE)
+
+    async def _apply_filters(self, change, fast_apply, *, fade_ms=None, continue_fade=False):
         async with self._play_lock:
             candidate = self._filters.copy()
             change(candidate)
             node, track, playback = self._node, self._current, self._playback_id
             previous_position = self.position
             filters = candidate.get_all_payloads()
+            steady_effects = candidate.steady_effect_payload(filters)
             fade_payload = effect_fade = None
             # A paused player has no audible timeline for an effect transition.
             if (fade_ms or continue_fade) and fast_apply and playback and self.is_playing and not self.is_paused:
                 previous = self._filters.get_all_payloads()
-                if fade_ms and previous == filters:
+                if (fade_ms and previous == filters
+                        and steady_effects == self._filters.steady_effect_payload(previous)):
                     self._filters = candidate
                     return
                 fade_payload, effect_fade = self._effect_fade(previous, filters, playback, fade_ms, continue_fade)
-            result = await self.send(method=RequestMethod.PATCH, data={"filters": fade_payload or filters})
-            self._restore_filters_on_play = fade_payload is not None
+            plugin_filters = fade_payload or steady_effects
+            result = await self.send(method=RequestMethod.PATCH, data={"filters": plugin_filters or filters})
+            self._restore_filters_on_play = False
             self._active_effect_fade = None
-            if fade_payload is not None:
-                match result:
-                    case {"filters": {"pluginFilters": {"vocardFx": dict()}}}:
-                        self._active_effect_fade = effect_fade
-                    case _:
-                        self._logger.warning("AUDIO_EFFECT_FADE_UNAVAILABLE id=%s version=%s component=player reason=plugin_missing",
-                                             uuid4().hex, RELEASE)
-                        result = await self.send(method=RequestMethod.PATCH, data={"filters": filters})
-                        self._restore_filters_on_play = False
+            if plugin_filters is not None:
+                if self._effect_filter_acknowledged(result):
+                    self._active_effect_fade = effect_fade
+                    self._restore_filters_on_play = effect_fade is not None
+                else:
+                    self._log_effect_filter_unavailable()
+                    result = await self.send(method=RequestMethod.PATCH, data={"filters": filters})
             self._filters = candidate
             timescale = filters.get("timescale", {})
             tempo = timescale.get("speed", 1) * timescale.get("rate", 1)
@@ -1306,13 +1327,13 @@ class Player(VoiceProtocol):
         await self.send_filter_state("mixer", requester, reply=reply)
 
     async def add_filter(self, filter: Filter, requester: Member = None, fast_apply: bool = True,
-                         *, replace=False, reply=None, fade_ms=0, replace_tags=()) -> Filters:
+                         *, replace=False, reply=None, fade_ms=None, replace_tags=(), panel_effect=False) -> Filters:
         def change(filters):
             tags_to_remove = (filter.tag, *replace_tags) if replace else replace_tags
             for tag in tags_to_remove:
                 if filters.has_filter(filter_tag=tag):
                     filters.remove_filter(filter_tag=tag)
-            filters.add_filter(filter=filter)
+            filters.add_filter(filter=filter, panel_effect=panel_effect)
 
         try:
             await self._apply_filters(change, fast_apply, fade_ms=fade_ms)
@@ -1339,13 +1360,13 @@ class Player(VoiceProtocol):
             }, requester)
 
     async def remove_filter(self, filter_tag: str, requester: Member = None, fast_apply: bool = True,
-                            *, reply=None, fade_ms=0) -> Filters:
+                            *, reply=None, fade_ms=None) -> Filters:
         await self._apply_filters(lambda filters: filters.remove_filter(filter_tag=filter_tag), fast_apply, fade_ms=fade_ms)
         await self.send_filter_state("remove", requester, filter={"tag": filter_tag}, reply=reply)
         return self._filters
 
     async def reset_filter(self, *, requester: Member = None, fast_apply: bool = True,
-                           reset_mixer=True, reply=None, fade_ms=0) -> None:
+                           reset_mixer=True, reply=None, fade_ms=None) -> None:
         await self._apply_filters(lambda filters: filters.reset_filters(reset_mixer=reset_mixer), fast_apply, fade_ms=fade_ms)
         await self.send_filter_state("reset" if reset_mixer else "resetEffects", requester, reply=reply)
 

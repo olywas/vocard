@@ -316,3 +316,12 @@ test("reconnecting backfills chart samples and ignores messages from the closed 
     assert.equal(ui.get("error").hidden, true)
     assert.deepEqual(Array.from(ui.plots[0].data.datasets[0].data, p => p.y), [3, 253, 25])
 })
+
+test("sender charts map every measured Koe field once and explain both ping paths", () => {
+    const html = fs.readFileSync("src/dashboard/templates/audio-diagnostics.html", "utf8")
+    const fields = fs.readFileSync("src/bot/audio_live.py", "utf8").match(/'koe_\w+'/g)
+    const details = html.split('id="audio-more"')[1].split('</details>')[0]
+    assert.equal(fields.length, 14)
+    for (const field of fields) assert.equal(details.split('"' + field.slice(1, -1) + '"').length, 2, field)
+    assert.match(html, /Neither measures when a listener hears the sound/)
+})

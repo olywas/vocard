@@ -44,6 +44,8 @@ public final class VocardFxCheck {
         checkStatefulHotSwap(extension, "rotation", "{\"rotation\":{\"rotationHz\":1}}", false);
         checkStatefulHotSwap(extension, "vibrato", "{\"vibrato\":{\"frequency\":3,\"depth\":0.8}}", true);
         checkStatefulHotSwap(extension, "low-pass", "{\"lowPass\":{\"smoothing\":20}}", true);
+        checkSteadyPresetHotSwap(extension);
+        checkImmediatePresetHasNoRamp(extension);
         checkHotSwapUsesProcessedFrames(extension);
         checkHotSwapUsesActualTimescale(extension);
         checkDspHistoryDoesNotCrossPipelines(extension);
@@ -175,6 +177,39 @@ public final class VocardFxCheck {
             test.change(transition(1_000, wet, DRY));
             constant(test.pipeline, 20);
             closeTo(output.left[boundary], 0.3916, 0.00005, "An interrupted ramp must use processed PCM");
+        } finally {
+            test.pipeline.close();
+        }
+    }
+
+    private static void checkSteadyPresetHotSwap(AudioFilterExtension extension) throws Exception {
+        String wet = "{\"tremolo\":{\"frequency\":0.5,\"depth\":1}}";
+        var output = new Signal();
+        var test = new HotSwap(extension, transition(1, wet, wet), output);
+        try {
+            constant(test.pipeline, RATE / 2);
+            closeTo(output.left[0], 0.2, 0.00005, "An immediate preset must be fully active on the first frame");
+            test.change(transition(1_000, wet, DRY));
+            constant(test.pipeline, 20);
+            closeTo(output.left[RATE / 2], 0.4, 0.00005, "Fading a steady preset restarted tremolo phase");
+            test.change(transition(1, wet, wet));
+            constant(test.pipeline, 20);
+            closeTo(output.left[RATE / 2 + 20], 0.4, 0.0005, "Immediate re-enable should keep the tremolo phase");
+        } finally {
+            test.pipeline.close();
+        }
+    }
+
+    private static void checkImmediatePresetHasNoRamp(AudioFilterExtension extension) throws Exception {
+        String wet = "{\"distortion\":{\"offset\":0.1,\"scale\":0}}";
+        var output = new Signal();
+        var test = new HotSwap(extension, transition(1_000, DRY, wet), output);
+        int boundary = RATE / 10;
+        try {
+            constant(test.pipeline, boundary);
+            test.change(transition(1, wet, wet));
+            constant(test.pipeline, 20);
+            closeTo(output.left[boundary], 0.1, 0.00005, "A stationary preset resumed the old ramp on its first frame");
         } finally {
             test.pipeline.close();
         }

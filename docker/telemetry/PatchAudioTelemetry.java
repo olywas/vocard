@@ -7,6 +7,7 @@ import java.util.zip.ZipFile;
 import org.springframework.asm.ClassReader;
 import org.springframework.asm.ClassVisitor;
 import org.springframework.asm.ClassWriter;
+import org.springframework.asm.Label;
 import org.springframework.asm.MethodVisitor;
 import org.springframework.asm.Opcodes;
 
@@ -27,12 +28,33 @@ public final class PatchAudioTelemetry implements Opcodes {
     private static final String BYTE_BUFFER = "Ljava/nio/ByteBuffer;";
     private static final String AUDIO_TELEMETRY = "vocard/telemetry/AudioTelemetry";
     private static final String SOURCE_BUFFER = AUDIO_TELEMETRY + "$SourceBuffer";
+    private static final String KOE = "moe/kyokobot/koe/poller/";
+    private static final String FRAME_POLLER = KOE + "AbstractFramePoller";
+    private static final String OPUS_POLLER = KOE + "AbstractOpusFramePoller";
+    private static final String UDP_POLLER = KOE + "udpqueue/UdpQueueOpusFramePoller";
+    private static final String UDP_WRAPPER = KOE + "udpqueue/QueueManagerPool$UdpQueueWrapper";
+    private static final String OBSERVE_POLL = "vocardObservePoll";
+    private static final String FIRST_POLL = "vocardScheduleFirstPoll";
+    private static final String LAST_POLL = "vocardLastPollNs";
+    private static final String LAST_READY = "vocardLastKoeReadyNs";
 
     private record Hook(String method, String methodDescriptor, String owner, String call,
-                        String descriptor, String targetOwner, String target, String targetDescriptor) {
+                        String descriptor, String targetOwner, String target, String targetDescriptor,
+                        boolean observeResult) {
+        Hook(String method, String methodDescriptor, String owner, String call, String descriptor,
+             String targetOwner, String target, String targetDescriptor) {
+            this(method, methodDescriptor, owner, call, descriptor, targetOwner, target, targetDescriptor, false);
+        }
+
         Hook(String method, String methodDescriptor, String owner, String call,
              String descriptor, String target, String targetDescriptor) {
             this(method, methodDescriptor, owner, call, descriptor, AUDIO_TELEMETRY, target, targetDescriptor);
+        }
+
+        static Hook observe(String method, String methodDescriptor, String owner, String call, String descriptor,
+                            String target, String targetDescriptor) {
+            return new Hook(method, methodDescriptor, owner, call, descriptor,
+                AUDIO_TELEMETRY, target, targetDescriptor, true);
         }
     }
 
@@ -65,6 +87,24 @@ public final class PatchAudioTelemetry implements Opcodes {
                     "org/apache/http/HttpEntity", "getContent", stream, "openSource",
                     receiver("org/apache/http/HttpEntity", stream))));
         }
+        Path libraries = Path.of(args[1]).getParent();
+        try (var core = new ZipFile(libraries.resolve("core-3.2.0.jar").toFile());
+             var udpqueue = new ZipFile(libraries.resolve("ext-udpqueue-3.2.0.jar").toFile())) {
+            patch(core, "", FRAME_POLLER, output, List.of(
+                new Hook("poll", "()V", FRAME_POLLER, "pollAndSend", "()Z", FRAME_POLLER, OBSERVE_POLL, "()Z"),
+                new Hook("start", "()V", FRAME_POLLER, "scheduleNext", "()V", FRAME_POLLER, FIRST_POLL, "()V")));
+            patch(core, "", OPUS_POLLER, output, List.of(
+                Hook.observe("pollSingleFrame", "()Z", OPUS_POLLER, "canSendFrame", "()Z",
+                    "observeKoeTransportReady", "(Z)Z"),
+                Hook.observe("pollSingleFrame", "()Z", OPUS_POLLER, "isE2EEReady", "()Z",
+                    "observeKoeDaveReady", "(Z)Z")));
+            patch(udpqueue, "", UDP_POLLER, output, List.of(
+                Hook.observe("getPollsPerTick", "()I", UDP_WRAPPER, "getRemainingCapacity", "()I",
+                    "observeKoeQueueCapacity", "(I)I"),
+                Hook.observe("sendFramePayload", "(L" + NETTY_BUFFER + ";II)V",
+                    UDP_WRAPPER, "queuePacket", "(" + BYTE_BUFFER + "Ljava/net/InetSocketAddress;)Z",
+                    "observeKoePacketQueued", "(Z)Z")));
+        }
     }
 
     private static String receiver(String owner, String descriptor) {
@@ -82,6 +122,14 @@ public final class PatchAudioTelemetry implements Opcodes {
         int[] installed = new int[hooks.size()];
         int[] sourceBuffer = new int[2];
         reader.accept(new ClassVisitor(ASM9, writer) {
+            @Override
+            public void visitEnd() {
+                if (type.equals(FRAME_POLLER)) {
+                    wrapKoePoll(this);
+                }
+                super.visitEnd();
+            }
+
             @Override
             public MethodVisitor visitMethod(int access, String name, String descriptor, String signature,
                                              String[] exceptions) {
@@ -113,6 +161,9 @@ public final class PatchAudioTelemetry implements Opcodes {
                                 continue;
                             }
                             installed[i]++;
+                            if (hook.observeResult) {
+                                super.visitMethodInsn(opcode, owner, call, desc, iface);
+                            }
                             if (hook.target.equals("writeFrame")) {
                                 super.visitVarInsn(ALOAD, 0);
                                 super.visitFieldInsn(GETFIELD, PROVIDER, "this$0", "L" + PLAYER + ";");
@@ -125,7 +176,8 @@ public final class PatchAudioTelemetry implements Opcodes {
                                 super.visitVarInsn(ALOAD, 0);
                                 super.visitFieldInsn(GETFIELD, PERSISTENT, "currentContent", STREAM);
                             }
-                            super.visitMethodInsn(INVOKESTATIC, hook.targetOwner, hook.target, hook.targetDescriptor, false);
+                            int replacement = hook.targetOwner.equals(FRAME_POLLER) ? INVOKESPECIAL : INVOKESTATIC;
+                            super.visitMethodInsn(replacement, hook.targetOwner, hook.target, hook.targetDescriptor, false);
                             return;
                         }
                         super.visitMethodInsn(opcode, owner, call, desc, iface);
@@ -142,5 +194,55 @@ public final class PatchAudioTelemetry implements Opcodes {
         Path destination = output.resolve(path);
         Files.createDirectories(destination.getParent());
         Files.write(destination, writer.toByteArray());
+    }
+
+    private static void wrapKoePoll(ClassVisitor writer) {
+        writer.visitField(ACC_PRIVATE, LAST_POLL, "J", null, null).visitEnd();
+        writer.visitField(ACC_PRIVATE, LAST_READY, "J", null, null).visitEnd();
+
+        var first = writer.visitMethod(ACC_PRIVATE, FIRST_POLL, "()V", null, null);
+        first.visitCode();
+        for (String field : List.of(LAST_POLL, LAST_READY)) {
+            first.visitVarInsn(ALOAD, 0);
+            first.visitInsn(LCONST_0);
+            first.visitFieldInsn(PUTFIELD, FRAME_POLLER, field, "J");
+        }
+        first.visitVarInsn(ALOAD, 0);
+        first.visitMethodInsn(INVOKESPECIAL, FRAME_POLLER, "scheduleNext", "()V", false);
+        first.visitInsn(RETURN);
+        first.visitMaxs(0, 0);
+        first.visitEnd();
+
+        var method = writer.visitMethod(ACC_PRIVATE, OBSERVE_POLL, "()Z", null, null);
+        var start = new Label();
+        var end = new Label();
+        var failed = new Label();
+        method.visitCode();
+        method.visitTryCatchBlock(start, end, failed, null);
+        method.visitVarInsn(ALOAD, 0);
+        method.visitVarInsn(ALOAD, 0);
+        method.visitFieldInsn(GETFIELD, FRAME_POLLER, LAST_POLL, "J");
+        method.visitVarInsn(ALOAD, 0);
+        method.visitFieldInsn(GETFIELD, FRAME_POLLER, LAST_READY, "J");
+        method.visitMethodInsn(INVOKESTATIC, AUDIO_TELEMETRY, "beginKoePoll", "(JJ)J", false);
+        method.visitFieldInsn(PUTFIELD, FRAME_POLLER, LAST_POLL, "J");
+        method.visitLabel(start);
+        method.visitVarInsn(ALOAD, 0);
+        method.visitMethodInsn(INVOKEVIRTUAL, FRAME_POLLER, "pollAndSend", "()Z", false);
+        method.visitLabel(end);
+        finishKoePoll(method);
+        method.visitInsn(IRETURN);
+        method.visitLabel(failed);
+        method.visitFrame(F_SAME1, 0, null, 1, new Object[] { "java/lang/Throwable" });
+        finishKoePoll(method);
+        method.visitInsn(ATHROW);
+        method.visitMaxs(0, 0);
+        method.visitEnd();
+    }
+
+    private static void finishKoePoll(MethodVisitor method) {
+        method.visitVarInsn(ALOAD, 0);
+        method.visitMethodInsn(INVOKESTATIC, AUDIO_TELEMETRY, "finishKoePoll", "()J", false);
+        method.visitFieldInsn(PUTFIELD, FRAME_POLLER, LAST_READY, "J");
     }
 }

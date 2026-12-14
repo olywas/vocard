@@ -128,6 +128,7 @@ class Node:
 
         self.resume_key: str = resume_key or str(os.urandom(8).hex())
         self._session_id: str = None
+        self._scratch_enabled = False
         self._available = False
         self._closing = False
         self._connection_lock = asyncio.Lock()
@@ -385,7 +386,13 @@ class Node:
             json=data
         ) as resp:
             if resp.status >= 300:
-                raise NodeException("Getting errors from Lavalink REST api", status=resp.status)
+                reference = None
+                if resp.status == 503 and query.endswith("/scratch"):
+                    from audio_report import INCIDENT
+                    header = resp.headers.get("X-Vocard-Incident", "")
+                    if INCIDENT.fullmatch(header):
+                        reference = header
+                raise NodeException("Getting errors from Lavalink REST api", status=resp.status, reference=reference)
 
             if resp.status in (202, 204):
                 return {}
@@ -393,6 +400,18 @@ class Node:
                 return await resp.json(content_type=None)
 
             return await resp.json()
+
+    async def _supports_scratch(self) -> bool:
+        if not any(plugin.name == "vocard-prefetch" for plugin in getattr(self._info, "plugins", ()) or ()):
+            return False
+        try:
+            async with asyncio.timeout(0.5):
+                reply = await self.send(RequestMethod.GET, "vocard/capabilities", during_handshake=True)
+            return isinstance(reply, dict) and reply.get("scratch") is True
+        except (NodeException, aiohttp.ClientError, TimeoutError, ValueError) as error:
+            self._logger.warning("DJ_SCRATCH_UNAVAILABLE id=%s version=%s component=lavalink stage=prepare reason=%s",
+                                 uuid4().hex, os.getenv("VOCARD_RELEASE", "dev"), type(error).__name__)
+            return False
 
     async def _open_websocket(self) -> tuple[bool, list[dict]]:
         headers = self._headers.copy()
@@ -425,6 +444,7 @@ class Node:
                     }, during_handshake=True)
                 if self._info is None:
                     self._info = NodeInfo(await self.send(RequestMethod.GET, "info", during_handshake=True))
+                self._scratch_enabled = await self._supports_scratch()
         except (Exception, asyncio.CancelledError):
             if websocket is not None:
                 await websocket.close()

@@ -60,6 +60,12 @@ def supports_effect_fade(effects):
     return True
 
 
+def effect_filter_payload(filters, effect):
+    payload = {name: value for name, value in filters.items() if name not in EFFECT_FADE_RANGES}
+    payload["pluginFilters"] = {**payload.get("pluginFilters", {}), "vocardFx": effect}
+    return payload
+
+
 @dataclass(frozen=True)
 class EffectFade:
     playback_id: str
@@ -116,12 +122,14 @@ class Filter:
 class Filters:
     def __init__(self) -> None:
         self._filters: List[Filter] = []
+        self._panel_effect_tags: set[str] = set()
         self._equalizer = (0,) * 15
         self._speed = self._pitch = 1
 
     def copy(self):
         filters = Filters()
         filters._filters = self._filters.copy()
+        filters._panel_effect_tags = self._panel_effect_tags.copy()
         filters._equalizer = self._equalizer
         filters._speed = self._speed
         filters._pitch = self._pitch
@@ -136,6 +144,7 @@ class Filters:
             self._speed = values.get("speed", mixer["speed"])
             self._pitch = values.get("pitch", mixer["pitch"])
             self._filters = [filter for filter in self._filters if "timescale" not in filter.payload]
+        self._panel_effect_tags.intersection_update(effect.tag for effect in self._filters)
 
     @property
     def mixer(self):
@@ -145,10 +154,12 @@ class Filters:
         return {"equalizer": [band["gain"] for band in equalizer] if equalizer else [0] * 15,
                 "speed": timescale.get("speed", 1), "pitch": timescale.get("pitch", 1)}
 
-    def add_filter(self, *, filter: Filter) -> None:
+    def add_filter(self, *, filter: Filter, panel_effect=False) -> None:
         if self.has_filter(filter_tag=filter.tag):
             raise FilterTagAlreadyInUse("A filter with that tag is already in use")
         self._filters.append(filter)
+        if panel_effect:
+            self._panel_effect_tags.add(filter.tag)
 
     def remove_filter(self, *, filter_tag: str) -> None:
         if not self.has_filter(filter_tag=filter_tag):
@@ -157,12 +168,14 @@ class Filters:
         for index, filter in enumerate(self._filters):
             if filter.tag == filter_tag:
                 del self._filters[index]
+        self._panel_effect_tags.discard(filter_tag)
 
     def has_filter(self, *, filter_tag: str) -> bool:
         return any(f for f in self._filters if f.tag == filter_tag)
 
     def reset_filters(self, *, reset_mixer=True) -> None:
         self._filters = []
+        self._panel_effect_tags.clear()
         if reset_mixer:
             self._equalizer = (0,) * 15
             self._speed = self._pitch = 1
@@ -177,6 +190,15 @@ class Filters:
             for name, value in filter.payload.items():
                 payload["lowPass" if name == "lowpass" else name] = value
         return payload
+
+    def steady_effect_payload(self, filters):
+        if not self._panel_effect_tags:
+            return None
+        effects = {name: values for name, values in filters.items() if name in EFFECT_FADE_RANGES}
+        if not effects or not supports_effect_fade(effects):
+            return None
+        # Equal endpoints keep the effect steady even on older versions of the extension.
+        return effect_filter_payload(filters, {"durationMs": 1, "from": effects, "to": effects})
 
     def get_filters(self) -> List[Filter]:
         return self._filters

@@ -22,6 +22,60 @@ MAX_PROFILE_READS = 4
 MAX_SPOTIFY_REQUESTS = 4
 MAX_COMPLETED_SPOTIFY_REQUESTS = 512
 SPOTIFY_REQUEST_RETENTION = 600
+MAX_PENDING_SCRATCH = 8
+SCRATCH_MOTION_MAX_AGE = 0.12
+
+
+class _ScratchMailbox:
+    """Keep one latest motion and one pending release per listener, with one request in flight."""
+
+    def __init__(self, dispatch):
+        self._dispatch = dispatch
+        self._motion = {}
+        self._releases = {}
+        self._worker = None
+        self._active = None
+
+    def submit(self, user_id, payload):
+        if payload.get("release") is True:
+            self._motion.pop(user_id, None)
+            pending = self._releases
+        else:
+            pending = self._motion
+        if user_id not in pending and len(pending) >= MAX_PENDING_SCRATCH:
+            return
+        pending[user_id] = (monotonic(), payload)
+        if self._worker is None:
+            self._worker = asyncio.create_task(self._drain())
+
+    def discard(self, user_id):
+        self._motion.pop(user_id, None)
+        self._releases.pop(user_id, None)
+        if self._active and self._active[0] == user_id:
+            self._active[1].cancel()
+
+    async def close(self):
+        if self._worker is not None:
+            self._worker.cancel()
+            await asyncio.gather(self._worker, return_exceptions=True)
+
+    async def _drain(self):
+        while pending := self._releases or self._motion:
+            user_id = next(iter(pending))
+            queued, payload = pending.pop(user_id)
+            if pending is self._motion and monotonic() - queued >= SCRATCH_MOTION_MAX_AGE:
+                continue
+            request = asyncio.create_task(self._dispatch(payload))
+            self._active = (user_id, request)
+            try:
+                await request
+            except asyncio.CancelledError:
+                # A browser closing cancels only its request. The bot socket stops the worker.
+                if asyncio.current_task().cancelling():
+                    raise
+            finally:
+                self._active = None
+        self._worker = None
 
 
 class IPCClient:
@@ -55,6 +109,7 @@ class IPCClient:
         artist_lookups = set()
         home_reads = {}
         profile_reads = {}
+        scratch = _ScratchMailbox(self._run_background_request)
         try:
             while True:
                 message = await self._websocket.receive()
@@ -69,6 +124,10 @@ class IPCClient:
                     continue
                 if isinstance(payload, dict):
                     op = payload.get("op")
+                    if op == "updateScratch":
+                        if (user_id := ipc_user_id(payload)) is not None:
+                            scratch.submit(user_id, payload)
+                        continue
                     callback = payload.get("callback")
                     if (spotify_kind := spotify_request_kind(payload)) and (user_id := ipc_user_id(payload)) is not None:
                         await self._start_spotify_request(payload, user_id, spotify_kind)
@@ -107,6 +166,8 @@ class IPCClient:
                     is_panel_search = op == "getTracks" and callback == "search-result-tracks" and "source" in payload
                     user_id = ipc_user_id(payload) if is_panel_search or op == "closeConnection" else None
                     if user_id is not None:
+                        if op == "closeConnection":
+                            scratch.discard(user_id)
                         searches = {uid: task for uid, task in searches.items() if not task.done()}
                         if previous := searches.pop(user_id, None):
                             previous.cancel()
@@ -122,6 +183,7 @@ class IPCClient:
             tasks = (*searches.values(), *artist_lookups, *home_reads.values(), *profile_reads.values())
             for task in tasks:
                 task.cancel()
+            await scratch.close()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
 

@@ -102,6 +102,7 @@ function deckFixture({ reducedMotion = false, initialVolume = 100, audioSupporte
     deck.ready = true
     const issue = { hidden: true }
     deck.nodes = { record, "scrub-time": {}, issue }
+    deck.page = new EventTarget()
     deck.bindDeck()
     deck.syncPlayback()
     function advance(nextTime) {
@@ -389,3 +390,80 @@ test("opening the console before the player is ready unlocks audio silently", ()
     assert.equal(audio.contexts[0]?.state, "running")
     assert.equal(audio.sources.length, 0)
 })
+
+test("a vinyl deck sends signed hand speed and a release, never seeks or plays a second local sample", () => {
+    const { deck, audio, angle, seeks, frame } = deckFixture()
+    const commands = []
+    deck.vinyl = true
+    deck.player.send = data => commands.push(data)
+    deck.playbackTrack = deck.currentTrack
+    deck.playbackToken = "track-a"
+    angle("pointerdown", 0, 0)
+    angle("pointermove", 10, 50)
+    assert.equal(commands[0].rate, 0)
+    assert.equal(commands[1].rate, 1)
+    for (let i=1; i<=50; i++) angle("pointermove", 10 + i, 50+i)
+    assert.equal(commands.length, 3)
+    angle("pointermove", 36, 185)
+    assert.ok(commands.at(-1).rate < 0 && commands.at(-1).rate >= -3)
+    frame(320)
+    assert.equal(commands.at(-1).rate, 0)
+    angle("pointerup", 36, 330)
+    assert.equal(commands.at(-1).release, true)
+    assert.ok(commands.every(c => c.op === "updateScratch" && c.playbackId === "track-a"))
+    assert.deepEqual(seeks, [])
+    assert.equal(audio.sources.length, 0)
+})
+
+test("vinyl stops on lost focus, preserves label seek and never targets a new track", () => {
+    const { deck, angle, blur, seeks, frame } = deckFixture()
+    const commands = []
+    deck.vinyl = true
+    deck.player.send = data => commands.push(data)
+    deck.playbackTrack = deck.currentTrack
+    deck.playbackToken = "old"
+    angle("pointerdown", 0, 0)
+    angle("pointermove", 80, 10)
+    assert.equal(commands[1].rate, 3)
+    blur()
+    assert.equal(commands.at(-1).release, true)
+    frame(200)
+    assert.equal(commands.length, 3)
+    angle("pointerdown", 0, 240, { label: true })
+    angle("pointermove", 35, 285, { label: true })
+    angle("pointerup", 35, 295, { label: true })
+    assert.equal(seeks.length, 1)
+    assert.equal(commands.length, 3)
+    angle("pointerdown", 100, 450)
+    angle("pointermove", 85, 460)
+    deck.playbackToken = "new"
+    deck.syncPlayback()
+    frame(635)
+    assert.ok(commands.every(c => c.playbackId === "old"))
+    assert.equal(seeks.length, 1)
+})
+
+for (const reason of ["mute", "error", "seek", "leaving the page"]) {
+    test("vinyl stops sending gestures on " + reason, () => {
+        const { deck, angle, frame, setVolume } = deckFixture()
+        const commands = []
+        deck.player.send = data => commands.push(data)
+        deck.vinyl = true
+        deck.playbackTrack = deck.currentTrack
+        deck.playbackToken = "current"
+        deck.syncPlayback()
+        angle("pointerdown", 10, 0)
+        angle("pointermove", 40, 15)
+        if (reason === "leaving the page") deck.page.dispatchEvent(new Event("dj-leave"))
+        if (reason === "mute") setVolume(0)
+        if (reason === "seek") deck.seek(10000)
+        if (reason === "error") {
+            deck.render = () => {}
+            deck.receive({op: "errorMsg", msg: "DJ_SCRATCH_UNAVAILABLE (abc)"})
+        }
+        frame(200)
+        assert.equal(deck.gesture, null)
+        assert.equal(commands.filter(c => !c.release).length, 2)
+        assert.equal(commands.filter(c => c.release).length, reason === "error" ? 0 : 1)
+    })
+}

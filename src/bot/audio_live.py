@@ -11,7 +11,7 @@ from time import time_ns
 from audio_report import JVM_DIR, REPORT_DIR, VERSION, VERSION_BYTES, _log_file, _report_directory
 
 SLOTS = 3600
-RING = 'samples-v1.bin'
+RING = 'samples-v2.bin'
 BOT = ('bot_ping_ms', 'discord_ping_ms', 'voice_age_ms', 'rx_bps', 'tx_bps',
        'udp_pps', 'quiet_max_ms', 'sample_max_ms', 'sndbuf_errors', 'loop_lag_ms',
        'cpu_pct', 'memory_bytes', 'playing')
@@ -23,9 +23,14 @@ RATES = {
 }
 ENGINE = ('buffer_ms', 'frame_misses', 'max_gap_ms', 'peak_opus_encode_ms',
           'active_players', 'voice_players', 'interval_ms')
-FIELDS = (*BOT, *RATES.values(), *ENGINE)
-# Versioned fixed layout. A sparse file is at most 864000 bytes. Negative = absent.
-RECORD = Struct(f'<QQ{VERSION_BYTES}s' + 'd' * len(FIELDS))
+# Per-window counters and short durations fit float32. Keep bytes and rates in float64.
+SENDER = ('koe_poll_ticks', 'koe_queue_full_ticks', 'koe_transport_blocked_ticks', 'koe_dave_blocked_ticks',
+          'koe_udp_packets_queued', 'koe_udp_queue_rejected', 'koe_poll_gap_ms', 'koe_poll_to_provide_ms',
+          'koe_provide_ms', 'koe_write_ms', 'koe_ready_to_queue_ms', 'koe_ready_to_next_poll_ms',
+          'koe_queue_remaining_min', 'koe_queue_remaining_max')
+FIELDS = (*BOT, *RATES.values(), *ENGINE, *SENDER)
+# Fixed-size hourly ring below 1 MiB. Negative = absent.
+RECORD = Struct(f'<QQ{VERSION_BYTES}s' + 'd' * (len(BOT) + len(RATES)) + 'f' * (len(ENGINE) + len(SENDER)))
 RELEASE = os.getenv('VOCARD_RELEASE', 'dev')
 RELEASE = RELEASE if VERSION.fullmatch(RELEASE) else 'dev'
 
@@ -73,7 +78,7 @@ def write_sample(metrics, *, path=REPORT_DIR, jvm=JVM_DIR, now_ms=None):
                         stamp = 0
                         break
             if stamp:
-                data.update((field, engine.get(field)) for field in ENGINE)
+                data.update((field, engine.get(field)) for field in (*ENGINE, *SENDER))
                 for source, field in RATES.items():
                     value = engine.get(source)
                     if _number(value):

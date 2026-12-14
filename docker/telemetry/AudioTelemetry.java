@@ -37,6 +37,7 @@ import org.slf4j.LoggerFactory;
 public final class AudioTelemetry {
     private static final ConcurrentHashMap<AudioPlayer, Voice> PLAYERS = new ConcurrentHashMap<>();
     private static final AtomicInteger OPEN_MEDIA_BODIES = new AtomicInteger();
+    private static final ThreadLocal<KoePoll> KOE_POLL = new ThreadLocal<>();
     private static volatile Window current = new Window();
 
     private AudioTelemetry() {}
@@ -52,6 +53,20 @@ public final class AudioTelemetry {
         final AtomicLong encoderPeakNs = new AtomicLong();
         final AtomicLong passthrough = new AtomicLong();
         final AtomicLong sourceBytes = new AtomicLong();
+        final AtomicLong koePollTicks = new AtomicLong();
+        final AtomicLong koeQueueFullTicks = new AtomicLong();
+        final AtomicLong koeTransportBlockedTicks = new AtomicLong();
+        final AtomicLong koeDaveBlockedTicks = new AtomicLong();
+        final AtomicLong koeUdpPacketsQueued = new AtomicLong();
+        final AtomicLong koeUdpQueueRejected = new AtomicLong();
+        final AtomicInteger koeQueueRemainingMin = new AtomicInteger(Integer.MAX_VALUE);
+        final AtomicInteger koeQueueRemainingMax = new AtomicInteger(-1);
+        final AtomicLong koePollGapNs = new AtomicLong();
+        final AtomicLong koePollToProvideNs = new AtomicLong();
+        final AtomicLong koeProvideNs = new AtomicLong();
+        final AtomicLong koeWriteNs = new AtomicLong();
+        final AtomicLong koeReadyToQueueNs = new AtomicLong();
+        final AtomicLong koeReadyToNextPollNs = new AtomicLong();
 
         void written() {
             writers.decrementAndGet();
@@ -85,6 +100,126 @@ public final class AudioTelemetry {
         }
     }
 
+    // Koe calls its provider and its queue synchronously inside a Netty tick.
+    // Reuse a scratch object per event-loop thread and publish once when the tick returns.
+    private static final class KoePoll {
+        boolean active;
+        long start;
+        long pollGap;
+        long priorReadyToPoll;
+        int remaining;
+        boolean transportBlocked;
+        boolean daveBlocked;
+        boolean provided;
+        int queued;
+        int rejected;
+        long pollToProvide;
+        long provide;
+        long write;
+        long lastReady;
+        long frameReady;
+        long readyToQueue;
+    }
+
+    public static long beginKoePoll(long previousPoll, long previousReady) {
+        long now = System.nanoTime();
+        KoePoll poll = KOE_POLL.get();
+        if (poll == null) {
+            poll = new KoePoll();
+            KOE_POLL.set(poll);
+        }
+        poll.active = true;
+        poll.start = now;
+        poll.pollGap = previousPoll == 0 ? 0 : now - previousPoll;
+        poll.priorReadyToPoll = previousReady == 0 ? 0 : now - previousReady;
+        poll.remaining = -1;
+        poll.transportBlocked = false;
+        poll.daveBlocked = false;
+        poll.provided = false;
+        poll.queued = poll.rejected = 0;
+        poll.pollToProvide = poll.provide = poll.write = 0;
+        poll.lastReady = poll.frameReady = poll.readyToQueue = 0;
+        return now;
+    }
+
+    private static KoePoll currentKoePoll() {
+        KoePoll poll = KOE_POLL.get();
+        return poll != null && poll.active ? poll : null;
+    }
+
+    public static int observeKoeQueueCapacity(int capacity) {
+        KoePoll poll = currentKoePoll();
+        if (poll != null) {
+            poll.remaining = capacity;
+        }
+        return capacity;
+    }
+
+    public static boolean observeKoeTransportReady(boolean ready) {
+        KoePoll poll = currentKoePoll();
+        if (poll != null && !ready) {
+            poll.transportBlocked = true;
+        }
+        return ready;
+    }
+
+    public static boolean observeKoeDaveReady(boolean ready) {
+        KoePoll poll = currentKoePoll();
+        if (poll != null && !ready) {
+            poll.daveBlocked = true;
+        }
+        return ready;
+    }
+
+    public static boolean observeKoePacketQueued(boolean queued) {
+        KoePoll poll = currentKoePoll();
+        if (poll != null) {
+            if (queued) {
+                poll.queued++;
+            } else {
+                poll.rejected++;
+            }
+            if (poll.frameReady != 0) {
+                poll.readyToQueue = Math.max(poll.readyToQueue, System.nanoTime() - poll.frameReady);
+                poll.frameReady = 0;
+            }
+        }
+        return queued;
+    }
+
+    public static long finishKoePoll() {
+        KoePoll poll = KOE_POLL.get();
+        poll.active = false;
+        Window window = writing();
+        try {
+            window.koePollTicks.incrementAndGet();
+            if (poll.remaining >= 0) {
+                window.koeQueueRemainingMin.accumulateAndGet(poll.remaining, Math::min);
+                window.koeQueueRemainingMax.accumulateAndGet(poll.remaining, Math::max);
+                if (poll.remaining == 0) {
+                    window.koeQueueFullTicks.incrementAndGet();
+                }
+            }
+            if (poll.transportBlocked) {
+                window.koeTransportBlockedTicks.incrementAndGet();
+            }
+            if (poll.daveBlocked) {
+                window.koeDaveBlockedTicks.incrementAndGet();
+            }
+            window.koeUdpPacketsQueued.addAndGet(poll.queued);
+            window.koeUdpQueueRejected.addAndGet(poll.rejected);
+            window.koePollGapNs.accumulateAndGet(poll.pollGap, Math::max);
+            window.koePollToProvideNs.accumulateAndGet(poll.pollToProvide, Math::max);
+            window.koeProvideNs.accumulateAndGet(poll.provide, Math::max);
+            window.koeWriteNs.accumulateAndGet(poll.write, Math::max);
+            window.koeReadyToQueueNs.accumulateAndGet(poll.readyToQueue, Math::max);
+            window.koeReadyToNextPollNs.accumulateAndGet(poll.priorReadyToPoll, Math::max);
+        } finally {
+            window.written();
+        }
+        return poll.lastReady;
+    }
+
     /** A miss is a Koe pull while playing, excluding user pause and natural EOF. */
     public static boolean pollFrame(AudioPlayer player, MutableAudioFrame frame, Object provider) {
         AudioTrack before = null;
@@ -93,7 +228,17 @@ public final class AudioTelemetry {
         } catch (RuntimeException | LinkageError ignored) {
             // A failed observation cannot prevent the original pull.
         }
+        KoePoll poll = currentKoePoll();
+        long started = poll == null ? 0 : System.nanoTime();
         boolean available = player.provide(frame);
+        if (poll != null) {
+            poll.provide = Math.max(poll.provide, System.nanoTime() - started);
+            if (!poll.provided) {
+                poll.pollToProvide = started - poll.start;
+                poll.provided = true;
+            }
+            poll.frameReady = 0;
+        }
         try {
             Voice voice = PLAYERS.get(player);
             AudioTrack track = activeTrack(player);
@@ -131,7 +276,14 @@ public final class AudioTelemetry {
     /** Counts the exact Opus bytes handed to Koe, before packetization and network transport. */
     public static ByteBuf writeFrame(ByteBuf target, ByteBuffer source, AudioPlayer player, Object provider) {
         int bytes = source.remaining();
+        KoePoll poll = currentKoePoll();
+        long started = poll == null ? 0 : System.nanoTime();
         ByteBuf result = target.writeBytes(source);
+        if (poll != null) {
+            long ready = System.nanoTime();
+            poll.write = Math.max(poll.write, ready - started);
+            poll.lastReady = poll.frameReady = ready;
+        }
         Window window = writing();
         try {
             window.frames.incrementAndGet();
@@ -348,12 +500,24 @@ public final class AudioTelemetry {
                 {"schema":1,"sampled_at_ms":%d,"interval_ms":%d,"active_players":%d,"voice_players":%d,
                 "opus_frames":%d,"opus_bytes":%d,"frame_misses":%d,"max_gap_ms":%s,"buffer_ms":%s,
                 "opus_encode_calls":%d,"opus_encode_ms":%.3f,"peak_opus_encode_ms":%s,
-                "opus_passthrough_packets":%d,"source_bytes":%s}
+                "opus_passthrough_packets":%d,"source_bytes":%s,
+                "koe_poll_ticks":%d,"koe_queue_full_ticks":%d,"koe_transport_blocked_ticks":%d,"koe_dave_blocked_ticks":%d,
+                "koe_udp_packets_queued":%d,"koe_udp_queue_rejected":%d,
+                "koe_queue_remaining_min":%s,"koe_queue_remaining_max":%s,
+                "koe_poll_gap_ms":%s,"koe_poll_to_provide_ms":%s,"koe_provide_ms":%s,"koe_write_ms":%s,
+                "koe_ready_to_queue_ms":%s,"koe_ready_to_next_poll_ms":%s}
                 """, System.currentTimeMillis(), durationMs, active, requested,
                 window.frames.get(), window.opusBytes.get(), window.misses.get(), decimalMillis(window.gapNs.get()),
                 minBufferMs == Integer.MAX_VALUE ? "null" : Integer.toString(minBufferMs),
                 window.encoderCalls.get(), window.encoderNs.get() / 1_000_000.0, decimalMillis(window.encoderPeakNs.get()),
-                window.passthrough.get(), sourceSeen ? Long.toString(sourceBytes) : "null");
+                window.passthrough.get(), sourceSeen ? Long.toString(sourceBytes) : "null",
+                window.koePollTicks.get(), window.koeQueueFullTicks.get(), window.koeTransportBlockedTicks.get(),
+                window.koeDaveBlockedTicks.get(), window.koeUdpPacketsQueued.get(), window.koeUdpQueueRejected.get(),
+                window.koeQueueRemainingMin.get() == Integer.MAX_VALUE ? "null" : window.koeQueueRemainingMin.toString(),
+                window.koeQueueRemainingMax.get() < 0 ? "null" : window.koeQueueRemainingMax.toString(),
+                decimalMillis(window.koePollGapNs.get()), decimalMillis(window.koePollToProvideNs.get()),
+                decimalMillis(window.koeProvideNs.get()), decimalMillis(window.koeWriteNs.get()),
+                decimalMillis(window.koeReadyToQueueNs.get()), decimalMillis(window.koeReadyToNextPollNs.get()));
         }
 
         private static String decimalMillis(long nanos) {

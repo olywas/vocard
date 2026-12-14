@@ -340,6 +340,7 @@ class DjConsole {
 
     reset() {
         this.ready = false;
+        this.vinyl = false;
         this.playbackToken = null;
         this.playbackTrack = null;
         this.mixer = new DjMixer();
@@ -388,6 +389,7 @@ class DjConsole {
     }
 
     seek(position) {
+        if (this.gesture) this.cancelDeck();
         this.clearSeek();
         this.seekTarget = Math.trunc(position);
         this.seekTimeout = setTimeout(() => {
@@ -423,6 +425,7 @@ class DjConsole {
     receive(data) {
         if (data.op === "initPlayer") {
             this.ready = Boolean(data.mixer && data.transition);
+            this.vinyl = data.vinyl === true;
             if (!this.ready) this.reset();
         }
         if (data.op === "initPlayer" || data.op === "trackUpdate") {
@@ -449,6 +452,11 @@ class DjConsole {
             if (data.requesterId == null || ownEvent) this.writes.accept(data);
         }
         if (data.op === "updatePosition" && data.position === this.seekTarget) this.clearSeek();
+        if (data.op === "updatePosition" && this.gesture?.vinyl) this.cancelDeck();
+        if (data.op === "errorMsg" && this.gesture?.vinyl
+                && /DJ_SCRATCH_(?:UNAVAILABLE|BUSY|RENDER_FAILED)|DJ_PERMISSION_DENIED/.test(data.msg)) {
+            this.cancelDeck(false);
+        }
         if (data.op === "errorMsg" && data.requestId != null && this.writes.accept(data)) {
             this.showIssue(data.msg);
         }
@@ -678,6 +686,40 @@ class DjConsole {
         }
     }
 
+    sendVinyl(gesture, time) {
+        if (this.gesture !== gesture) return;
+        if (!this.canSeek || gesture.playback !== this.playbackId || this.player.isPaused || this.transition?.active) {
+            this.cancelDeck();
+            return this.renderPosition();
+        }
+        // One revolution at 33 1/3 RPM corresponds to 1800 ms of audio.
+        const rate = Math.round(djClamp(gesture.velocityAt(time) * 5, -3, 3) * 100) / 100 || 0;
+        // Update moving hands at most once per two audio frames. Refresh a held rate before expiry.
+        const sentAt = this.nodes.record.ownerDocument.defaultView.performance.now();
+        if (gesture.sentAt == null || (rate !== 0 && gesture.rate === 0 && !gesture.started)
+                || sentAt - gesture.sentAt >= (rate === gesture.rate ? 125 : 40)) {
+            if (rate !== 0) gesture.started = true;
+            gesture.sentAt = sentAt;
+            gesture.rate = rate;
+            this.player.send({ op: "updateScratch", playbackId: gesture.playback, rate, release: false });
+        }
+        if (gesture.frame == null) {
+            const view = this.nodes.record.ownerDocument.defaultView;
+            gesture.frame = view.requestAnimationFrame(now => {
+                gesture.frame = null;
+                this.sendVinyl(gesture, now);
+            });
+        }
+    }
+
+    releaseVinyl(gesture, notify = true) {
+        if (!gesture?.vinyl || gesture.sentAt == null) return;
+        if (gesture.frame != null) this.nodes.record.ownerDocument.defaultView.cancelAnimationFrame(gesture.frame);
+        if (notify && this.player.isConnected && this.canControl && gesture.playback === this.playbackId) {
+            this.player.send({ op: "updateScratch", playbackId: gesture.playback, rate: 0, release: true });
+        }
+    }
+
     bindDeck() {
         const record = this.nodes.record;
         const ownerDocument = record.ownerDocument;
@@ -695,10 +737,12 @@ class DjConsole {
         }
         ownerDocument?.getElementById?.("menu-dj-page")?.addEventListener("click", () => {
             // The browser may require this click even if the initial player state is still in flight.
-            this.scratch?.prepare();
+            if (!this.vinyl) this.scratch?.prepare();
         });
         this.player.volumeBar?.on("input", () => this.updateScratchVolume());
         view?.addEventListener("blur", cancel);
+        view?.addEventListener("pagehide", cancel);
+        this.page?.addEventListener("dj-leave", cancel);
         ownerDocument?.addEventListener("visibilitychange", () => {
             if (ownerDocument.hidden) cancel();
         });
@@ -713,8 +757,11 @@ class DjConsole {
             record.setPointerCapture(event.pointerId);
             this.gesture = new DjScrubGesture(event, bounds, this.playbackId ?? this.currentTrack,
                 this.deckPosition, this.currentTrack.length);
+            this.gesture.vinyl = Boolean(!this.gesture.label && this.vinyl && this.playbackId && !this.player.isPaused
+                && !this.transition?.active && Number(this.player.volumeBar?.val() ?? this.player.volume) > 0);
             this.renderPosition();
-            if (!this.gesture.label) this.scratch?.prepare();
+            if (this.gesture.vinyl) this.sendVinyl(this.gesture, event.timeStamp);
+            else if (!this.gesture.label && !this.vinyl) this.scratch?.prepare();
         });
         record.addEventListener("pointermove", event => {
             const gesture = this.gesture;
@@ -726,12 +773,14 @@ class DjConsole {
             }
             moved = gesture.move(event) || moved;
             this.renderPosition();
-            if (moved) this.scratch?.move(gesture.velocityAt(event.timeStamp));
+            if (moved && gesture.vinyl) this.sendVinyl(gesture, event.timeStamp);
+            else if (moved && !this.vinyl) this.scratch?.move(gesture.velocityAt(event.timeStamp));
         });
         record.addEventListener("pointerup", event => {
             const gesture = this.gesture;
             if (gesture?.id !== event.pointerId) return;
             this.gesture = null;
+            this.releaseVinyl(gesture);
             if (!isCurrent(gesture)) {
                 this.scratch?.stop();
                 return this.renderPosition();
@@ -739,7 +788,7 @@ class DjConsole {
             const moved = gesture.move(event);
             const velocity = gesture.velocityAt(event.timeStamp);
             this.scrubRotation = ((this.scrubRotation ?? 0) + gesture.rotation) % 360;
-            if (!gesture.label && event.pointerType !== "mouse" && view) {
+            if (!this.vinyl && !gesture.label && event.pointerType !== "mouse" && view) {
                 // Touch may unlock audio on release. Keep its final motion only while fresh.
                 const releasedAt = view.performance.now();
                 this.scratch?.release(velocity, moved, () => {
@@ -751,7 +800,7 @@ class DjConsole {
                 this.scratch?.stop();
             }
             if (!gesture.label) this.coastDeck(velocity);
-            if (Math.round(gesture.position) !== Math.round(gesture.startPosition)) {
+            if (!gesture.vinyl && Math.round(gesture.position) !== Math.round(gesture.startPosition)) {
                 return this.seek(Math.round(gesture.position));
             }
             this.renderPosition();
@@ -775,13 +824,15 @@ class DjConsole {
     }
 
     updateScratchVolume() {
-        if (!this.scratch) return;
-        this.scratch.setVolume(Number(this.player.volumeBar?.val() ?? this.player.volume));
+        const volume = Number(this.player.volumeBar?.val() ?? this.player.volume);
+        if (this.gesture?.vinyl && volume === 0) this.cancelDeck();
+        this.scratch?.setVolume(volume);
     }
 
-    cancelDeck() {
+    cancelDeck(notify = true) {
         const gesture = this.gesture;
         this.gesture = null;
+        this.releaseVinyl(gesture, notify);
         this.scratch?.stop();
         this.stopDeckCoast();
         if (gesture && this.nodes.record.hasPointerCapture?.(gesture.id)) {
@@ -871,7 +922,7 @@ class DjConsole {
     renderPosition() {
         this.updateScratchVolume();
         const length = this.currentTrack?.length || 0;
-        const preview = this.gesture?.position;
+        const preview = this.gesture?.vinyl ? undefined : this.gesture?.position;
         const position = Math.round(djClamp(preview ?? this.deckPosition, 0, length));
         const text = msToReadableTime(position);
         const max = String(Math.floor(length / 1000));
@@ -883,8 +934,9 @@ class DjConsole {
         this.nodes.record.setAttribute("aria-valuetext", text);
         const rotation = (this.scrubRotation ?? 0) + (this.gesture?.rotation ?? 0);
         this.nodes.record.style.setProperty("--dj-scrub", `${rotation}deg`);
-        this.nodes["scrub-time"].hidden = preview === undefined;
-        this.nodes["scrub-time"].textContent = text;
+        const vinyl = this.gesture?.vinyl;
+        this.nodes["scrub-time"].hidden = !vinyl && preview === undefined;
+        this.nodes["scrub-time"].textContent = vinyl ? "Scratch" : text;
     }
 
     renderTuning() {

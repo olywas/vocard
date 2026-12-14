@@ -15,7 +15,7 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         self.pending = []
         self.next_started = asyncio.Event()
         self.node = SimpleNamespace(
-            _session_id="fake", _logger=logging.getLogger(__name__), _available=True,
+            _session_id="fake", _scratch_enabled=True, _logger=logging.getLogger(__name__), _available=True,
             yt_ratelimit=None, send=AsyncMock(side_effect=self.node_request),
         )
         self.member = SimpleNamespace(id=1, name="DJ", bot=True,
@@ -132,8 +132,9 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         self.patches.clear()
         await self.change(type="add", tag="vaporwave", fadeMs=3_000)
         await self.change(type="remove", tag="vaporwave", fadeMs=3_000)
+        preset = {"timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1}}
         self.assertEqual([patch["filters"] for patch in self.patches if "filters" in patch], [
-            {"timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1}}, {},
+            {"pluginFilters": {"vocardFx": {"durationMs": 1, "from": preset, "to": preset}}}, {},
         ])
         self.assertIsNone(self.player._active_effect_fade)
         self.assertTrue(self.player.is_paused)
@@ -240,7 +241,12 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(fields=fields):
                 self.assertIsNone(await self.change(type="add", tag="distortion", **fields))
-                self.assertEqual(self.patches[-2]["filters"], {"distortion": expected})
+                settings = {"distortion": expected}
+                if "fadeMs" in fields:
+                    self.assertEqual(self.patches[-2]["filters"],
+                                     {"pluginFilters": {"vocardFx": {"durationMs": 1, "from": settings, "to": settings}}})
+                else:
+                    self.assertEqual(self.patches[-2]["filters"], settings)
 
     async def test_timescale_fade_starts_from_the_current_values_when_reversed(self):
         await self.start_queue(with_next=False)
@@ -275,8 +281,10 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
             "durationMs": 750, "from": {"timescale": {"speed": 1.0390625, "pitch": 1.046875, "rate": 1}},
             "to": {"timescale": {"speed": 1.25, "pitch": 1.3, "rate": 1}},
         })
+        preset = {"timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1}}
         self.assertEqual(self.patches[-2]["filters"], {
-            "equalizer": equalizer, "timescale": {"speed": 0.8, "pitch": 0.8, "rate": 1},
+            "equalizer": equalizer,
+            "pluginFilters": {"vocardFx": {"durationMs": 1, "from": preset, "to": preset}},
         })
 
     async def test_timescale_ramp_from_previous_play_is_not_used_for_new_track(self):
@@ -371,11 +379,14 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=1_000))
         self.assertEqual(self.patches, [])
 
-    async def test_effect_fade_is_ordinary_while_idle_or_when_duration_is_zero(self):
-        self.assertIsNone(await self.change(type="add", tag="lowpass", fadeMs=800))
-        self.assertEqual(self.patches[-1], {"filters": {"lowPass": {"smoothing": 20}}})
-        await self.start_queue(with_next=False)
+    async def test_effect_fade_is_steady_while_idle_and_removal_at_zero_is_immediate(self):
         self.node.send.side_effect = self.confirm_filters
+        self.assertIsNone(await self.change(type="add", tag="lowpass", fadeMs=800))
+        preset = {"lowPass": {"smoothing": 20}}
+        self.assertEqual(self.patches[-1], {"filters": {
+            "pluginFilters": {"vocardFx": {"durationMs": 1, "from": preset, "to": preset}},
+        }})
+        await self.start_queue(with_next=False)
         self.patches.clear()
 
         self.assertIsNone(await self.change(type="remove", tag="lowpass", fadeMs=0))
@@ -423,6 +434,64 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await self.change(type="add", tag="lowpass", fadeMs=duration))
                 self.assertEqual(self.patches[-2]["filters"]["pluginFilters"]["vocardFx"]["durationMs"], duration)
                 self.assertIsNone(await self.change(type="remove", tag="lowpass", fadeMs=0))
+
+    async def test_immediate_panel_effect_uses_one_steady_dsp_chain_for_a_later_fade(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        preset = {"tremolo": {"frequency": 0.5, "depth": 1}}
+        self.assertIsNone(await self.change(type="add", tag="tremolo", payload=preset, fadeMs=0))
+        immediate = self.patches[-2]["filters"].get("pluginFilters", {}).get("vocardFx")
+        self.assertEqual(immediate, {"durationMs": 1, "from": preset, "to": preset})
+        self.assertIsNone(self.player._active_effect_fade)
+
+        self.assertIsNone(await self.change(type="remove", tag="tremolo", fadeMs=1_000))
+        self.assertEqual(self.patches[-2]["filters"]["pluginFilters"]["vocardFx"],
+                         {"durationMs": 1_000, "from": preset, "to": {}})
+
+    async def test_next_track_starts_a_panel_preset_at_its_steady_target(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        self.assertIsNone(await self.change(type="add", tag="tremolo", fadeMs=1_000))
+        preset = {"tremolo": {"frequency": 2, "depth": 0.5}}
+
+        await self.player.play(self.track("replacement"))
+        patch = self.patches[-1]
+        self.assertIn("track", patch)
+        steady = patch["filters"].get("pluginFilters", {}).get("vocardFx")
+        self.assertEqual(steady, {"durationMs": 1, "from": preset, "to": preset})
+        self.assertIsNone(self.player._active_effect_fade)
+        await self.player.play(self.track("fresh"))
+        self.assertNotIn("filters", self.patches[-1])
+
+    async def test_steady_effect_falls_back_to_native_without_restarting_the_track(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        self.assertIsNone(await self.change(type="add", tag="tremolo", fadeMs=1_000))
+
+        async def unconfigured_node(method, query, data):
+            result = await self.confirm_filters(method, query, data)
+            result["filters"] = {key: value for key, value in result["filters"].items()
+                                 if key != "pluginFilters"}
+            return result
+
+        self.node.send.side_effect = unconfigured_node
+        self.patches.clear()
+        with self.assertLogs(__name__, logging.WARNING):
+            await self.player.play(self.track("replacement"))
+        preset = {"tremolo": {"frequency": 2, "depth": 0.5}}
+        self.assertEqual(len(self.patches), 2)
+        self.assertIn("track", self.patches[0])
+        self.assertEqual(self.patches[1], {"filters": preset})
+
+        self.patches.clear()
+        with self.assertLogs(__name__, logging.WARNING):
+            self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=0))
+        combined = {**preset, "rotation": {"rotationHz": 5}}
+        self.assertEqual(self.patches, [
+            {"filters": {"pluginFilters": {"vocardFx": {"durationMs": 1, "from": combined, "to": combined}}}},
+            {"filters": combined},
+            {"position": 12_000},
+        ])
 
     async def test_invalid_controls_leave_playback_unchanged(self):
         for data in [
@@ -805,3 +874,85 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(notice["trackId"], track.track_id)
         self.assertEqual(notice["currentPosition"], 12_000)
         self.assertTrue(notice["isPaused"])
+
+    async def test_vinyl_sends_bounded_rates_and_release_without_seeking_or_changing_master_volume(self):
+        from voicelink.ipc.methods import updateScratch
+        await self.start_queue()
+        token = self.player._playback_id
+        for rate, release in [(-1.25, False), (0, True)]:
+            data = {"playbackId": token, "rate": rate, "release": release, "untrusted": "skip"}
+            self.assertIsNone(await updateScratch(self.player, self.member, data))
+            sent = self.node.send.await_args.kwargs
+            self.assertEqual(sent["query"], "vocard/sessions/fake/players/2/scratch")
+            self.assertEqual(sent["method"].value, "post")
+            self.assertEqual(sent["data"], {"playbackId": token, "rate": rate, "release": release})
+        self.assertTrue((await self.state())["vinyl"])
+        self.assertEqual(self.player.volume, 80)
+
+    async def test_vinyl_rejects_non_dj_stale_malformed_or_live_controls(self):
+        from voicelink.ipc.methods import updateScratch
+        track, _ = await self.start_queue()
+        valid = {"playbackId": self.player._playback_id, "rate": 1, "release": False}
+        before = self.node.send.await_count
+        with patch.object(Player, "is_privileged", return_value=False):
+            self.assertIn("DJ_PERMISSION_DENIED", (await updateScratch(self.player, self.member, valid))["msg"])
+        for invalid in [{"playbackId": "stale"}, {"rate": True}, {"rate": float("nan")},
+                        {"rate": -3.1}, {"rate": "1"}, {"release": 1}]:
+            self.assertIn("DJ_SCRATCH", (await updateScratch(self.player, self.member, {**valid, **invalid}))["msg"])
+        self.assertEqual(self.node.send.await_count, before)
+        await self.player.play(self.track("live", live=True))
+        before = self.node.send.await_count
+        result = await updateScratch(self.player, self.member, {**valid, "playbackId": self.player._playback_id})
+        self.assertIn("DJ_SCRATCH", result["msg"])
+        self.assertEqual(self.node.send.await_count, before)
+
+    def test_vinyl_budget_is_separate_and_recovers(self):
+        from voicelink.ipc.methods import _take_scratch_tick, SCRATCH_COUNTER
+        with patch.dict(SCRATCH_COUNTER, clear=True):
+            self.assertTrue(all(_take_scratch_tick(1, i / 25) for i in range(250)))
+            self.assertTrue(all(_take_scratch_tick(2, 10) for _ in range(6)))
+            self.assertFalse(_take_scratch_tick(2, 10))
+            self.assertTrue(_take_scratch_tick(1, 10))
+            self.assertTrue(_take_scratch_tick(2, 11))
+            self.assertNotIn(1, SCRATCH_COUNTER)
+
+    async def test_vinyl_unavailable_without_node_support(self):
+        from voicelink.ipc.methods import updateScratch
+        await self.start_queue()
+        self.node._scratch_enabled = False
+        self.assertFalse((await self.state())["vinyl"])
+        before = self.node.send.await_count
+        error = await updateScratch(self.player, self.member,
+                                    {"playbackId": self.player._playback_id, "rate": 1, "release": False})
+        self.assertIn("DJ_SCRATCH_UNAVAILABLE", error["msg"])
+        self.assertEqual(self.node.send.await_count, before)
+
+    async def test_vinyl_error_matches_the_sanitised_report(self):
+        import json
+        import audio_report
+        from voicelink.ipc.methods import updateScratch
+        await self.start_queue()
+        self.node.send.side_effect = NodeException("private URL", status=429)
+        with self.assertLogs("vocard.ipc_client", level="WARNING") as logs:
+            error = await updateScratch(self.player, self.member,
+                                        {"playbackId": self.player._playback_id, "rate": 1, "release": False})
+        line = audio_report._event_line(logs.records[0])
+        event = json.loads(line)
+        self.assertEqual(event["op"], "updateScratch")
+        self.assertEqual(event["event"], "DJ_SCRATCH_BUSY")
+        self.assertEqual(event["reason"], "scratch_busy")
+        self.assertEqual(event["stage"], "audio")
+        self.assertIn(event["id"], error["msg"])
+        self.assertNotIn(b"private", line)
+        self.node.send.side_effect = self.node_request
+
+    async def test_vinyl_renderer_failure_recovers_the_engine_reference(self):
+        from voicelink.ipc.methods import updateScratch
+        await self.start_queue()
+        ref = "34754afe53bb4227b667e79f07c27fd3"
+        self.node.send.side_effect = NodeException("failed", status=503, reference=ref)
+        error = await updateScratch(self.player, self.member,
+                                    {"playbackId": self.player._playback_id, "rate": -1, "release": False})
+        self.assertIn("DJ_SCRATCH_RENDER_FAILED", error["msg"])
+        self.assertIn(ref, error["msg"])
+        self.node.send.side_effect = self.node_request

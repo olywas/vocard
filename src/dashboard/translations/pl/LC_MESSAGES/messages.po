@@ -1740,8 +1740,80 @@ msgstr "Przeciągnij w lewo lub w prawo, aby zmienić wartość."
 msgid "Turn the rim or drag from the center to adjust."
 msgstr "Obróć obrzeże lub przeciągnij od środka, aby zmienić wartość."
 
-msgid "Grab the outer ring and turn the record to seek. Drag the center label left or right for larger jumps. You can also use the arrow keys."
-msgstr "Chwyć zewnętrzny pierścień i obróć płytę, aby zmienić pozycję odtwarzania. Przeciągnij środkową etykietę w lewo lub w prawo, aby przeskoczyć dalej. Możesz też użyć klawiszy strzałek."
+msgid "Turn the outer ring to scratch. Drag the center label left or right or use the arrow keys to seek."
+msgstr "Kręć płytą za jej zewnętrzny pierścień, żeby scratchować. Przewijaj środkową etykietą w lewo i w prawo lub użyj strzałek."
 
 msgid "Scratch audio is unavailable. Allow sound in this browser and try again."
 msgstr "Nie udało się odtworzyć scratchu. Zezwól na dźwięk w przeglądarce i spróbuj ponownie."
+
+msgid "DJ_SCRATCH_UNAVAILABLE ({0}): scratch is unavailable. Play a seekable song and try again."
+msgstr "DJ_SCRATCH_UNAVAILABLE ({0}) · Scratch jest niedostępny. Włącz utwór, który można przewijać, i spróbuj ponownie."
+
+msgid "Voice sender timing"
+msgstr "Odstępy w pracy nadajnika"
+
+msgid "Longest gap between polls"
+msgstr "Najdłuższa przerwa w pracy nadajnika"
+
+msgid "Frame ready to next poll"
+msgstr "Od gotowej ramki do kolejnego cyklu"
+
+msgid "Audio frame processing"
+msgstr "Przygotowanie ramki do wysyłki"
+
+msgid "Before reading a frame"
+msgstr "Przed odczytem ramki"
+
+msgid "Reading the audio frame"
+msgstr "Odczyt ramki dźwięku"
+
+msgid "Copying the frame"
+msgstr "Kopiowanie ramki"
+
+msgid "Ready frame to UDP queue"
+msgstr "Od gotowej ramki do kolejki UDP"
+
+msgid "Blocked sender cycles"
+msgstr "Wstrzymane cykle nadajnika"
+
+msgid "Full UDP queue"
+msgstr "Pełna kolejka UDP"
+
+msgid "Waiting for transport"
+msgstr "Oczekiwanie na połączenie"
+
+msgid "Waiting for DAVE encryption"
+msgstr "Oczekiwanie na szyfrowanie DAVE"
+
+msgid "Free slots in the UDP queue"
+msgstr "Wolne miejsca w kolejce UDP"
+
+msgid "Fewest free slots"
+msgstr "Najmniej wolnych miejsc"
+
+msgid "Most free slots"
+msgstr "Najwięcej wolnych miejsc"
+
+msgid "Sender activity per sample"
+msgstr "Aktywność nadajnika w próbce"
+
+msgid "Sender cycles"
+msgstr "Cykle nadajnika"
+
+msgid "Packets queued"
+msgstr "Pakiety przyjęte do kolejki"
+
+msgid "Packets rejected"
+msgstr "Odrzucone pakiety"
+
+msgid "Gateway ping tracks bot commands. Voice ping tracks the voice connection. Neither measures when a listener hears the sound."
+msgstr "Ping bramy dotyczy połączenia sterującego bota, a ping głosu dotyczy serwera głosowego. Żaden nie mierzy czasu do usłyszenia dźwięku."
+
+msgid "Sender timings show the longest intervals in each sample. They may refer to different frames. Joining the UDP queue does not confirm delivery."
+msgstr "Wykresy czasu pokazują najdłuższe odstępy w próbce. Mogą dotyczyć różnych ramek. Przyjęcie do kolejki UDP nie potwierdza odbioru dźwięku."
+
+msgid "DJ_SCRATCH_BUSY ({0}) · Another record is being scratched. Try again in a moment."
+msgstr "DJ_SCRATCH_BUSY ({0}) · Scratch jest już używany. Spróbuj ponownie za chwilę."
+
+msgid "DJ_SCRATCH_RENDER_FAILED ({0}) · Scratch audio failed. Wait five seconds and try again."
+msgstr "DJ_SCRATCH_RENDER_FAILED ({0}) · Nie udało się odtworzyć scratchu. Odczekaj pięć sekund i spróbuj ponownie."

@@ -11,7 +11,7 @@ USER_OPERATIONS = frozenset({
     "getPlaylist", "getRecommendation", "getSettings", "getTracks", "initPlayer", "initUser",
     "moveTrack", "removeTrack", "repeatTrack", "searchAndPlay", "shuffleTrack", "skipTo",
     "toggleAutoplay", "updateFilter", "updatePause", "updatePlaylist", "updatePosition",
-    "updateSelectedBot", "updateSettings", "updateVolume",
+    "updateSelectedBot", "updateSettings", "updateVolume", "updateScratch",
 })
 MANAGE_GUILD = 1 << 5
 ADMINISTRATOR = 1 << 3
