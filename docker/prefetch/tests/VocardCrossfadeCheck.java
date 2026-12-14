@@ -1,6 +1,7 @@
 package vocard.prefetch;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sedmelluq.discord.lavaplayer.filter.FloatPcmAudioFilter;
 import com.sedmelluq.discord.lavaplayer.natives.opus.OpusDecoder;
 import com.sedmelluq.discord.lavaplayer.natives.opus.OpusEncoder;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayer;
@@ -25,6 +26,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInput;
 import java.io.DataOutput;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -33,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -55,6 +58,7 @@ public final class VocardCrossfadeCheck {
         method -> method.equals("getRemoteAddr") ? "192.0.2.1" : null);
 
     public static void main(String[] args) throws Exception {
+        checkPeakProtectionWithEffects();
         var source = new Fixtures();
         try (var test = new Harness(source)) {
             signalAndAdoption(test);
@@ -81,6 +85,130 @@ public final class VocardCrossfadeCheck {
             shortenToOutgoing(test);
         }
         System.out.println("Crossfade Opus signal, 10 ms control, continuity, end and cancellation checks passed.");
+    }
+
+    private static void checkPeakProtectionWithEffects() throws Exception {
+        var quiet = mixEffectPackets(0.35f);
+        var loud = mixEffectPackets(0.89f);
+        require(quiet.clippedSamples == 0 && quiet.peak > 13_400 && quiet.peak < 17_100,
+            "The headroom protection changed normal equal-power mixing: " + quiet.peak);
+        require(loud.soloPeak < 32_000 && loud.soloPeak > 26_000,
+            "The loud fixture must be close to full scale without clipping each input: " + loud.soloPeak);
+        require(loud.peak < 32_700 && loud.clippedSamples == 0,
+            "Joining two hot tracks clipped after effects: " + loud);
+        require(loud.stereoRatio > 0.51 && loud.stereoRatio < 0.58,
+            "The headroom protection changed the stereo balance: " + loud.stereoRatio);
+    }
+
+    private record MixMeasurement(int peak, int soloPeak, int clippedSamples, double stereoRatio) {}
+
+    private static MixMeasurement mixEffectPackets(float amplitude) throws Exception {
+        int count = 50;
+        int durationMs = count * 20;
+        byte[][] data = packetsWithEffects(amplitude, count);
+        var outgoing = new MutableAudioFrame(ByteBuffer.allocate(4_096));
+        var incoming = new MutableAudioFrame(ByteBuffer.allocate(4_096));
+        var target = new MutableAudioFrame(ByteBuffer.allocate(4_096));
+        var clock = ManagementFactory.getThreadMXBean();
+        var nanoseconds = new long[count];
+
+        int peak = 0;
+        int soloPeak = 0;
+        int clipped = 0;
+        double leftPower = 0;
+        double rightPower = 0;
+        try (var mixer = new VocardCrossfadePcm(); var mixed = new Decode(); var solo = new Decode()) {
+            mixer.start();
+            for (int index = 0; index < count; index++) {
+                setPacket(outgoing, data[index], index);
+                setPacket(incoming, data[index], index);
+                long started = clock.getCurrentThreadCpuTime();
+                mixer.mix(target, outgoing, incoming, index * 20, durationMs);
+                nanoseconds[index] = clock.getCurrentThreadCpuTime() - started;
+                require(target.getTimecode() == 20L * index && target.getFormat().equals(DISCORD_OPUS),
+                    "The mixer changed the frame count, order or voice format");
+                mixed.accept(target.getData());
+                solo.accept(data[index]);
+                if (index >= 15 && index < 35) {
+                    for (int sample = 0; sample < SAMPLES; sample++) {
+                        int left = mixed.pcm.get(sample * 2);
+                        int right = mixed.pcm.get(sample * 2 + 1);
+                        int level = Math.max(Math.abs(left), Math.abs(right));
+                        peak = Math.max(peak, level);
+                        soloPeak = Math.max(soloPeak, Math.abs((int) solo.pcm.get(sample * 2)));
+                        clipped += level >= 32_760 ? 1 : 0;
+                        leftPower += (double) left * left;
+                        rightPower += (double) right * right;
+                    }
+                }
+            }
+        }
+        Arrays.sort(nanoseconds);
+        var measurement = new MixMeasurement(peak, soloPeak, clipped, Math.sqrt(rightPower / leftPower));
+        System.out.printf(Locale.ROOT,
+            "Mix FX amplitude %.2f: %s, %d Opus packets / %d ms, CPU p50 %.3f, p95 %.3f, max %.3f ms%n",
+            amplitude, measurement, count, durationMs, nanoseconds[count / 2] / 1e6,
+            nanoseconds[(int) (count * 0.95)] / 1e6, nanoseconds[count - 1] / 1e6);
+        return measurement;
+    }
+
+    private static void setPacket(MutableAudioFrame frame, byte[] data, int index) {
+        frame.store(data, 0, data.length);
+        frame.setFormat(DISCORD_OPUS);
+        frame.setVolume(100);
+        frame.setTimecode(index * 20L);
+    }
+
+    private static byte[][] packetsWithEffects(float amplitude, int count) throws InterruptedException {
+        var packets = new byte[count][];
+        var pcm = samples();
+        var bytes = ByteBuffer.allocateDirect(4_096);
+        var input = new float[2][SAMPLES];
+        var fx = Json.Default.parseToJsonElement("""
+            {"durationMs":1,"from":{},"to":{"lowPass":{"smoothing":4},
+              "tremolo":{"frequency":0.7,"depth":0.07}}}
+            """);
+        var encoder = new OpusEncoder(RATE, 2, 10);
+        try {
+            var filter = new VocardFxExtension().build(fx, DISCORD_OPUS, new FloatPcmAudioFilter() {
+                int next;
+
+                @Override public void process(float[][] block, int offset, int length) {
+                    for (int end = offset + length; offset < end; offset++) {
+                        pcm.put((short) Math.round(block[0][offset] * Short.MAX_VALUE));
+                        pcm.put((short) Math.round(block[1][offset] * Short.MAX_VALUE));
+                        if (!pcm.hasRemaining()) {
+                            pcm.flip();
+                            byte[] data = new byte[encoder.encode(pcm, SAMPLES, bytes)];
+                            bytes.get(data);
+                            packets[next++] = data;
+                            pcm.clear();
+                        }
+                    }
+                }
+
+                @Override public void seekPerformed(long requested, long provided) {}
+                @Override public void flush() {}
+                @Override public void close() {}
+            });
+            try {
+                for (int index = 0; index < count; index++) {
+                    for (int sample = 0; sample < SAMPLES; sample++) {
+                        float value = (float) (amplitude * Math.sin(2 * Math.PI * FIRST * sample / RATE));
+                        input[0][sample] = value;
+                        input[1][sample] = value * 0.55f;
+                    }
+                    filter.process(input, 0, SAMPLES);
+                }
+            } finally {
+                filter.close();
+            }
+        } finally {
+            encoder.close();
+        }
+        require(Arrays.stream(packets).noneMatch(java.util.Objects::isNull),
+            "The effects fixture did not produce all its Opus packets");
+        return packets;
     }
 
     private static void signalAndAdoption(Harness test) throws Exception {

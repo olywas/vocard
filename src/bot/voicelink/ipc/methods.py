@@ -32,6 +32,7 @@ from voicelink.radio_display import radio_state
 from voicelink.player import check_voice_permissions
 from voicelink.spotify_playlist import SpotifyImportError, SpotifyPlaylist, load_spotify_playlist, profile_name, spotify_playlist_id
 from voicelink.utils import TempCtx
+from .home_recommendations import HomeRecommendations
 
 if TYPE_CHECKING:
     from .client import IPCClient
@@ -256,6 +257,9 @@ def _decode_panel_track(track_id) -> Optional[Dict]:
         return None
 
 
+_home_recommendations = HomeRecommendations()
+
+
 async def getRecommendation(bot: commands.Bot, data: Dict) -> Dict:
     track_id = data.get("trackId")
     if not (track_data := _decode_panel_track(track_id)):
@@ -263,9 +267,17 @@ async def getRecommendation(bot: commands.Bot, data: Dict) -> Dict:
     node = NodePool.get_node()
     if not node or not node._available:
         raise NodeNotAvailable
-    track = Track(track_id=track_id, info=track_data, requester=bot.user)
-    tracks = await track.get_recommendations(node)
-    return {**panel_reply(data), "tracks": [result.track_id for result in tracks] if tracks else []}
+
+    async def load_tracks():
+        track = Track(track_id=track_id, info=track_data, requester=bot.user)
+        tracks = await track.get_recommendations(node)
+        return tuple(result.track_id for result in tracks) if tracks else ()
+
+    if data.get("callback") == "main-page":
+        tracks = await _home_recommendations.load(node, track_id, load_tracks, timeout=HOME_OPERATION_TIMEOUT)
+    else:
+        tracks = await load_tracks()
+    return {**panel_reply(data), "tracks": list(tracks)}
 
 async def skipTo(player: Player, member: Member, data: Dict) -> None:
     if not player.is_privileged(member):

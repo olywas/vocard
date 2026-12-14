@@ -29,6 +29,12 @@ Ostatni test uruchamia kontener i wolumen jednorazowy. Używa rzeczywistych usł
 
 Po wdrożeniu sprawdź zewnętrzne HTTPS, OAuth, odmowę dla osoby spoza serwera, wspólną kolejkę i słyszalny dźwięk na dwóch kontach. Sprawdź również logowanie po odtworzeniu kontenera i kopię zapasową.
 
+## Obciążenie panelu podczas odtwarzania
+
+Dashboard i nginx uruchamiają się przez `nice -n 5`. Procesy głosowe zachowują dotychczasowe priorytety. W obrębie kontenera nadal obowiązuje jeden limit CPU. nginx serwuje pliki z `/opt/dashboard/static` bez uruchamiania obsługi sesji. Parametr `v` z numerem wydania umożliwia przechowywanie zasobów przez 7 dni. Po zmianie JS lub CSS przy publikacji zmień numer wydania. Bez wersji przeglądarka ponownie sprawdza aktualność pliku. Test dwóch sesji weryfikuje ETag, odpowiedź 304 i wyłączenie buforowania strony prywatnej.
+
+Powtarzane odczyty polecanych na stronie głównej dla tej samej ścieżki i węzła korzystają z jednego zadania. Pamięć do 64 odpowiedzi po maksymalnie 32 KiB przechowuje tylko identyfikatory utworów przez 120 s. Puste wyniki i błędy są ponawiane przy kolejnym żądaniu.
+
 ## Playlisty i limity
 
 Test w `tests/check-room.py` zastępuje odpowiedzi HTTP Spotify. Wysyła podgląd przekraczający 128 KiB, a potem przez dwa gniazda sprawdza izolację, zapis w MongoDB, zmianę listy, odświeżenie na żądanie, automat i dodawanie zaznaczonych utworów. W środowisku testowym bez sekretów nie sprawdzisz uprawnień rzeczywistej aplikacji Spotify.
@@ -48,6 +54,8 @@ Bot przekazuje stan początkowy i docelowy do `filters.pluginFilters.vocardFx`. 
 Podczas budowy obrazu `VocardFxCheck` sprawdza wyniki przetwarzania próbek, czas, pozycję i zachowanie po przewinięciu. Do odsłuchu na Discordzie sprawdź oba kierunki przejścia, szybką zmianę presetu oraz zakończenie utworu. Potwierdzenie polecenia w panelu oznacza przyjęcie ustawień. Czas dotarcia dźwięku do słuchacza zależy też od buforów i sieci.
 
 ### Nakładanie utworów
+
+Podczas nakładania dwóch ramek PCM mikser porównuje wartości bezwzględne obu kanałów w każdej parze próbek. Od 86% zakresu łagodnie ogranicza ich wspólny szczyt poniżej 96% przed kodowaniem Opus. Nie dodaje bufora. Test `VocardCrossfadeCheck` sprawdza głośne i ciche ścieżki z efektami oraz równowagę stereo.
 
 Lokalny węzeł ogłasza `crossfade` przez `/v4/vocard/capabilities`. Przy braku obsługi panel opisuje sekwencyjne wyciszenie i wejście. W automacie bot zaczyna przygotowanie następnego utworu na sekundę przed planowanym miksem. Przy ręcznym starcie czeka na gotowość źródła. Gdy w kolejce brakuje następnego utworu, nadal można zapisać ustawienia automatu.
 

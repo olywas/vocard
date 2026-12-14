@@ -17,6 +17,8 @@ final class VocardCrossfadePcm implements AutoCloseable {
     private static final int SAMPLES = DISCORD_OPUS.chunkSampleCount;
     private static final int RESTORE_SAMPLES = 3 * SAMPLES;
     private static final int PACKET_BYTES = VocardScratch.MAX_PACKET_BYTES;
+    private static final double PEAK_KNEE = 0.86 * Short.MAX_VALUE;
+    private static final double PEAK_HEADROOM = 0.10 * Short.MAX_VALUE;
 
     private final ByteBuffer packet = ByteBuffer.allocateDirect(PACKET_BYTES);
     private final byte[] bytes = new byte[PACKET_BYTES];
@@ -62,6 +64,7 @@ final class VocardCrossfadePcm implements AutoCloseable {
             decode(incoming, next, second);
         }
         mixed.clear();
+        boolean overlap = outgoing != null && next != null;
         boolean recoverOutgoing = outgoing != null && !outgoingAvailable;
         boolean recoverIncoming = next != null && !incomingAvailable;
         for (int i = 0; i < SAMPLES; i++) {
@@ -70,13 +73,13 @@ final class VocardCrossfadePcm implements AutoCloseable {
             double recovery = (i + 1) / (double) SAMPLES;
             double outGain = Math.cos(angle) * (recoverOutgoing ? recovery : 1);
             double inGain = Math.sin(angle) * (recoverIncoming ? recovery : 1);
-            for (int channel = 0; channel < CHANNELS; channel++) {
-                int sample = i * CHANNELS + channel;
-                double out = outgoing == null ? 0 : first.get(sample) * outGain;
-                double in = next == null ? 0 : second.get(sample) * inGain;
-                double value = out + in;
-                mixed.put((short) Math.round(Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value))));
-            }
+            int sample = i * CHANNELS;
+            double left = (outgoing == null ? 0 : first.get(sample) * outGain)
+                + (next == null ? 0 : second.get(sample) * inGain);
+            double right = (outgoing == null ? 0 : first.get(sample + 1) * outGain)
+                + (next == null ? 0 : second.get(sample + 1) * inGain);
+            double gain = overlap ? softKneeGain(Math.max(Math.abs(left), Math.abs(right))) : 1;
+            mixed.put((short) Math.round(left * gain)).put((short) Math.round(right * gain));
         }
         outgoingAvailable = outgoing != null;
         incomingAvailable = next != null;
@@ -122,6 +125,17 @@ final class VocardCrossfadePcm implements AutoCloseable {
 
     void markIncomingMissing() {
         incomingAvailable = false;
+    }
+
+    private static double softKneeGain(double peak) {
+        if (peak <= PEAK_KNEE) {
+            return 1;
+        }
+        // The curve starts at unity slope and stays below 96% full scale before Opus.
+        // Apply the same instantaneous gain to both channels to keep their balance.
+        double excess = peak - PEAK_KNEE;
+        double limited = PEAK_KNEE + PEAK_HEADROOM * excess / (PEAK_HEADROOM + excess);
+        return limited / peak;
     }
 
     private static void scaleSample(ShortBuffer pcm, int index, double gain) {

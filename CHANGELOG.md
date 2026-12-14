@@ -5,6 +5,8 @@
 ### English
 
 - Voice delivery now runs in a separate Linux process. It waits 30 ms at startup, then sends prepared packets every 20 ms while the 600 ms queue has data. Short pauses in Java can pass without interrupting playback. If the sender fails, Vocard switches back to Koe.
+- The dashboard and nginx run at a lower CPU priority than voice playback. nginx serves public assets directly and lets browsers reuse versioned files for seven days. Reopening Home can reuse successful recommendations for the same track for two minutes.
+- A stereo peak limiter reduces clipping when two loud tracks overlap, including mixes with effects. It leaves single tracks and quiet samples unchanged.
 - The DJ console mixes eligible queued tracks for 1–12 seconds. Preview the transition with an empty queue, adjust the overlap in 0.01-second steps, or start a mix manually. With automation off, the preview shows a cut. The controls adapt to narrow screens.
 - All nine effects and OFF fit without scrolling inside the effects panel. Effect fade-in, fade-out, tempo and pitch each have a separate 0–5 second control. Zero applies a change immediately.
 - Radio shows the current title and artist when available. Choose the title to search YouTube. Recent radio songs appear only during radio playback. Skipping a station can reuse the first queued song if it is ready.
@@ -13,7 +15,7 @@
 - The bot leaves after one full minute without human listeners, including in 24/7 mode. Returning before the timer expires cancels the disconnect.
 - `/ping` separates bot and voice gateway latency and shows the channel’s region setting. Audio charts align measurements to their sampling windows. The JSONL report adds sender activity, local send errors, fallback events and Linux scheduling data when available.
 
-**Limits.** The new sender was tested with an isolated voice simulator. Network loss, a stalled host or an empty queue can still interrupt audio. The report cannot confirm what listeners heard. Live streams and tracks with incompatible start or end markers cannot overlap. Older audio nodes use sequential fades.
+**Limits.** The new sender was tested with an isolated voice simulator. Network loss, a stalled host or an empty voice packet buffer can still interrupt audio. The report cannot confirm what listeners heard. Live streams and tracks with incompatible start or end markers cannot overlap. Older audio nodes use sequential fades.
 
 **Update.** Save the audio report, pull `ghcr.io/olywas/vocard:latest` and recreate the container with your existing `/config` mount. If you use the beta channel, switch the image to `latest` to follow stable updates. No new credentials are required.
 
@@ -22,6 +24,8 @@
 ### Polski
 
 - Osobny proces w Linuksie czeka przy starcie 30 ms, a potem wysyła przygotowane pakiety głosowe co 20 ms, dopóki ma zapas w kolejce o długości 600 ms. Dzięki temu krótkie pauzy Javy mogą pozostać niesłyszalne. Przy awarii nadajnika Vocard wraca do wysyłania przez Koe.
+- Panel i nginx mają niższy priorytet procesora niż odtwarzanie. nginx podaje publiczne pliki bezpośrednio. Przeglądarka może korzystać z wersjonowanych plików przez siedem dni. Przy powrocie na stronę główną panel może przez dwie minuty użyć już pobranych rekomendacji dla danego utworu.
+- Ogranicznik szczytów stereo łagodzi przesterowanie przy nakładaniu dwóch głośnych ścieżek, także z efektami. Zachowuje poziom pojedynczych utworów i cichych próbek.
 - Konsola DJ nakłada na siebie utwory z kolejki przez 1–12 sekund. Przejście można podejrzeć przy pustej kolejce, ustawić czas z dokładnością do 0,01 s lub ręcznie rozpocząć miks. Po wyłączeniu automatu podgląd pokazuje cięcie. Układ dopasowuje się do węższych ekranów.
 - W panelu efektów widać wszystkie dziewięć efektów i kafelek OFF bez przewijania. Osobne suwaki regulują czas wejścia i wyjścia efektu oraz zmianę tempa i tonacji w zakresie 0–5 s. Zero oznacza zmianę natychmiastową.
 - Gdy radio podaje tytuł i wykonawcę, widać je w odtwarzaczu. Kliknięcie tytułu wyszukuje piosenkę na YouTube. Historia radiowa pojawia się tylko podczas słuchania stacji. Po pominięciu radia bot może wykorzystać wcześniej przygotowany pierwszy utwór z kolejki.
@@ -30,7 +34,7 @@
 - Bot opuszcza kanał po pełnej minucie bez słuchaczy, również w trybie 24/7. Powrót słuchacza przed upływem minuty anuluje odliczanie.
 - `/ping` pokazuje osobno opóźnienie bramy bota i bramy głosowej oraz ustawiony region kanału. Wykresy uwzględniają czas wykonania pomiaru. Raport JSONL zawiera aktywność nadajnika, lokalne błędy wysyłki, przełączenia na Koe i dostępne dane o przydziale procesora w Linuksie.
 
-**Ograniczenia.** Testy nadajnika przeprowadzono w izolowanym symulatorze połączenia głosowego. Utrata pakietów, zatrzymanie całego serwera lub wyczerpanie kolejki nadal mogą przerwać dźwięk. Raport nie potwierdza odbioru u słuchacza. Miks pomija transmisje na żywo i utwory z niezgodnymi znacznikami początku lub końca. Starsze węzły audio wyciszają utwory po kolei.
+**Ograniczenia.** Testy nadajnika przeprowadzono w izolowanym symulatorze połączenia głosowego. Utrata pakietów, zatrzymanie całego serwera lub brak przygotowanych pakietów głosowych nadal mogą przerwać dźwięk. Raport nie potwierdza odbioru u słuchacza. Miks pomija transmisje na żywo i utwory z niezgodnymi znacznikami początku lub końca. Starsze węzły audio wyciszają utwory po kolei.
 
 **Aktualizacja.** Pobierz raport audio i obraz `ghcr.io/olywas/vocard:latest`, a następnie odtwórz kontener z dotychczasowym katalogiem `/config`. Aby przejść z bety na wydania stabilne, ustaw obraz z tagiem `latest`. Dotychczasowe dane logowania wystarczą.
 

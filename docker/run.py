@@ -224,6 +224,10 @@ class Supervisor:
 
     def start(self, name, args, *, env, cwd="/tmp"):
         self.check()
+        # nice execs in place. Web workers inherit the lower priority without
+        # changing the audio processes, requesting privileges or capping idle CPU.
+        if name in ("dashboard", "nginx"):
+            args = ["/usr/bin/nice", "-n", "5", *args]
         try:
             process = subprocess.Popen(args, env=env, cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL)
         except OSError as error:

@@ -316,6 +316,19 @@ sys.exit(run.main(["health"]))
                 self.runtime.health()
         self.assertEqual(result.exception.code, "RUNTIME_HEALTH_BOT_IPC")
 
+    def test_only_web_children_run_with_lower_cpu_priority(self):
+        for name in ("nginx", "dashboard", "bot", "lavalink"):
+            with self.subTest(name=name):
+                supervisor = self.runtime.Supervisor()
+                marker = self.config / name
+                command = [sys.executable, "-c",
+                           "import os,sys,pathlib; pathlib.Path(sys.argv[1]).write_text(str(os.nice(0)))",
+                           str(marker)]
+                process = supervisor.start(name, command, env={})
+                self.assertEqual(process.wait(timeout=5), 0)
+                offset = 5 if name in ("nginx", "dashboard") else 0
+                self.assertEqual(int(marker.read_text()), min(19, os.nice(0) + offset))
+
     def test_reports_early_child_exit_even_if_its_exit_status_is_zero(self):
         supervisor = self.runtime.Supervisor()
         self.addCleanup(supervisor.close)

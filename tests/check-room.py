@@ -38,12 +38,25 @@ async def check_assets(client, headers, html):
         async with client.get(BASE + path, headers=headers, allow_redirects=False) as response:
             assert response.status == 200 and response.content_type in (
                 "text/javascript", "application/javascript", "text/css"), path
+            assert response.headers["Cache-Control"] == "max-age=604800", path
+            assert response.headers["X-Frame-Options"] == "DENY"
+            assert "Set-Cookie" not in response.headers
             data = await response.read()
             assert data
+            if path == assets[0]:
+                conditional = {**headers, "If-None-Match": response.headers["ETag"]}
+                async with client.get(BASE + path, headers=conditional) as cached:
+                    assert cached.status == 304 and not await cached.read()
+                async with client.get(BASE + path.split("?")[0], headers=headers) as plain:
+                    assert plain.status == 200 and plain.headers["Cache-Control"] == "no-cache"
             if "/vendor/" in path and path.split("?")[0].endswith(".js"):
                 tag = next(t for t in re.findall(r"<script[^>]+>", head) if path in t)
                 algorithm, digest = re.search(r'integrity="(sha\d+)-([^"]+)"', tag).groups()
                 assert base64.b64encode(hashlib.new(algorithm, data).digest()).decode() == digest
+
+    for path in ("/static/.env", "/static/missing.js", "/main.py"):
+        async with client.get(BASE + path, headers=headers, allow_redirects=False) as response:
+            assert response.status == 404, path
 
 
 async def session_headers(client, code):
@@ -63,6 +76,7 @@ async def check_audio_reports(client):
     manager = await session_headers(client, "test-manager")
     async with client.get(BASE + "/", headers=manager, allow_redirects=False) as response:
         assert response.status == 200
+        assert "no-store" in response.headers.get("Cache-Control", "")
         html = await response.text()
         assert 'id="audio-diagnostics"' in html and "chart.umd.min.js" in html
         await check_assets(client, manager, html)
