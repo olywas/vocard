@@ -150,7 +150,7 @@ assert.match(lyrics, /A &amp; B<br>C &lt; D/)
 
 const refreshedPlayer = {
     searchList: ["visible-search-result"], updateCurrentQueuePos() {}, updateSelectedBotView() {},
-    updateChannelMemberView() {}, updateFilterView() {}, updateInfo() {},
+    updateChannelMemberView() {}, updateFilterView() {}, updateInfo() {}, updateVolume() {}, volumeBar: { attr() {} },
 }
 api.initPlayerState.call(refreshedPlayer)
 assert.deepEqual(refreshedPlayer.searchList, ["visible-search-result"])
@@ -428,3 +428,4 @@ require("./check-library.cjs")
 require("./check-diagnostics.cjs")
 require("./check-dj-console.cjs")
 require("./check-dj-layout.cjs")
+require("./check-volume.cjs")

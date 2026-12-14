@@ -737,10 +737,6 @@ $(document).ready(function () {
         player.seekTo(($(this).val() / 500) * player.currentTrack?.length)
     })
 
-    $("#volume-bar").change(function () {
-        player.send({ op: "updateVolume", volume: $(this).val() })
-    })
-
     $("#position-bar").on("input", function () {
         if (player.timer.isRunning) {
             player.timer.stop()
@@ -750,11 +746,6 @@ $(document).ready(function () {
             $(this).css("background", `linear-gradient(to right, var(--primary) ${progress * 100}%, var(--text-muted) ${progress * 100}%)`)
             player.startTime.text(msToReadableTime(progress * player.currentTrack?.length))
         }
-    })
-
-    $("#volume-bar").on("input", function () {
-        let progress = $(this).val()
-        $(this).css("background", `linear-gradient(to right, var(--primary) ${progress}%, var(--text-muted) ${progress}%)`)
     })
 
     $(".bot-selection").on("pointerenter pointerleave", function (e) {

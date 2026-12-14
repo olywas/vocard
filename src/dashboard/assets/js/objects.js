@@ -371,7 +371,7 @@ const methods = {
         player.repeat = data?.repeatMode;
         player.channelName = data?.channelName;
         player.autoplay = data?.autoplay;
-        player.updateBar(player.volumeBar, data?.volume, data?.volume);
+        player.updateVolume(data?.volume);
         player.isDJ
             ? player.volumeBar.removeAttr("disabled")
             : player.volumeBar.attr("disabled", "disabled");
@@ -545,7 +545,7 @@ const methods = {
     },
 
     updateVolume: function (player, data) {
-        player.updateBar(player.volumeBar, data?.volume, data?.volume);
+        player.updateVolume(data?.volume);
         player.tm.showToast(
             data.requesterId,
             formatString(localeTexts.volume, data?.volume)
@@ -1109,6 +1109,9 @@ class Player {
 
         this.positionBar = $("#position-bar");
         this.volumeBar = $("#volume-bar");
+        this.volumeValue = document.getElementById("volume-value");
+        this.volumeBar.on("input", () => this.updateVolume(this.volumeBar.val()));
+        this.volumeBar.on("change", () => this.send({ op: "updateVolume", volume: this.volumeBar.val() }));
         this.likeBtn = $("#like-btn");
         this.startTime = $("#start-time");
         this.artistPortrait = new CurrentArtistPortrait(this, document.getElementById("now-playing-artist-portrait"));
@@ -1135,6 +1138,8 @@ class Player {
 
     init({ keepDj = false } = {}) {
         this.isDJ = false;
+        this.volumeBar.attr("disabled", "disabled");
+        this.updateVolume(null);
         this.date = new Date();
         this.queue = [];
 
@@ -1469,6 +1474,20 @@ class Player {
 
         this.updateBar(this.positionBar, time, progress);
         this.dj?.renderPosition();
+    }
+
+    updateVolume(value) {
+        const volume = value == null ? NaN : Number(value);
+        const isKnown = Number.isInteger(volume) && volume >= 0;
+        const barVolume = isKnown ? Math.min(volume, 100) : 0;
+        const percent = isKnown ? `${volume}%` : "—";
+        this.updateBar(this.volumeBar, barVolume, barVolume);
+        this.volumeValue.textContent = percent;
+        if (isKnown) {
+            this.volumeBar.attr("aria-valuetext", percent);
+        } else {
+            this.volumeBar.removeAttr("aria-valuetext");
+        }
     }
 
     updateBar(bar, time, progress) {
