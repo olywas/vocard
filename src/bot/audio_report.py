@@ -28,7 +28,7 @@ EVENTS = frozenset('''
     AUDIO_NODE_RETRY_FAILED AUDIO_NODE_EVENT_FAILED AUDIO_PLAYER_PENDING_FAILED
     AUDIO_PLAYER_RECOVERY_FAILED AUDIO_VOICE_STATE AUDIO_VOICE_PING AUDIO_CONTROL AUDIO_FILTER_REFRESH_FAILED
     AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
-    AUDIO_PREFETCH AUDIO_AUTOPLAY_FETCH_FAILED AUDIO_AUTOPLAY_QUEUE_FAILED AUDIO_LIVE_SAMPLE_FAILED
+    AUDIO_PREFETCH AUDIO_RADIO_METADATA_FAILED AUDIO_AUTOPLAY_FETCH_FAILED AUDIO_AUTOPLAY_QUEUE_FAILED AUDIO_LIVE_SAMPLE_FAILED
     DJ_SCRATCH_BUSY DJ_SCRATCH_RENDER_FAILED DJ_SCRATCH_UNAVAILABLE DJ_TRANSITION_FAILED DJ_CONTROL_FAILED DJ_PERMISSION_DENIED DJ_MIXER_INVALID
     DJ_TRANSITION_INVALID DJ_TRANSITION_UNAVAILABLE DJ_TRANSITION_ACTIVE
 '''.split())
@@ -52,7 +52,7 @@ ENUMS = {
         invalid_motion playback_changed track_unavailable inactive
         dj_required mixer_values transition_values unavailable active effect_tag effect_values operation
     '''.split()),
-    'stage': frozenset('player voice audio udp prepare fallback enqueue cancel write system bot wait out handoff in restore'.split()),
+    'stage': frozenset('player voice audio radio udp prepare fallback enqueue cancel write system bot wait out handoff in restore'.split()),
     'error': ERRORS,
     'origin': frozenset({'user', 'automatic'}),
     'op': frozenset({'updateFilter', 'updateScratch'}),

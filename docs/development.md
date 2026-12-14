@@ -2,6 +2,12 @@
 
 Kod bota znajduje się w `src/bot`, a panelu w `src/dashboard`. Zmiany wprowadzaj w źródłach JS, SCSS i katalogach tłumaczeń. Nginx i konfiguracja usług są w `docker/`. Katalog `deploy/docker/` zawiera [jeden plik Compose](../deploy/docker/compose.truenas.latest.yaml) i [wzór prywatnych ustawień](../deploy/docker/vocard.env.example). Aplikacja działa na Linux/amd64. MongoDB wymaga procesora z AVX.
 
+## Tytuły w radiu
+
+`RadioDisplay` w bocie obsługuje jeden odczyt na aktywny odtwarzacz, niezależnie od liczby otwartych paneli. Co 15 s sprawdza dane nadawcy lub ograniczony fragment ICY. Po błędzie transportu odstęp rośnie do 60 s. Adresy pochodzą z zamkniętego katalogu po sprawdzeniu uprawnień stacji. Tymczasowy adres strumienia nie trafia do opisu piosenki. Pauza zawiesza odczyty, a zatrzymanie usuwa bieżący tytuł. Bot przechowuje w pamięci maksymalnie 12 różnych wpisów na czas działania odtwarzacza na kanale.
+
+`initPlayer` i `trackUpdate` dostarczają stan początkowy. Aktualizacje `radioMetadata` obowiązują dla bieżących `guildId`, `playbackId` i stacji. Pole `radioStationId` pozwala rozpoznać stację po zatwierdzonym przekierowaniu. `AUDIO_RADIO_METADATA_FAILED` w raporcie audio pozwala znaleźć błąd po identyfikatorze z panelu. Brak piosenki w danych nadawcy jest prawidłowym stanem.
+
 ## Testy lokalne
 
 Docker pobiera pliki interfejsu przy budowie. `docker/dashboard_assets.py` sprawdza sumy SHA-512 archiwów z rejestru npm i kopiuje wskazane pliki bez uruchamiania skryptów pakietów. Przy uruchomieniu panelu poza Dockerem wykonaj `python ../../docker/dashboard_assets.py` z katalogu `src/dashboard`. Ustaw `VOCARD_RELEASE` na numer wydania, gdy udostępniasz panel poza środowiskiem testowym. Zmiana numeru odświeża odnośniki do skryptów i stylów w przeglądarce.

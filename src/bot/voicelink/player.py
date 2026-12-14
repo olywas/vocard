@@ -68,6 +68,7 @@ from .views import InteractiveController
 from .utils import format_ms, dispatch_message
 from .audio_sources import validate_track_source
 from .radio import playback_id, STATIONS
+from .radio_display import RadioDisplay, radio_state
 
 RELEASE = os.getenv("VOCARD_RELEASE", "dev")
 VOICE_PING_WARNING_MS = 250
@@ -214,6 +215,7 @@ class Player(VoiceProtocol):
         self._restore_filters_on_play = False
         self._tempo = 1.0
         self._dj_transition = DjTransition(self)
+        self._radio_display = RadioDisplay()
         self._paused: bool = False
         self._is_connected: bool = False
         self._ping: float = 0.0
@@ -500,6 +502,8 @@ class Player(VoiceProtocol):
 
         if previous_channel_id != channel_id:
             if previous_channel_id:
+                if display := getattr(self, "_radio_display", None):
+                    display.recent.clear()
                 if transition := getattr(self, "_dj_transition", None):
                     async with self._play_lock:
                         await transition.cancel()
@@ -557,6 +561,8 @@ class Player(VoiceProtocol):
                         and self._recommendation_attempt == self._playback_id
                         and task and task.done() and not task.cancelled()):
                     self._prepared_recommendations = task.result()
+                if display := getattr(self, "_radio_display", None):
+                    await display.ended(self)
                 self._current = None
                 self._playback_id = None
                 self._playback_end_ms = None
@@ -760,6 +766,7 @@ class Player(VoiceProtocol):
             "isPaused": self._paused,
             "currentPosition": int(position),
             "currentEndMs": self._playback_end_ms or 0,
+            **radio_state(self),
         })
 
     async def invoke_controller(self):
@@ -901,10 +908,14 @@ class Player(VoiceProtocol):
         self._invalidate_recommendations()
         await self._send_playback_control(action, origin, {"encodedTrack": None})
         self._current = None
+        if display := getattr(self, "_radio_display", None):
+            await display.ended(self)
         sync_cadence(self._node)
 
     async def disconnect(self, *, force: bool = False):
         """Disconnects the player from voice."""
+        if display := getattr(self, "_radio_display", None):
+            display.stop()
         self._prefetch_key = None
         if self._prefetch_job:
             self._prefetch_job.cancel()
@@ -1012,6 +1023,8 @@ class Player(VoiceProtocol):
         self._playback_end_ms = end_position
         self._track_failed = False
         self._last_position, self._last_update = position, time.time() * 1000
+        if display := getattr(self, "_radio_display", None):
+            display.follow(self)
 
     async def _adopt_crossfade_locked(self, track, encoded, position, remote):
         """Change the Lavalink track and the local queue as one playback operation."""
@@ -1206,7 +1219,13 @@ class Player(VoiceProtocol):
             confirmed_position = state.get("position") if isinstance(state, dict) else None
             position = confirmed_position if type(confirmed_position) is int and confirmed_position >= 0 else self.position
             self._last_position, self._last_update = position, time.time() * 1000
+            was_paused = self._paused
             self._paused = pause
+            if was_paused != pause and (display := getattr(self, "_radio_display", None)):
+                if pause:
+                    display.suspend()
+                else:
+                    display.follow(self, resume=True)
             if pause:
                 self._invalidate_recommendations()
             if transition:

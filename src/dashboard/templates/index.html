@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ language.replace('_', '-') }}" data-version="{{ asset_version }}">
+<html lang="{{ language.replace('_', '-') }}">
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -354,7 +354,7 @@
         <title>Vocard</title>
     </head>
 
-    <body>
+    <body data-version="{{ asset_version }}">
         <template id="spotify-import-template">
             <dialog id="spotify-import-dialog" class="modal-background" aria-labelledby="spotify-import-title" aria-describedby="spotify-import-description">
                 <div class="modal-container">

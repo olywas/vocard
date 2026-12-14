@@ -11,6 +11,12 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 | SoundCloud | Wpisz tytuł lub wklej publiczny link do utworu lub playlisty. Bot pobiera dźwięk z SoundCloud. Nie musisz dodawać klucza. |
 | Radio internetowe | W zakładce **Radio** wybierz jedną z 16 polskich stacji lub FIP. Możesz też wkleić dopuszczony adres strumienia. |
 
+## Co teraz gra
+
+W odtwarzaczu i kolejce kliknij tytuł, żeby otworzyć utwór na YouTube lub w Spotify. W wynikach wyszukiwania i ostatnio granych utworach służy do tego ikona odnośnika. Ikona kopiowania zapisuje w schowku tekst „Wykonawca – Tytuł”.
+
+W radiu kliknięcie rozpoznanego tytułu otwiera wyszukiwanie na YouTube. W panelu **Kolejka** przewiń do sekcji **Ostatnio w radiu**. Znajdziesz tam do 12 ostatnich piosenek z bieżącej sesji odtwarzacza. Lista jest wspólna dla słuchaczy na kanale. Podczas audycji lub przy braku danych nadawcy zobaczysz samą stację. Dotyczy to też TOK FM i Radia Plus Warszawa.
+
 ## Instalacja na TrueNAS
 
 Potrzebujesz TrueNAS z Dockerem i Apps, procesora x86-64 z AVX, domeny HTTPS i reverse proxy z obsługą WebSocket. Aplikacja używa **jednego kontenera** `ghcr.io/olywas/vocard:latest` uruchamianego jako UID i GID `568`. Na NAS wystarczy krótki YAML oraz prywatny katalog danych. Klucze możesz przechowywać w osobnym pliku.

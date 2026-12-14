@@ -28,6 +28,7 @@ from voicelink.panel_search import empty_artist_reply, panel_search
 from voicelink.poland_chart import PolandChart
 from voicelink.queue import FairQueue
 from voicelink.radio import catalogue
+from voicelink.radio_display import radio_state
 from voicelink.player import check_voice_permissions
 from voicelink.spotify_playlist import SpotifyImportError, load_spotify_playlist, spotify_playlist_id
 from voicelink.utils import TempCtx
@@ -234,6 +235,7 @@ async def initPlayer(player: Player, member: Member, data: Dict) -> Dict:
         "autoplay": player.settings.get("autoplay", False),
         "volume": player.volume,
         **player.filter_state(),
+        **radio_state(player),
         "availableFilters": available_filters
     }
 

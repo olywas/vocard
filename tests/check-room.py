@@ -7,7 +7,7 @@ import os
 import re
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
@@ -192,6 +192,42 @@ def create_player(bot):
     return player
 
 
+async def check_radio(player, sockets, station):
+    # Deterministic broadcaster data, real player, IPC, nginx and two listeners.
+    # Delay the response so that trackUpdate always precedes the song metadata.
+    ready = asyncio.Event()
+    song = {"artist": "Mela", "title": "Głos"}
+
+    async def lookup(session, row):
+        await ready.wait()
+        assert row["id"] == "rmf-fm"
+        return song
+
+    with patch("voicelink.radio_display.now_playing", lookup):
+        player.queue.get()  # second search result
+        track = player.queue.get()
+        assert track.track_id == station
+        player._set_playback(track, "live-radio", 0, 0)
+        await player._send_track_update()
+        for ws in sockets:
+            initial = await receive(ws, "trackUpdate")
+            assert initial["radioStationId"] == "rmf-fm" and initial["radioNow"] is None
+        ready.set()
+        expected = dict(song, stationId="rmf-fm", station="RMF FM")
+        for ws in sockets:
+            data = await receive(ws, "radioMetadata")
+            assert data["playbackId"] == "live-radio" and data["guildId"] == GUILD
+            assert data["radioNow"] == expected and data["radioRecent"] == [expected]
+        await sockets[1].send_json({"op": "initPlayer"})
+        state = await receive(sockets[1], "initPlayer")
+        assert state["radioNow"] == expected and state["radioStationId"] == "rmf-fm"
+        await player._radio_display.ended(player)
+        for ws in sockets:
+            cleared = await receive(ws, "radioMetadata")
+            assert cleared["radioNow"] is None and cleared["radioRecent"] == [expected]
+        print("OK: live radio title, history, refresh and stop on two sockets.")
+
+
 async def check_prefetch_plugin(client, node):
     endpoint = f"{node._rest_uri}/v4/vocard/sessions/{node._session_id}/players/{GUILD}/prepare"
     async with client.post(endpoint, json={}) as response:
@@ -203,7 +239,6 @@ async def check_prefetch_plugin(client, node):
 
 async def check_spotify(bot, sockets):
     """Use actual panel sockets, Mongo and queue. Replace only Spotify HTTP responses."""
-    from unittest.mock import patch
     from voicelink import MongoDBHandler, spotify_playlist, spotify_sync
 
     playlist_id = "1234567890123456789012"
@@ -330,6 +365,7 @@ async def run():
         queued = player.queue._queue[-1]
         assert queued.track_id == station and queued.is_stream and queued.title == "RMF FM"
         await check_spotify(bot, sockets)
+        await check_radio(player, sockets, station)
         print("OK: 2 sessions, nginx, audio report access, Discord fixture, WebSocket, IPC, actual searches, chart, home, radio, queue and requesters.")
         # Let the external runner check the listener addresses and restart behavior.
         await asyncio.sleep(240)

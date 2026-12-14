@@ -154,7 +154,7 @@ async function copyTrackText(player, value, success) {
     }
     const reference = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     console.warn(code, {
-        reference, time: new Date().toISOString(), version: document.documentElement?.dataset.version,
+        reference, time: new Date().toISOString(), version: document.body?.dataset?.version,
         component: "dashboard", operation: "clipboard.writeText",
     });
     player.tm.showToast("error", `${localeTexts.trackActions.copyFailed} (${code} · ${reference})`);
