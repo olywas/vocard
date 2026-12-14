@@ -1186,6 +1186,21 @@ msgstr "Nie udało się pobrać raportu. Sprawdź połączenie i spróbuj ponown
 msgid "Audio frame anomaly"
 msgstr "Nieprawidłowość ramek audio"
 
+msgid "Previous full minute"
+msgstr "Poprzednia pełna minuta"
+
+msgid "Frames sent"
+msgstr "Wysłane ramki"
+
+msgid "Empty frames"
+msgstr "Puste ramki"
+
+msgid "Frame deficit"
+msgstr "Niedobór ramek"
+
+msgid "Frame excess"
+msgstr "Nadmiar ramek"
+
 msgid "Track event"
 msgstr "Zdarzenie utworu"
 

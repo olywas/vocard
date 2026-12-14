@@ -1,4 +1,6 @@
+import json
 import logging
+import sys
 import time
 import unittest
 from types import SimpleNamespace
@@ -55,6 +57,26 @@ class AudioStatsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private", message)
         self.assertNotIn("456789012345678901", message)
         self.assertEqual(self.node.stats.players_active, 1)
+
+    @unittest.skipUnless(sys.platform == "linux", "The report writer uses Linux file locks")
+    async def test_exported_frame_stats_identify_lavalink_and_keep_ping_separate(self):
+        from audio_report import _event_line
+
+        self.player._ping = 15
+        with self.assertLogs(LOGGER, "INFO") as logs, patch("voicelink.pool.monotonic", side_effect=[1000, 1060]):
+            await self.node._handle_payload(native_stats())
+            await self.node._handle_payload(native_stats(frameStats={"sent": 2974, "nulled": 3, "deficit": 23}))
+
+        normal, alert = [json.loads(_event_line(record)) for record in logs.records]
+        self.assertEqual(normal["event"], "AUDIO_PLAYBACK_STATS")
+        self.assertEqual(alert["event"], "AUDIO_FRAME_GAP")
+        self.assertRegex(alert["id"], r"^[a-f0-9]{32}$")
+        self.assertEqual(alert["deficit"], 23)
+        for row in (normal, alert):
+            self.assertEqual(row["component"], "lavalink")
+            self.assertEqual(row["stage"], "audio")
+            self.assertEqual(row["discord_ping_ms"], 15)
+            self.assertNotIn("gap_ms", row)
 
     async def test_positive_nulled_warns_even_when_deficit_is_negative(self):
         with self.assertLogs(LOGGER, "INFO") as logs:

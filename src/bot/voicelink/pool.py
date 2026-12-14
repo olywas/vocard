@@ -364,7 +364,10 @@ class Node:
             sent, nulled, deficit, _format_stat_load(self._stats.cpu_process_load),
             _format_stat_load(self._stats.cpu_system_load), discord_ping_ms, peak,
         )
-        message = "version=%s sent=%s nulled=%s deficit=%s jvm_load=%s system_load=%s discord_ping_ms=%s ping_max_ms=%s"
+        message = (
+            "version=%s component=lavalink stage=audio sent=%s nulled=%s deficit=%s "
+            "jvm_load=%s system_load=%s discord_ping_ms=%s ping_max_ms=%s"
+        )
         fields = (os.getenv("VOCARD_RELEASE", "dev"),) + tuple("unknown" if value is None else value for value in values)
         if (nulled is not None and nulled > 0) or (deficit is not None and deficit >= AUDIO_FRAME_DEFICIT_THRESHOLD):
             self._logger.warning("AUDIO_FRAME_GAP id=%s " + message, uuid4().hex, *fields)

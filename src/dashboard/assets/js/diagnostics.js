@@ -2,6 +2,11 @@ const AUDIO_REPORT_URL = "/api/audio-report"
 const AUDIO_HISTORY_MS = 60 * 60 * 1000
 const AUDIO_LIVE_GAP_MS = 1500
 const AUDIO_LIVE_STALE_MS = 2500
+const AUDIO_EVENT_MS_FIELDS = {
+    AUDIO_UDP_GAP: "gap_ms",
+    AUDIO_JVM_PAUSE: "pause_ms",
+    AUDIO_VOICE_PING: "discord_ping_ms"
+}
 
 function addAudioPoint(points, x, value, cadence) {
     const previous = points.at(-1)
@@ -259,6 +264,26 @@ function bindAudioDiagnostics(panel) {
         }))
     }
 
+    function eventMeasurements(row) {
+        if (row.event !== "AUDIO_FRAME_GAP") {
+            const ms = row[AUDIO_EVENT_MS_FIELDS[row.event]]
+            return Number.isFinite(ms) ? [numberWithUnit(ms, "ms")] : []
+        }
+
+        const frames = []
+        if (Number.isInteger(row.sent)) frames.push(msg.framesSent + " " + number.format(row.sent))
+        if (Number.isInteger(row.nulled)) frames.push(msg.framesNulled + " " + number.format(row.nulled))
+        if (Number.isInteger(row.deficit)) {
+            const label = row.deficit < 0 ? msg.frameExcess : msg.frameDeficit
+            frames.push(label + " " + number.format(Math.abs(row.deficit)))
+        }
+        const measurements = frames.length ? [msg.frameWindow, ...frames] : []
+        if (Number.isFinite(row.discord_ping_ms)) {
+            measurements.push(msg.voicePing + " " + numberWithUnit(row.discord_ping_ms, "ms"))
+        }
+        return measurements
+    }
+
     function showEvents(rows) {
         const list = rows.filter(([, {row}]) =>
             !["AUDIO_PLAYBACK_STATS", "AUDIO_UDP_WINDOW"].includes(row.event) &&
@@ -283,9 +308,8 @@ function bindAudioDiagnostics(panel) {
                 const label = document.createElement("span")
                 const action = row.action === "pause" && !row.paused ? "resume" : row.action
                 const title = row.early_end ? msg.early : msg[action] || msg[row.reason] || msg[row.event] || row.event
-                const ms = row.gap_ms ?? row.pause_ms ?? row.discord_ping_ms
                 label.textContent = [title, row.source, msg[row.origin], row.outcome === "failed" && msg.failed,
-                    Number.isFinite(ms) && numberWithUnit(ms, "ms")].filter(Boolean).join(" · ")
+                    ...eventMeasurements(row)].filter(Boolean).join(" · ")
                 if (isAudioAlert(row)) {
                     const flag = document.createElement("span")
                     flag.className = "audio-risk"

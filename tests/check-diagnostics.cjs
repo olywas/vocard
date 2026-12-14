@@ -59,7 +59,7 @@ test("isolated readings stay visible on long charts even without an adjacent lin
     assert.equal(context.audioPointRadius(points.slice(10, 100)), 0)
 })
 
-function panelFixture(withPlot = false) {
+function panelFixture(withPlot = false, {labels = {}, lang = "en"} = {}) {
     const calls = [], streams = [], timers = new Map(), elements = new Map()
     const plots = []
     const settle = () => new Promise(resolve => setImmediate(resolve))
@@ -92,7 +92,7 @@ function panelFixture(withPlot = false) {
         }
     }
     const document = Object.assign(element(), {
-        documentElement: {},
+        documentElement: {lang},
         createElement: element,
         getElementById(id) {
             if (!elements.has(id)) elements.set(id, element())
@@ -123,7 +123,7 @@ function panelFixture(withPlot = false) {
         document, window: Object.assign(element(), {EventSource, Chart}), AbortController,
         MutationObserver: class { observe() {} },
         getComputedStyle: () => ({getPropertyValue: () => ""}),
-        audioLabels: new Proxy({}, {get: (_, key) => key}),
+        audioLabels: {live: "live", max: "max", ...labels},
         fetch: async (url, options) => {
             calls.push([url, options])
             return response
@@ -170,6 +170,60 @@ function panelFixture(withPlot = false) {
         }
     }
 }
+
+test("audio frame anomalies summarize minute counts, label voice ping and keep the JSON incident", async () => {
+    const ui = panelFixture(false, {labels: {
+        AUDIO_FRAME_GAP: "Audio frame anomaly",
+        frameWindow: "Previous full minute",
+        framesSent: "Frames sent",
+        framesNulled: "Empty frames",
+        frameDeficit: "Frame deficit",
+        voicePing: "Discord voice ping",
+        interruption: "Possible interruption"
+    }})
+    const event = row(10, "AUDIO_FRAME_GAP", {
+        id: "9db2a123619543169fcbe42cfb210bad", sent: 2974, nulled: 3, deficit: 23, discord_ping_ms: 15
+    })
+    ui.respond(200, {generated_at: event.time, events: [event]})
+    await ui.open()
+    const [summary, payload] = ui.get("events").children[0].children
+    const label = summary.children[1]
+    assert.equal(label.textContent,
+        "Audio frame anomaly · Previous full minute · Frames sent 2,974 · Empty frames 3 · Frame deficit 23 · Discord voice ping 15\u00a0ms")
+    assert.equal(label.children[0].textContent, "Possible interruption")
+    assert.deepEqual(JSON.parse(payload.textContent), event)
+})
+
+test("audio frame anomalies show an excess, preserve measured zero and omit unknown values in Polish", async () => {
+    const ui = panelFixture(false, {lang: "pl", labels: {
+        AUDIO_FRAME_GAP: "Nieprawidłowość ramek audio",
+        frameWindow: "Poprzednia pełna minuta",
+        framesNulled: "Puste ramki",
+        frameExcess: "Nadmiar ramek"
+    }})
+    const event = row(10, "AUDIO_FRAME_GAP", {sent: "unknown", nulled: 0, deficit: -2, discord_ping_ms: "unknown"})
+    ui.respond(200, {generated_at: event.time, events: [event]})
+    await ui.open()
+    const label = ui.get("events").children[0].children[0].children[1]
+    assert.equal(label.textContent, "Nieprawidłowość ramek audio · Poprzednia pełna minuta · Puste ramki 0 · Nadmiar ramek 2")
+})
+
+test("UDP silence, Java pauses and high voice ping show the measurement for their event type", async () => {
+    const ui = panelFixture(false, {labels: {
+        AUDIO_UDP_GAP: "UDP transmission gap", AUDIO_JVM_PAUSE: "Java pause", AUDIO_VOICE_PING: "High voice ping"
+    }})
+    const events = [
+        row(10, "AUDIO_UDP_GAP", {gap_ms: 229, discord_ping_ms: 15}),
+        row(11, "AUDIO_JVM_PAUSE", {pause_ms: 31.25}),
+        row(12, "AUDIO_VOICE_PING", {discord_ping_ms: 500}),
+        row(13, "AUDIO_NODE_DISCONNECTED", {discord_ping_ms: 15})
+    ]
+    ui.respond(200, {generated_at: events.at(-1).time, events})
+    await ui.open()
+    const labels = ui.get("events").children.map(item => item.children[0].children[1].textContent)
+    assert.deepEqual(labels, ["AUDIO_NODE_DISCONNECTED", "High voice ping · 500\u00a0ms",
+        "Java pause · 31.25\u00a0ms", "UDP transmission gap · 229\u00a0ms"])
+})
 
 test("open diagnostics loads history and starts a dedicated live connection", async () => {
     const ui = panelFixture()
