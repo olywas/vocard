@@ -78,6 +78,7 @@ const api = vm.runInNewContext(source + `
         getTracks: methods.getTracks, updatePlaylist: methods.updatePlaylist, rateLimited: methods.rateLimited,
         initPlayerState: Player.prototype.init, decode, decodeQueueTrack,
         updateTime: Player.prototype.updateTime, trackUpdate: methods.trackUpdate, updatePause: methods.updatePause,
+        initPlayerSnapshot: methods.initPlayer,
         initBot: methods.initBot, closeBot: methods.closeConnection, Player, Socket,
         selectBot: Player.prototype.updateSelectedBot, DashboardLibrary,
         copyTrackText: typeof copyTrackText === "function" ? copyTrackText : null,
@@ -245,6 +246,56 @@ test("radio metadata follows the active guild and playback, with a history carry
     } finally {
         context.$ = oldQuery
     }
+})
+
+test("an explicit station ID identifies redirected radio tracks until that playback changes", () => {
+    const guildId = "123456789012345679"
+    const station = { id: "jazz", name: "Jazz station", trackId: "catalogue-encoding" }
+    const radio = { ...track, trackId: "redirected-encoding", title: "Live HTTP stream", source: "http", isStream: true }
+    const song = { stationId: station.id, station: station.name, artist: "The Band", title: "The Song" }
+    const updated = { ...song, title: "Another song" }
+    const player = Object.assign(Object.create(api.Player.prototype), {
+        guildId, selectedBot: { radioStations: [station] }, currentTrack: radio,
+        init() { this.queue = [] }, updateCurrentQueuePos() { return this.currentTrack }, updateTime() {},
+        updateVolume() {}, updateTrackDetails() {}, updateChannelMemberView() {}, updateFilterView() {},
+        volumeBar: { attr() {}, removeAttr() {} }, send() {},
+    })
+    const previousQuery = context.$
+    context.$ = () => ({ sortable() {} })
+    try {
+        api.initPlayerSnapshot(player, {
+            guildId, users: [], tracks: [], isPlaying: true, trackId: radio.trackId, playbackId: "redirected-1",
+            radioStationId: station.id, radioNow: song, radioRecent: [song],
+        })
+    } finally {
+        context.$ = previousQuery
+    }
+    const receive = (next, fields = {}) => api.receiveRadioMetadata(player, {
+        guildId, playbackId: "redirected-1", radioNow: next, radioRecent: [next], ...fields,
+    })
+    assert.equal(player.currentRadioStation(), station)
+    receive(updated)
+    assert.equal(player.radioNow.title, "Another song")
+    receive({ ...updated, stationId: "different" })
+    assert.equal(player.radioNow.stationId, station.id, "a station mismatch must leave the recognized song in place")
+
+    const update = (token, fields = {}) => api.trackUpdate(player, {
+        guildId, trackId: player.currentTrack.trackId, playbackId: token, radioNow: null, ...fields,
+    })
+    update("redirected-2", { radioStationId: station.id })
+    assert.equal(player.currentRadioStation(), station)
+    receive(updated)
+    assert.equal(player.radioNow, null, "metadata from a previous playback cannot reappear")
+    player.currentTrack = { ...radio, trackId: "another-stream" }
+    assert.equal(player.currentRadioStation(), null, "a different queue entry cannot inherit the station ID")
+    update("redirected-3")
+    assert.equal(player.currentRadioStation(), null, "an older track update cannot inherit the explicit ID")
+
+    player.currentTrack = { ...radio, trackId: station.trackId }
+    update("legacy")
+    assert.equal(player.currentRadioStation(), station, "older snapshots resolve via catalogue encoding")
+    update("no-station", { radioStationId: null })
+    assert.equal(player.currentRadioStation(), null, "an explicit null is authoritative")
 })
 
 test("toast bursts keep the visible notice and the ten most recent pending notices", () => {

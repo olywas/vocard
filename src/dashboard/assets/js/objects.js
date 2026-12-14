@@ -308,6 +308,15 @@ function normalizedRadioSong(song) {
 
 function updateRadioPlayback(player, data, playbackId) {
     player.radioPlaybackId = typeof playbackId === "string" && playbackId ? playbackId : null;
+    player.radioTrackId = player.radioPlaybackId ? player.currentTrack?.trackId : null;
+    player.radioStationId = undefined;
+    if (Object.hasOwn(data, "radioStationId")) {
+        player.radioStationId = player.radioPlaybackId && typeof data.radioStationId === "string" ? data.radioStationId : null;
+    }
+    updateRadioMetadata(player, data);
+}
+
+function updateRadioMetadata(player, data) {
     player.radioNow = player.radioPlaybackId ? normalizedRadioSong(data.radioNow) : null;
     const ref = data.radioError;
     player.radioError = player.radioPlaybackId && typeof ref === "string" && ref.length === 32 && /^[a-f0-9]+$/.test(ref) ? ref : null;
@@ -467,8 +476,10 @@ const methods = {
 
     radioMetadata: function (player, data) {
         if (!player.guildId || data.guildId !== player.guildId || !player.radioPlaybackId ||
-            data.playbackId !== player.radioPlaybackId || !player.currentRadioStation()) return;
-        updateRadioPlayback(player, data, data.playbackId);
+            data.playbackId !== player.radioPlaybackId) return;
+        const station = player.currentRadioStation();
+        if (!station || (data.radioNow != null && data.radioNow.stationId !== station.id)) return;
+        updateRadioMetadata(player, data);
         player.updateTrackDetails();
     },
 
@@ -1551,7 +1562,12 @@ class Player {
 
     currentRadioStation() {
         if (this.currentTrack?.source !== "http" || !this.currentTrack.isStream) return null;
-        return this.selectedBot?.radioStations?.find(station => station.trackId === this.currentTrack.trackId) ?? null;
+        if (this.radioPlaybackId && this.radioTrackId !== this.currentTrack.trackId) return null;
+        const stations = this.selectedBot?.radioStations ?? [];
+        if (this.radioStationId !== undefined) {
+            return stations.find(station => station.id === this.radioStationId) ?? null;
+        }
+        return stations.find(station => station.trackId === this.currentTrack.trackId) ?? null;
     }
 
     updateTrackDetails() {
@@ -1559,7 +1575,7 @@ class Player {
         const station = this.currentRadioStation();
         const song = station && this.radioNow?.stationId === station.id ? this.radioNow : null;
         const error = station && this.radioError;
-        const title = song?.title ?? currentTrack?.title ?? "";
+        const title = song?.title ?? station?.name ?? currentTrack?.title ?? "";
         const artist = song?.artist ?? currentTrack?.author ?? "";
         const link = song ? radioSongLink(song) : originalTrackLink(currentTrack);
         const titleMarkup = title && link ? trackLinkHtml(link, title) : escapeHtml(title);
