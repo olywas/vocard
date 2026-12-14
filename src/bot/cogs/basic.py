@@ -426,14 +426,11 @@ class Basic(commands.Cog):
                 if len(player.skip_votes) < (required := player.required()):
                     return await send_localized_message(ctx, "player.controls.skip.vote", ctx.author, len(player.skip_votes), required)
 
-        if index:
-            player.queue.skipto(index)
-
-        await send_localized_message(ctx, "player.controls.skip.success", ctx.author)
         if player.queue._repeat.mode == voicelink.LoopType.TRACK:
             await player.set_repeat(voicelink.LoopType.OFF)
 
-        await player.stop(action="skip")
+        await player.stop(action="skip", index=index or None)
+        await send_localized_message(ctx, "player.controls.skip.success", ctx.author)
 
     @commands.hybrid_command(name="back", aliases=get_aliases("back"))
     @app_commands.describe(index="Enter a index that you want to skip back to.")
@@ -459,8 +456,7 @@ class Basic(commands.Cog):
             player.queue.backto(index)
             await player.do_next()
         else:
-            player.queue.backto(index + 1)
-            await player.stop(action="back")
+            await player.stop(action="back", index=index)
 
         await send_localized_message(ctx, "player.controls.back.success", ctx.author)
         if player.queue._repeat.mode == voicelink.LoopType.TRACK:

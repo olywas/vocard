@@ -277,12 +277,9 @@ async def skipTo(player: Player, member: Member, data: Dict) -> None:
                 return error_msg("{0} has voted to skip the song. [{1}/{2}]", str(member), len(player.skip_votes), required, guild_id=player.guild.id)
 
     index = data.get("index", 1)
-    if index > 1:
-        player.queue.skipto(index)
-
     if player.queue._repeat.mode == LoopType.TRACK:
         await player.set_repeat(LoopType.OFF)
-    await player.stop(action="skip")
+    await player.stop(action="skip", index=index if index > 1 else None)
 
 async def backTo(player: Player, member: Member, data: Dict) -> None:
     if not player.is_privileged(member):
@@ -302,8 +299,7 @@ async def backTo(player: Player, member: Member, data: Dict) -> None:
         player.queue.backto(index)
         await player.do_next()
     else:
-        player.queue.backto(index + 1)
-        await player.stop(action="back")
+        await player.stop(action="back", index=index)
 
 @require_permission()
 async def moveTrack(player: Player, member: Member, data: Dict) -> None:
@@ -570,7 +566,8 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
             await player.set_mixer(values, member, reply)
         elif action == "transition":
             enabled, duration = data.get("enabled"), data.get("duration")
-            if type(enabled) is not bool or not _dj_number(duration, 1, 12):
+            if (type(enabled) is not bool or not _dj_number(duration, 1, 12)
+                    or round(duration, 2) != duration):
                 return _dj_error("DJ_TRANSITION_INVALID", "transition_values", member, reply)
             await player._dj_transition.configure(enabled, duration, member, reply)
         elif action == "transitionNow":

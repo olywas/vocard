@@ -59,6 +59,7 @@ class SpotifyImportTests(unittest.IsolatedAsyncioTestCase):
             queue=queue_type(capacity, allow_duplicate, lambda key: key), channel=channel,
             guild=SimpleNamespace(name="Test", id=self.guild.id), is_playing=True, is_ipc_connected=True,
             send_ws=AsyncMock(), do_next=AsyncMock(), get_msg=lambda key: key,
+            _play_lock=asyncio.Lock(),
             _logger=logging.getLogger("test.spotify"),
             _invalidate_recommendations=lambda: None, _cancel_inactive_cleanup_timer=lambda: None,
         )

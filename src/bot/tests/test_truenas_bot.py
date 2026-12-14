@@ -2,7 +2,7 @@ import os
 import asyncio
 import runpy
 import unittest
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
 from uuid import UUID
 
@@ -1143,6 +1143,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         player = SimpleNamespace(_node=self.node, send=AsyncMock(), guild=SimpleNamespace(name="Test", id=GUILD_ID),
                                  _logger=Mock(), volume=100, _play_lock=asyncio.Lock(),
                                  _invalidate_recommendations=Mock())
+        player._set_playback = MethodType(Player._set_playback, player)
         with patch.object(Config(), "radio_urls", {station["url"]}):
             await Player.play(player, track)
         self.assertEqual(player.send.await_args.kwargs["data"]["track"]["encoded"], "temporary")
@@ -1227,6 +1228,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             volume=100, _play_lock=asyncio.Lock(),
             _logger=Mock(), channel=SimpleNamespace(members=[]), is_ipc_connected=False,
         )
+        player._set_playback = MethodType(Player._set_playback, player)
         with patch.object(voicelink.audio_sources, "monotonic", return_value=1000):
             track, = await Node.get_tracks(self.node, RADIO_URL, requester=None)
             self.assertEqual(await Player.add_track(player, track), 1)

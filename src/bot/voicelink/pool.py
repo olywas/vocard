@@ -129,6 +129,7 @@ class Node:
         self.resume_key: str = resume_key or str(os.urandom(8).hex())
         self._session_id: str = None
         self._scratch_enabled = False
+        self._crossfade_enabled = False
         self._available = False
         self._closing = False
         self._connection_lock = asyncio.Lock()
@@ -387,7 +388,8 @@ class Node:
         ) as resp:
             if resp.status >= 300:
                 reference = None
-                if resp.status == 503 and query.endswith("/scratch"):
+                if ((resp.status == 503 and query.endswith("/scratch"))
+                        or query.partition("?")[0].endswith("/crossfade")):
                     from audio_report import INCIDENT
                     header = resp.headers.get("X-Vocard-Incident", "")
                     if INCIDENT.fullmatch(header):
@@ -401,17 +403,17 @@ class Node:
 
             return await resp.json()
 
-    async def _supports_scratch(self) -> bool:
+    async def _audio_capabilities(self) -> dict:
         if not any(plugin.name == "vocard-prefetch" for plugin in getattr(self._info, "plugins", ()) or ()):
-            return False
+            return {}
         try:
             async with asyncio.timeout(0.5):
                 reply = await self.send(RequestMethod.GET, "vocard/capabilities", during_handshake=True)
-            return isinstance(reply, dict) and reply.get("scratch") is True
+            return reply if isinstance(reply, dict) else {}
         except (NodeException, aiohttp.ClientError, TimeoutError, ValueError) as error:
             self._logger.warning("DJ_SCRATCH_UNAVAILABLE id=%s version=%s component=lavalink stage=prepare reason=%s",
                                  uuid4().hex, os.getenv("VOCARD_RELEASE", "dev"), type(error).__name__)
-            return False
+            return {}
 
     async def _open_websocket(self) -> tuple[bool, list[dict]]:
         headers = self._headers.copy()
@@ -444,7 +446,9 @@ class Node:
                     }, during_handshake=True)
                 if self._info is None:
                     self._info = NodeInfo(await self.send(RequestMethod.GET, "info", during_handshake=True))
-                self._scratch_enabled = await self._supports_scratch()
+                capabilities = await self._audio_capabilities()
+                self._scratch_enabled = capabilities.get("scratch") is True
+                self._crossfade_enabled = capabilities.get("crossfade") is True
         except (Exception, asyncio.CancelledError):
             if websocket is not None:
                 await websocket.close()

@@ -532,10 +532,13 @@ class Player(VoiceProtocol):
         event: VoicelinkEvent = getattr(events, event_type)(data, self)
 
         if isinstance(event, TrackEndEvent):
+            transition = getattr(self, "_dj_transition", None)
+            if transition and event.reason == "finished" and transition.defer_finished(data):
+                return
             self._log_track_event(event.reason, data)
             if event.reason != "replaced":
                 self._track_failed = event.reason == "loadFailed" or (self._track_failed and event.reason == "finished")
-                if transition := getattr(self, "_dj_transition", None):
+                if transition:
                     await transition.ended(event.reason)
                 task = self._recommendation_task
                 self._invalidate_recommendations()
@@ -638,6 +641,20 @@ class Player(VoiceProtocol):
         async with self._next_lock:
             await self._start_next()
 
+    def _clear_control_votes(self):
+        self.pause_votes.clear()
+        self.resume_votes.clear()
+        self.skip_votes.clear()
+        self.previous_votes.clear()
+        self.shuffle_votes.clear()
+        self.stop_votes.clear()
+
+    def _record_track_history(self, track):
+        if not track.requester.bot:
+            self._bot.loop.create_task(MongoDBHandler.update_user(track.requester.id, {
+                "$push": {"history": {"$each": [track.track_id], "$slice": -25}}
+            }))
+
     async def _start_next(self):
         if self._current or self.is_playing or not self.channel:
             return
@@ -667,12 +684,7 @@ class Player(VoiceProtocol):
         if not self.guild.me.voice:
             await self.connect(timeout=0.0, reconnect=True)
 
-        self.pause_votes.clear()
-        self.resume_votes.clear()
-        self.skip_votes.clear()
-        self.previous_votes.clear()
-        self.shuffle_votes.clear()
-        self.stop_votes.clear()
+        self._clear_control_votes()
 
         recommendation_attempted = False
         while True:
@@ -707,12 +719,12 @@ class Player(VoiceProtocol):
                     await asyncio.sleep(5)
                 continue
 
-            if not track.requester.bot:
-                self._bot.loop.create_task(MongoDBHandler.update_user(track.requester.id, {
-                    "$push": {"history": {"$each": [track.track_id], "$slice": -25}}
-                }))
+            self._record_track_history(track)
             break
 
+        await self._publish_track_update(track)
+
+    async def _publish_track_update(self, track):
         # A short fade-in can finish while Discord is still updating the controller.
         try:
             if track is self._current:
@@ -857,12 +869,17 @@ class Player(VoiceProtocol):
         if self.channel:
             self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been connected to {self.channel.name}({self.channel.id}).")
 
-    async def stop(self, *, action="stop"):
+    async def stop(self, *, action="stop", index=None):
         """Stops the currently playing track."""
         playback = self._playback_id
         async with self._play_lock:
             if self._playback_id != playback:
                 return
+            if index is not None:
+                if action == "skip":
+                    self.queue.skipto(index)
+                elif action == "back":
+                    self.queue.backto(index + 1)
             if transition := getattr(self, "_dj_transition", None):
                 await transition.cancel()
             await self._stop_locked(action)
@@ -952,13 +969,7 @@ class Player(VoiceProtocol):
                     transition.schedule()
                 raise
             self._restore_filters_on_play = False
-            self._active_effect_fade = None
-            self._invalidate_recommendations()
-            self._current = track
-            self._playback_id = playback
-            self._playback_end_ms = end_position
-            self._track_failed = False
-            self._last_position, self._last_update = start_position, time.time() * 1000
+            self._set_playback(track, playback, start_position, end_position)
             if transition:
                 transition.played(data["volume"])
             sync_cadence(self._node)
@@ -979,6 +990,47 @@ class Player(VoiceProtocol):
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) playing {track.title} from uri {track.uri} with a length of {track.length}")
         return self._current
+
+    def _set_playback(self, track, playback, position, end_position):
+        self._active_effect_fade = None
+        self._invalidate_recommendations()
+        self._current = track
+        self._playback_id = playback
+        self._playback_end_ms = end_position
+        self._track_failed = False
+        self._last_position, self._last_update = position, time.time() * 1000
+
+    async def _adopt_crossfade_locked(self, track, encoded, position, remote):
+        """Change the Lavalink track and the local queue as one playback operation."""
+        node, session, _ = remote
+        playback = uuid4().hex
+        data = {"track": {"encoded": encoded, "userData": {"playbackId": playback}}}
+        end_position = int(track.end_time or 0)
+        if end_position:
+            data["endTime"] = str(end_position)
+        route = f"sessions/{session}/players/{self.guild.id}"
+        try:
+            async with asyncio.timeout(1.5):
+                result = await node.send(RequestMethod.PATCH, route, data)
+        except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError, TimeoutError):
+            # The PATCH may have succeeded before its response was lost. Resending
+            # the track would restart the already adopted decoder.
+            async with asyncio.timeout(1.5):
+                result = await node.send(RequestMethod.GET, route)
+        remote_track = result.get("track") or {}
+        if (node is not self._node or session != node._session_id
+                or (remote_track.get("userData") or {}).get("playbackId") != playback):
+            raise VoicelinkException("Lavalink did not confirm crossfade adoption")
+        confirmed_position = (result.get("state") or {}).get("position")
+        start = max(value for value in (0, position, confirmed_position) if type(value) is int)
+        self.queue.get()
+        self._set_playback(track, playback, start, end_position)
+        self._clear_control_votes()
+        self._record_track_history(track)
+        sync_cadence(self._node)
+        source = track.source if track.source in AUDIO_REPORT_SOURCES else "other"
+        self._logger.info("AUDIO_PLAYBACK_START version=%s component=player playback=%s source=%s live=%s volume=%s restored=%s",
+                          RELEASE, playback, source, track.is_stream, self.volume, False)
 
     def _validate_time(self, track: Track, start_time: int, end_time: int) -> None:
         """Validates the start and end times for a track."""
@@ -1019,26 +1071,28 @@ class Player(VoiceProtocol):
             track._radio_approval = validate_track_source(track.info, track.track_id, track._radio_approval)
 
         tracks: List[Track] = []
-        _duplicate_tracks = [] if self.queue._allow_duplicate and duplicate else [track.uri for track in self.queue._queue]
         raw_tracks = raw_tracks[0] if isinstance(raw_tracks, List) and len(raw_tracks) == 1 else raw_tracks
 
         try:
-            if (is_list := isinstance(raw_tracks, List)):
-                for track in raw_tracks:
-                    if track.uri in _duplicate_tracks:
-                        continue
+            async with self._play_lock:
+                duplicate_tracks = ([] if self.queue._allow_duplicate and duplicate
+                                    else [track.uri for track in self.queue._queue])
+                if (is_list := isinstance(raw_tracks, List)):
+                    for track in raw_tracks:
+                        if track.uri in duplicate_tracks:
+                            continue
 
-                    self._validate_time(track, start_time, end_time)
-                    self.queue.put_at_front(track) if at_front else self.queue.put(track)
-                    tracks.append(track)
-                    _duplicate_tracks.append(track.uri)
-            else:
-                if raw_tracks.uri in _duplicate_tracks:
-                    raise DuplicateTrack(self.get_msg("queue.errors.duplicateTrack"))
+                        self._validate_time(track, start_time, end_time)
+                        self.queue.put_at_front(track) if at_front else self.queue.put(track)
+                        tracks.append(track)
+                        duplicate_tracks.append(track.uri)
+                else:
+                    if raw_tracks.uri in duplicate_tracks:
+                        raise DuplicateTrack(self.get_msg("queue.errors.duplicateTrack"))
 
-                self._validate_time(raw_tracks, start_time, end_time)
-                position = self.queue.put_at_front(raw_tracks) if at_front else self.queue.put(raw_tracks)
-                tracks.append(raw_tracks)
+                    self._validate_time(raw_tracks, start_time, end_time)
+                    position = self.queue.put_at_front(raw_tracks) if at_front else self.queue.put(raw_tracks)
+                    tracks.append(raw_tracks)
 
         finally:
             if tracks:
@@ -1055,7 +1109,8 @@ class Player(VoiceProtocol):
 
     async def remove_track(self, index: int, index2: int = None, remove_target: Member = None, requester: Member = None) -> Dict[int, Track]:
         """Removes one or more tracks from the queue."""
-        removed_tracks = self.queue.remove(index, index2, remove_target)
+        async with self._play_lock:
+            removed_tracks = self.queue.remove(index, index2, remove_target)
         if removed_tracks:
             self._invalidate_recommendations()
         if removed_tracks and self.is_ipc_connected:
@@ -1082,12 +1137,17 @@ class Player(VoiceProtocol):
                 raise TrackInvalidPosition("Seek position must be between 0 and the track length")
 
             position = int(position)
+            transition = getattr(self, "_dj_transition", None)
+            if transition and transition.remote:
+                await transition.cancel()
+                if self._current is not track:
+                    return self.position
             await self.send(method=RequestMethod.PATCH, data={"position": position})
             self._invalidate_recommendations()
             if self._current is not track:
                 return self.position
             self._last_position, self._last_update = position, time.time() * 1000
-            if transition := getattr(self, "_dj_transition", None):
+            if transition:
                 await transition.cancel()
                 transition.attempted_playback = None
                 transition.schedule()
@@ -1101,6 +1161,9 @@ class Player(VoiceProtocol):
         """Sets the pause state of the currently playing track."""
 
         async with self._play_lock:
+            transition = getattr(self, "_dj_transition", None)
+            if pause and transition and transition.remote:
+                await transition.cancel()
             response = await self._send_playback_control("pause", "user" if requester is not None else "automatic", {"paused": pause})
             state = response.get("state") if isinstance(response, dict) else None
             confirmed_position = state.get("position") if isinstance(state, dict) else None
@@ -1109,7 +1172,7 @@ class Player(VoiceProtocol):
             self._paused = pause
             if pause:
                 self._invalidate_recommendations()
-            if transition := getattr(self, "_dj_transition", None):
+            if transition:
                 if pause:
                     await transition.cancel()
                     transition.attempted_playback = None
@@ -1142,12 +1205,12 @@ class Player(VoiceProtocol):
 
     async def shuffle(self, queue_type: str, requester: Member = None) -> None:
         """Shuffles the tracks in the specified queue or history."""
-        replacement = self.queue.tracks() if queue_type == "queue" else self.queue.history()
-        if len(replacement) < 3:
-            raise VoicelinkException(self.get_msg('player.controls.shuffle.error'))
-
-        shuffle(replacement)
-        self.queue.replace(queue_type, replacement)
+        async with self._play_lock:
+            replacement = self.queue.tracks() if queue_type == "queue" else self.queue.history()
+            if len(replacement) < 3:
+                raise VoicelinkException(self.get_msg('player.controls.shuffle.error'))
+            shuffle(replacement)
+            self.queue.replace(queue_type, replacement)
         self.shuffle_votes.clear()
         if self.is_ipc_connected:
             await self.send_ws({
@@ -1159,19 +1222,21 @@ class Player(VoiceProtocol):
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been shuffled the queue.")
 
     async def swap_track(self, index1: int, index2: int, requester: Member = None) -> Tuple[Track, Track]:
-       """Swaps two tracks in the queue at the specified indices."""
-       track1, track2 = self.queue.swap(index1, index2)
-       if self.is_ipc_connected:
-           await self.send_ws({
+        """Swaps two tracks in the queue at the specified indices."""
+        async with self._play_lock:
+            track1, track2 = self.queue.swap(index1, index2)
+        if self.is_ipc_connected:
+            await self.send_ws({
                 "op": "swapTrack",
                 "index1": {"index": index1, "trackId": track1.track_id},
                 "index2": {"index": index2, "trackId": track2.track_id}
             }, requester)
-       return track1, track2
+        return track1, track2
 
     async def move_track(self, index: int, new_index: int, requester: Member = None) -> Optional[Track]:
         """Moves a track from its current position to a new position in the queue."""
-        moved_track = self.queue.move(index, new_index)
+        async with self._play_lock:
+            moved_track = self.queue.move(index, new_index)
 
         if self.is_ipc_connected:
             await self.send_ws({"op": "moveTrack", "movedTrack": {"index": index, "trackId": moved_track.track_id}, "newIndex": new_index}, requester)
@@ -1180,13 +1245,12 @@ class Player(VoiceProtocol):
 
     async def set_repeat(self, mode: LoopType = None, requester: Member = None) -> LoopType:
         """Sets the repeat mode for the queue."""
-        if not mode:
-            mode = self.queue._repeat.next()
-
-        if not isinstance(mode, LoopType):
-            raise VoicelinkException("Invalid repeat mode.")
-
-        self.queue._repeat.set_mode(mode)
+        async with self._play_lock:
+            if not mode:
+                mode = self.queue._repeat.next()
+            if not isinstance(mode, LoopType):
+                raise VoicelinkException("Invalid repeat mode.")
+            self.queue._repeat.set_mode(mode)
         self._invalidate_recommendations()
         if transition := getattr(self, "_dj_transition", None):
             transition.schedule()
@@ -1203,7 +1267,9 @@ class Player(VoiceProtocol):
             "filters": [{"tag": effect.tag, "scope": effect.scope, "payload": effect.payload}
                         for effect in self.filters.get_filters()],
             "mixer": self.filters.mixer,
-            "transition": transition.state if transition else {"enabled": False, "duration": 4, "active": False},
+            "transition": transition.state if transition else {"enabled": False, "duration": 4, "active": False,
+                                                               "crossfade": False},
+            "capabilities": {"crossfade": transition.crossfade if transition else False},
         }
 
     async def send_filter_state(self, action, requester=None, *, filter=None, reply=None):
@@ -1347,10 +1413,11 @@ class Player(VoiceProtocol):
     async def clear_queue(self, queue_type: str, requester: Member = None) -> None:
         """Clears the queue or the history of tracks."""
         queue_type = queue_type.lower()
-        if queue_type == 'history':
-            self.queue.history_clear(self.is_playing)
-        elif queue_type == "queue":
-            self.queue.clear()
+        async with self._play_lock:
+            if queue_type == 'history':
+                self.queue.history_clear(self.is_playing)
+            elif queue_type == "queue":
+                self.queue.clear()
         self._invalidate_recommendations()
 
         if self.is_ipc_connected:
@@ -1423,6 +1490,9 @@ class Player(VoiceProtocol):
         # rechecks the encoded track and the live player settings at handoff.
         if not self._playback_id or self._play_lock.locked():
             return
+        transition = getattr(self, "_dj_transition", None)
+        if transition and transition.crossfade and (transition.enabled or transition.remote):
+            return
         if self._prefetch_job and not self._prefetch_job.done():
             return
         try:
@@ -1462,6 +1532,17 @@ class Player(VoiceProtocol):
                                  "playback=%s outcome=failed error=%s status=%s",
                                  uuid4().hex, RELEASE, stage, playback, type(error).__name__,
                                  getattr(error, "status", None))
+
+    async def _yield_preparation_to_crossfade(self, encoded):
+        job = self._prefetch_job
+        if job and not job.done():
+            await asyncio.shield(job)
+        key, self._prefetch_key = self._prefetch_key, None
+        if (key and key[:2] == (self._playback_id, self._node._session_id)
+                and key[2:] != (encoded, self.volume)):
+            route = f"vocard/sessions/{self._node._session_id}/players/{self.guild.id}/prepare"
+            async with asyncio.timeout(1.5):
+                await self._node.send(RequestMethod.DELETE, route)
 
     def _invalidate_recommendations(self):
         task = self._recommendation_task
