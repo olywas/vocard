@@ -127,6 +127,21 @@ class RadioDisplayTests(unittest.IsolatedAsyncioTestCase):
                 event = await self.next_event()
             self.assertEqual([x["title"] for x in event["radioRecent"]], ["A", "B"])
 
+    async def test_paused_channel_move_keeps_only_the_current_song(self):
+        with patch("voicelink.radio_display.now_playing", AsyncMock()) as lookup:
+            for title in ("Old", "Current"):
+                lookup.return_value = {"artist": "X", "title": title}
+                self.start(playback=title)
+                await self.next_event()
+            await self.player.set_pause(True)
+            self.player._voice_state["channelId"] = "10"
+            self.guild.get_channel = lambda _: SimpleNamespace(guild=self.guild, name="New", members=[self.member])
+            await self.player.on_voice_state_update({"channel_id": "11", "session_id": "session"})
+            state = await initPlayer(self.player, self.member, {"userId": "1"})
+            self.assertEqual(state["radioNow"]["title"], "Current")
+            self.assertEqual(state["radioRecent"], [state["radioNow"]])
+            self.assertIsNone(self.player._radio_display.task)
+
     async def test_unapproved_or_non_radio_tracks_never_probe(self):
         with patch.object(Config(), "radio_urls", set()):
             self.start()

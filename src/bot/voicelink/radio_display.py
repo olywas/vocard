@@ -40,6 +40,11 @@ class RadioDisplay:
         return {"radioStationId": self.station_id, "radioNow": self.current,
                 "radioRecent": list(self.recent), "radioError": self.error}
 
+    def reset_channel_history(self):
+        self.recent.clear()
+        if self.current:
+            self.recent.appendleft(self.current)
+
     def suspend(self):
         if self.task:
             self.task.cancel()

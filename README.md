@@ -13,7 +13,7 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 
 ## Co teraz gra
 
-W odtwarzaczu i kolejce kliknij tytuł, żeby otworzyć utwór na YouTube lub w Spotify. W wynikach wyszukiwania i ostatnio granych utworach służy do tego ikona odnośnika. Ikona kopiowania zapisuje w schowku tekst „Wykonawca – Tytuł”.
+W odtwarzaczu lub w sekcji **Teraz gra** kliknij tytuł, żeby otworzyć utwór na YouTube lub w Spotify. Przy pozycjach kolejki, w wynikach wyszukiwania i ostatnio granych utworach służy do tego ikona odnośnika. Ikona kopiowania zapisuje w schowku tekst „Wykonawca – Tytuł”.
 
 W radiu kliknięcie rozpoznanego tytułu otwiera wyszukiwanie na YouTube. W panelu **Kolejka** przewiń do sekcji **Ostatnio w radiu**. Znajdziesz tam do 12 ostatnich piosenek z bieżącej sesji odtwarzacza. Lista jest wspólna dla słuchaczy na kanale. Podczas audycji lub przy braku danych nadawcy zobaczysz samą stację. Dotyczy to też TOK FM i Radia Plus Warszawa.
 

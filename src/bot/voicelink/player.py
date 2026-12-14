@@ -503,7 +503,7 @@ class Player(VoiceProtocol):
         if previous_channel_id != channel_id:
             if previous_channel_id:
                 if display := getattr(self, "_radio_display", None):
-                    display.recent.clear()
+                    display.reset_channel_history()
                 if transition := getattr(self, "_dj_transition", None):
                     async with self._play_lock:
                         await transition.cancel()
