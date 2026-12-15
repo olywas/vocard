@@ -201,17 +201,54 @@ def _report_directory(path, *, write=False):
 
 @contextmanager
 def _log_file(directory_fd, owner, name, flags=os.O_RDONLY, *, jvm=False):
-    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory_fd)
+    flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    created = False
+    if EXCHANGE_DIR and flags & os.O_CREAT:
+        # Keep the existing-file path to one open. Only an exclusive create may change permissions.
+        try:
+            fd = os.open(name, flags & ~os.O_CREAT, dir_fd=directory_fd)
+        except FileNotFoundError:
+            fd = os.open(name, flags | os.O_EXCL, 0o600, dir_fd=directory_fd)
+            created = True
+    else:
+        fd = os.open(name, flags, 0o600, dir_fd=directory_fd)
+
+    # HotSpot creates 0644 files under a private 0700 directory.
+    modes = (0o600, 0o640, 0o644) if jvm else (0o600,)
+    if EXCHANGE_DIR:
+        # Some filesystems report owner-execute without granting group or other mode bits.
+        modes += (0o700,)
+
     try:
         info = os.fstat(fd)
-        # HotSpot creates 0644 files under a private 0700 directory.
-        modes = (0o600, 0o640, 0o644) if jvm else (0o600,)
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != owner
-                or stat.S_IMODE(info.st_mode) not in modes or info.st_size > FILE_LIMIT):
-            raise PermissionError('Unsafe audio report file')
+        try:
+            mode = stat.S_IMODE(info.st_mode)
+            if (created and mode not in modes and (mode & 0o600) == 0o600
+                    and _owned_report_file(info, owner) and info.st_size == 0):
+                os.fchmod(fd, 0o600)
+                info = os.fstat(fd)
+            if (not _owned_report_file(info, owner) or stat.S_IMODE(info.st_mode) not in modes
+                    or info.st_size > FILE_LIMIT):
+                raise PermissionError('Unsafe audio report file')
+        except OSError:
+            if created:
+                _discard_empty_report(directory_fd, name, info, owner)
+            raise
         yield fd, info.st_size
     finally:
         os.close(fd)
+
+
+def _owned_report_file(info, owner):
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == owner
+
+
+def _discard_empty_report(directory_fd, name, opened, owner):
+    # Creation happened while holding the private report directory's write lock.
+    with suppress(OSError):
+        entry = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        if os.path.samestat(opened, entry) and _owned_report_file(entry, owner) and entry.st_size == 0:
+            os.unlink(name, dir_fd=directory_fd)
 
 
 def _write_event(path, line):

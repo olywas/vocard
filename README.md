@@ -23,11 +23,11 @@ Jeśli stacja podaje dane utworu, na dolnym pasku i w sekcji **Teraz gra** zobac
 
 ## TrueNAS z osobnym panelem i audio
 
-**[Krótki YAML dla dwóch usług](deploy/docker/compose.truenas.split.yaml) wymaga obrazu 1.4.1 lub nowszego.** Zachowaj katalog danych i przygotuj w nim jeden pusty podfolder `web`. Każda usługa ma jedno mapowanie. Nie musisz tworzyć dodatkowych wolumenów. Poprzednie pliki dla jednej i dwóch usług nadal działają po aktualizacji samego obrazu.
+**[Krótki YAML dla dwóch usług](deploy/docker/compose.truenas.split.yaml) wymaga obrazu 1.4.1 lub nowszego.** Przy aktualizacji z 1.4.1 zachowaj dotychczasowe ustawienia i dane. Pobierz obraz 1.4.2 lub nowszy i odtwórz oba kontenery. Przy pierwszej instalacji przygotuj prywatny katalog danych i w nim pusty podfolder `web`. Każda usługa ma jedno mapowanie. Nie musisz tworzyć dodatkowych wolumenów. Poprzednie pliki dla jednej i dwóch usług nadal działają po aktualizacji samego obrazu.
 
 | Sekcja | Podaj w konfiguracji | Co obsługuje |
 |---|---|---|
-| `x-discord` | `VOCARD_CLIENT_ID`, `VOCARD_DOMAIN` bez `https://`, `VOCARD_GUILD_ID` | Wspólne pola obu usług. Wprowadź oba ID jako tekst w pojedynczych cudzysłowach. |
+| `environment` w obu usługach | `VOCARD_CLIENT_ID`, `VOCARD_DOMAIN` bez `https://`, `VOCARD_GUILD_ID` | Wpisz te same trzy wartości w `vocard-web` i `vocard-audio`. Oba ID zapisz w pojedynczych cudzysłowach. |
 | `vocard-web` | `VOCARD_CLIENT_SECRET` | Panel, OAuth, nginx i publiczny port panelu |
 | `vocard-audio` | `VOCARD_TOKEN` i opcjonalnie oba klucze Spotify | Baza, bot, Lavalink, cipher, wysyłka do Discorda i raporty |
 
@@ -41,7 +41,7 @@ Jeśli stacja podaje dane utworu, na dolnym pasku i w sekcji **Teraz gra** zobac
 
 **Powrót do poprzedniego układu.** Zatrzymaj obie usługi. Przywróć poprzedni YAML i prywatne ustawienia, zachowując ten sam katalog danych. Aby wrócić do konkretnej wersji, w polu `image:` poprzedniego YAML wstaw zapisane w kroku 1 pełne odwołanie z digestem lub tagiem commitu. Uruchom aplikację i sprawdź wersję w ustawieniach konta. Jeśli potrzebujesz odzyskać dane, zachowaj aktualną kopię i przywróć razem bazę i odpowiadający jej plik kluczy z jednej migawki. Nie usuwaj wolumenów podczas zmiany układu.
 
-**Diagnostyka.** `RUNTIME_LINK_TIMEOUT` oznacza, że w ciągu 120 s panel nie odczytał kluczy. Sprawdź najpierw logi audio, obie ścieżki oraz właściciela podfolderu `web`. Przy `RUNTIME_LINK_PERMISSIONS` sprawdź UID 568, tryb 0700 katalogu i 0600 pliku. Zapisz identyfikator `reference` z logu usługi. Przy `IPC_SEND_QUEUE_FULL` lub `IPC_SEND_TIMEOUT` panel nadrabia stan po ponownym połączeniu. Sprawdź kolejkę przed ponowieniem ostatniego polecenia. Wykresy CPU, sieci i pamięci w panelu dotyczą kontenera audio. Obciążenie web sprawdzisz osobno w statystykach kontenerów.
+**Diagnostyka.** `RUNTIME_LINK_TIMEOUT` oznacza, że w ciągu 120 s panel nie odczytał kluczy. Sprawdź najpierw logi audio, obie ścieżki oraz właściciela podfolderu `web`. Przy `RUNTIME_LINK_PERMISSIONS` sprawdź UID 568, tryb `0700` katalogu i `0600` pliku. Od 1.4.2 w trybie compact plik może mieć też `0700`. Kod `RUNTIME_LINK_TEMP_PERMISSIONS` wskazuje na prawa dziedziczone przez nowy plik przed zapisem kluczy. [Diagnostyka uprawnień](docs/runtime-permissions.md). Zapisz identyfikator `reference` z logu usługi. Przy `IPC_SEND_QUEUE_FULL` lub `IPC_SEND_TIMEOUT` panel nadrabia stan po ponownym połączeniu. Sprawdź kolejkę przed ponowieniem ostatniego polecenia. Wykresy CPU, sieci i pamięci w panelu dotyczą kontenera audio. Obciążenie web sprawdzisz osobno w statystykach kontenerów.
 
 ## Instalacja na TrueNAS z jednym kontenerem
 

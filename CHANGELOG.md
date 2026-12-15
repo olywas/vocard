@@ -1,5 +1,19 @@
 # Release notes / Zmiany w tym forku
 
+## 1.4.2 · 2026-12-15
+
+### English
+
+- Fixed a startup loop on TrueNAS when new files inherit group access and requesting `0600` yields `0700`. Audio checks the actual permissions before writing keys. The dashboard can read owner-only keys immediately.
+- Compact audio reports and JVM diagnostics handle inherited permissions. If a new key file cannot be secured, audio reports `RUNTIME_LINK_TEMP_PERMISSIONS` and keeps the previous file.
+- Keep your existing 1.4.1 Compose settings and data. Pull the new image and recreate both services together. For new installations the [two-service template](https://github.com/olywas/vocard/releases/download/v1.4.2/compose.truenas.split.yaml) lists audio first, with one mount per service and explicit fields.
+
+### Polski
+
+- Naprawiono pętlę startową na TrueNAS, gdy pliki dziedziczą dostęp grupy, a po ustawieniu `0600` system zwraca `0700`. Audio sprawdza wynik przed zapisem kluczy. Panel od razu odczytuje klucze dostępne wyłącznie dla właściciela.
+- Raporty audio i pomiary Javy w trybie compact uwzględniają dziedziczenie uprawnień. Gdy nie da się zabezpieczyć nowego pliku kluczy, audio zgłasza `RUNTIME_LINK_TEMP_PERMISSIONS` i zachowuje poprzedni plik.
+- Zachowaj YAML i dane z 1.4.1. Pobierz obraz i odtwórz oba kontenery razem. [Szablon dla nowych instalacji](https://github.com/olywas/vocard/releases/download/v1.4.2/compose.truenas.split.yaml) zaczyna się od audio i zawiera po jednym mapowaniu na usługę oraz osobne pola ustawień.
+
 ## 1.4.1 · 2026-12-15
 
 ### English

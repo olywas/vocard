@@ -467,6 +467,7 @@ public final class AudioTelemetry {
         private static final boolean COMPACT = "audio-compact".equals(System.getenv("VOCARD_ROLE"));
         private static final Path DIRECTORY = Path.of(COMPACT ? "/config/web/jvm" : "/tmp/vocard-jvm");
         private static final Path LIVE = DIRECTORY.resolve("live.json");
+        private static final Path PAUSES = DIRECTORY.resolve("pauses.log");
         private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(task -> {
             var thread = new Thread(task, "vocard-audio-telemetry");
             thread.setDaemon(true);
@@ -553,6 +554,24 @@ public final class AudioTelemetry {
             return nanos == 0 ? "null" : String.format(Locale.ROOT, "%.3f", nanos / 1_000_000.0);
         }
 
+        private static int reportMode(Path path) throws IOException {
+            var info = Files.readAttributes(path, "unix:mode,uid,nlink", LinkOption.NOFOLLOW_LINKS);
+            int mode = (int) info.get("mode");
+            if ((mode & 0177000) != 0100000 || (int) info.get("uid") != 568 || (int) info.get("nlink") != 1
+                    || (mode & 0600) != 0600) {
+                throw new IOException("Unexpected report file type, owner, links or permissions");
+            }
+            return mode & 0777;
+        }
+
+        private static void restrictReport(Path path) throws IOException {
+            int mode = reportMode(path);
+            if (mode == 0600 || mode == 0700) return;
+            Files.setAttribute(path, "unix:mode", 0600, LinkOption.NOFOLLOW_LINKS);
+            mode = reportMode(path);
+            if (mode != 0600 && mode != 0700) throw new IOException("Cannot secure report file");
+        }
+
         private static void writeSample(String contents) throws IOException {
             if (COMPACT) {
                 if (!Files.isDirectory(DIRECTORY.getParent(), LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(LIVE)) {
@@ -567,11 +586,15 @@ public final class AudioTelemetry {
             Path file = Files.createTempFile(DIRECTORY, ".live-", ".tmp",
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             try {
+                if (COMPACT) restrictReport(file);
                 Files.writeString(file, contents);
                 Files.move(file, LIVE, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(file);
             }
+            // HotSpot re-creates the active log on rotation. Keep this on the export thread
+            // and after the atomic sample update, so optional GC logs cannot block live data.
+            if (COMPACT && Files.exists(PAUSES, LinkOption.NOFOLLOW_LINKS)) restrictReport(PAUSES);
         }
 
         @Override

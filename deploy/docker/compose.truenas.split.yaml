@@ -1,23 +1,35 @@
-x-vocard: &vocard
-  image: ghcr.io/olywas/vocard:latest
-  pull_policy: always
-  restart: unless-stopped
-  stop_grace_period: 45s
-  user: '568:568'
-x-discord: &discord
-  VOCARD_CLIENT_ID: ''
-  VOCARD_DOMAIN: ''
-  VOCARD_GUILD_ID: ''
 services:
-  vocard-web:
-    <<: *vocard
-    cpu_shares: 256
-    environment: {<<: *discord, VOCARD_CLIENT_SECRET: '', VOCARD_ROLE: web-compact}
-    ports: ['192.168.1.50:47825:8080']
-    volumes: ['/mnt/POOL/vocard/web:/config:ro']
   vocard-audio:
-    <<: *vocard
     cpu_shares: 1024
-    environment: {<<: *discord, SPOTIFY_CLIENT_ID: '', SPOTIFY_CLIENT_SECRET: '',
-      VOCARD_ROLE: audio-compact, VOCARD_TOKEN: ''}
-    volumes: ['/mnt/POOL/vocard:/config']
+    environment:
+      SPOTIFY_CLIENT_ID: ''
+      SPOTIFY_CLIENT_SECRET: ''
+      VOCARD_CLIENT_ID: ''
+      VOCARD_DOMAIN: ''
+      VOCARD_GUILD_ID: ''
+      VOCARD_ROLE: audio-compact
+      VOCARD_TOKEN: ''
+    image: ghcr.io/olywas/vocard:latest
+    pull_policy: always
+    restart: unless-stopped
+    stop_grace_period: 45s
+    user: '568:568'
+    volumes:
+      - /mnt/POOL/vocard:/config
+  vocard-web:
+    cpu_shares: 256
+    environment:
+      VOCARD_CLIENT_ID: ''
+      VOCARD_CLIENT_SECRET: ''
+      VOCARD_DOMAIN: ''
+      VOCARD_GUILD_ID: ''
+      VOCARD_ROLE: web-compact
+    image: ghcr.io/olywas/vocard:latest
+    ports:
+      - 192.168.1.50:47825:8080
+    pull_policy: always
+    restart: unless-stopped
+    stop_grace_period: 45s
+    user: '568:568'
+    volumes:
+      - /mnt/POOL/vocard/web:/config:ro

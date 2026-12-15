@@ -1,5 +1,7 @@
 import json
 import logging
+import os
+import stat
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,6 +9,7 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
+import audio_live
 import audio_report
 
 
@@ -25,6 +28,78 @@ class AudioReportTests(unittest.TestCase):
 
     def read(self):
         return [json.loads(line) for line in audio_report.read_report(self.directory)]
+
+    def compact_paths(self):
+        self.directory.mkdir(mode=0o700)
+        jvm = self.directory.with_name('jvm')
+        jvm.mkdir(mode=0o700)
+        return patch.multiple(audio_report, EXCHANGE_DIR=self.directory.parent, REPORT_DIR=self.directory, JVM_DIR=jvm)
+
+    def inherited_file_opener(self):
+        open_file, chmod = os.open, os.fchmod
+
+        def open_with_inheritance(path, flags, mode=0o777, *, dir_fd=None):
+            fd = open_file(path, flags, mode, dir_fd=dir_fd)
+            if flags & os.O_CREAT:
+                chmod(fd, 0o770)
+            return fd
+
+        return open_with_inheritance
+
+    def test_compact_events_and_samples_use_private_mode_after_inheritance(self):
+        chmod = os.fchmod
+        jvm = self.directory.with_name('jvm')
+        timestamp = 1_800_000_000_000
+        line = b'{"event":"AUDIO_VOICE_PING","time":"2026-12-13T21:15:00.000+00:00","discord_ping_ms":47}\n'
+        with (self.compact_paths(),
+              patch.object(os, 'open', self.inherited_file_opener()),
+              patch.object(os, 'fchmod', lambda fd, _: chmod(fd, 0o700))):
+            audio_report._write_event(self.directory, line)
+            audio_report._write_event(self.directory, line)
+            audio_live.write_sample({'bot_ping_ms': 14}, path=self.directory, jvm=jvm, now_ms=timestamp)
+            self.assertEqual([row['discord_ping_ms'] for row in self.read()], [47, 47])
+            [sample] = audio_live.read_samples(self.directory, now_ms=timestamp)
+            self.assertEqual(sample['bot_ping_ms'], 14)
+            for name in ('events.jsonl', 'samples-v4.bin'):
+                self.assertEqual(stat.S_IMODE((self.directory / name).stat().st_mode), 0o700)
+
+    def test_compact_failed_permission_change_leaves_no_new_report(self):
+        path = self.directory / 'events.jsonl'
+        with self.compact_paths():
+            for failure in (PermissionError('chmod rejected'), None):
+                with (self.subTest(failure=failure),
+                      patch.object(os, 'open', self.inherited_file_opener()),
+                      patch.object(os, 'fchmod', side_effect=failure)):
+                    with self.assertRaises(PermissionError):
+                        audio_report._write_event(self.directory, b'private data\n')
+                    self.assertFalse(path.exists())
+
+    def test_compact_never_changes_existing_writable_report(self):
+        path = self.directory / 'events.jsonl'
+        with self.compact_paths():
+            path.write_bytes(b'old data')
+            path.chmod(0o770)
+            with self.assertRaises(PermissionError):
+                audio_report._write_event(self.directory, b'new data\n')
+            with self.assertRaises(PermissionError):
+                self.read()
+            self.assertEqual(path.read_bytes(), b'old data')
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o770)
+
+    def test_only_compact_reads_jvm_pause_files_with_owner_execute(self):
+        jvm = self.directory.with_name('jvm')
+        pause = jvm / 'pauses.log'
+        with self.compact_paths():
+            pause.write_text('[2026-12-13T18:20:56.839+0000][gc] GC(1) Pause Full 16.321ms\n')
+            pause.chmod(0o700)
+            [line] = list(audio_report.read_pauses(jvm))
+            self.assertEqual(json.loads(line)['pause_ms'], 16.321)
+            pause.chmod(0o770)
+            with self.assertRaises(PermissionError):
+                list(audio_report.read_pauses(jvm))
+            pause.chmod(0o700)
+        with self.assertRaises(PermissionError):
+            list(audio_report.read_pauses(jvm))
 
     def test_empty_channel_is_reported_without_member_details(self):
         handler = self.handler()

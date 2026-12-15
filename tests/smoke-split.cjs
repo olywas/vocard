@@ -228,6 +228,7 @@ import json
 import re
 import stat
 import sys
+import time
 
 role, layout = sys.argv[1:]
 config = Path('/config')
@@ -260,6 +261,17 @@ if role == 'audio':
     assert (config / 'db' / 'WiredTiger').is_file(), 'MongoDB has no private state'
     assert all(path.exists() for path in private), 'Missing private audio data'
     owned(config / '.runtime-secrets.json', 0o600)
+    if layout == 'compact':
+        # Simulate inherited write access on a live HotSpot log after rotation.
+        log = jvm / 'pauses.log'
+        log.chmod(0o770)
+        for _ in range(60):
+            if stat.S_IMODE(log.stat().st_mode) in (0o600, 0o700):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError('The exporter did not secure the active JVM log')
+        owned(jvm / 'live.json', 0o600)
     # Add a deterministic valid pause to the rotated file without touching the live Java writer.
     now = datetime.now(timezone.utc)
     stamp = now.strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3]

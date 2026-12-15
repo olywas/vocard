@@ -34,6 +34,7 @@ tests/*
 src/dashboard/static/vendor/
 !docs/
 !docs/development.md
+!docs/runtime-permissions.md
 !README.md
 !LICENSE
 !NOTICE.md

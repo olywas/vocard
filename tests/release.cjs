@@ -35,7 +35,16 @@ assert.deepEqual(app.ports.map(port => [port.host_ip, Number(port.published), po
 const splitPath = "deploy/docker/" + splitFile
 const splitYaml = fs.readFileSync(splitPath, "utf8")
 assert.doesNotMatch(splitYaml, /\b(?:build|include|privileged|env_file):|docker\.sock|\$\{|#|\n[ \t]*\r?\n/)
-assert.ok(splitYaml.trim().split("\n").length <= 23, "Keep the split example short too")
+assert.match(splitYaml, /^services:\r?\n/, "Start the TrueNAS form with the services")
+assert.equal(splitYaml.trimEnd().split(/\r?\n/).length, 35)
+assert.match(splitYaml, /^services:\r?\n  vocard-audio:/)
+assert.doesNotMatch(splitYaml, /<<:|[&*{}\[\]]/, "Use explicit fields without YAML anchors, aliases or inline collections")
+const serviceBlocks = splitYaml.trimEnd().split(/^  vocard-(?:web|audio):\r?$/m).slice(1)
+assert.equal(serviceBlocks.length, 2, "Show both TrueNAS services as separate blocks")
+for (const block of serviceBlocks) {
+    assert.match(block, /^    environment:\r?\n      [A-Z_]+: /m, "List API settings one per line")
+    assert.ok(block.trim().split("\n").length <= yaml.trim().split("\n").length, "Keep each service as short as the single-service form")
+}
 const split = JSON.parse(execFileSync("docker", ["compose","-p","vocard-test","-f",splitPath,"config","--format","json"]))
 assert.deepEqual(Object.keys(split.services).sort(), ["vocard-audio", "vocard-web"])
 const {"vocard-web": web, "vocard-audio": sound} = split.services

@@ -32,7 +32,8 @@ ROLE_SECRETS = {
 }
 AUDIO_ROLES = ("audio", "audio-compact")
 WEB_ROLES = ("web", "web-compact")
-RELEASE = "1.4.1"
+RELEASE = "1.4.2"
+PRIVATE_MODES = (0o600, 0o700)
 SPOTIFY = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
 RADIO = "VOCARD_RADIO_URLS"
 STATIONS_FILE = Path(__file__).resolve().parents[1] / "bot" / "voicelink" / "stations.json"
@@ -163,7 +164,7 @@ def require_private_secrets_file(descriptor):
     info = os.fstat(descriptor)
     uid = os.geteuid()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
-            or stat.S_IMODE(info.st_mode) not in (0o600, 0o700)):
+            or stat.S_IMODE(info.st_mode) not in PRIVATE_MODES):
         raise RuntimeFailure(
             "RUNTIME_SECRETS_PERMISSIONS",
             f"Use a regular secrets file owned by UID {uid} with mode 0600 or 0700. "
@@ -171,7 +172,7 @@ def require_private_secrets_file(descriptor):
         )
 
 
-def load_secrets(config, *, create=False):
+def load_secrets(config, *, create=False, compact=False):
     path = config / ".runtime-secrets.json"
     try:
         try:
@@ -181,6 +182,8 @@ def load_secrets(config, *, create=False):
             if not create or (db.exists() and any(db.iterdir())):
                 raise RuntimeFailure("RUNTIME_SECRETS_MISSING", "Restore /config/.runtime-secrets.json from its matching backup.")
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=config) as file:
+                if compact and is_private_directory(config.lstat()):
+                    restrict_empty_file(file.fileno())
                 require_private_secrets_file(file.fileno())
                 values = {name: secrets.token_hex(32) for name in SECRET_NAMES}
                 json.dump(values, file)
@@ -212,23 +215,88 @@ def valid_secrets(values, names):
             and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in values.values()))
 
 
-def require_link_directory(path, *, create=False):
+def is_private_directory(info):
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o700)
+
+
+def can_tighten_link(info, *, directory=False, fresh_private=False):
+    """Only restrict access to our own objects. Never take ownership or add permissions."""
+    expected = 0o700 if directory else 0o600
+    mode = stat.S_IMODE(info.st_mode)
+    safe_type = stat.S_ISDIR(info.st_mode) if directory else (
+        stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+    return (safe_type and info.st_uid == os.geteuid()
+            and mode & expected == expected and not mode & (0o7000 if fresh_private else 0o7022))
+
+
+def restrict_empty_file(fd):
+    # Only for a newly created temporary file inside a verified private directory.
+    # The caller must check the actual mode again before writing any secrets.
+    info = os.fstat(fd)
+    if (stat.S_IMODE(info.st_mode) != 0o600 and info.st_size == 0
+            and can_tighten_link(info, fresh_private=True)):
+        os.fchmod(fd, 0o600)
+
+
+def require_link_directory(path, *, create=False, report_dir=False):
+    created = False
     if create:
         try:
             path.mkdir(mode=0o700)
+            created = True
         except FileExistsError:
             pass
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    # Existing top-level binds must already be private. Only touch a new directory
+    # or a known report directory inside an already verified private exchange.
+    fresh_private = created and (report_dir or is_private_directory(path.parent.lstat()))
+    if ((created or report_dir) and stat.S_IMODE(info.st_mode) != 0o700
+            and can_tighten_link(info, directory=True, fresh_private=fresh_private)):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                opened = os.fstat(fd)
+                if os.path.samestat(info, opened) and can_tighten_link(
+                        opened, directory=True, fresh_private=fresh_private):
+                    os.fchmod(fd, 0o700)
+            finally:
+                os.close(fd)
+        except OSError as error:
+            raise RuntimeFailure("RUNTIME_LINK_PERMISSIONS",
+                                 f"Cannot set {path} to 0700 (errno {error.errno}). Check the volume ACL.") from error
+        info = path.lstat()
+    if not is_private_directory(info):
         raise RuntimeFailure("RUNTIME_LINK_PERMISSIONS",
-                             f"Use a {path} directory owned by UID 568 with mode 0700.")
+                             f"Use a {path} directory owned by UID 568 with mode 0700. "
+                             f"Found UID {info.st_uid}, mode {stat.S_IMODE(info.st_mode):04o}.")
 
 
 def require_link_file(info, path, *, compact=False):
+    allowed = PRIVATE_MODES if compact else (0o600,)
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o600 or (compact and info.st_nlink != 1)):
+            or stat.S_IMODE(info.st_mode) not in allowed or (compact and info.st_nlink != 1)):
         raise RuntimeFailure("RUNTIME_LINK_PERMISSIONS",
-                             f"Use a regular {path} file owned by UID 568 with mode 0600.")
+                             f"Use a regular {path} file owned by UID 568 with mode "
+                             f"{'0600 or 0700 and one link' if compact else '0600'}. "
+                             f"Found UID {info.st_uid}, mode {stat.S_IMODE(info.st_mode):04o}, links {info.st_nlink}.")
+
+
+def secure_pending_link(fd, link, *, compact):
+    info = os.fstat(fd)
+    if not compact:
+        return require_link_file(info, link)
+    try:
+        restrict_empty_file(fd)
+        info = os.fstat(fd)
+        require_link_file(info, link, compact=True)
+    except (OSError, RuntimeFailure) as error:
+        raise RuntimeFailure(
+            "RUNTIME_LINK_TEMP_PERMISSIONS",
+            f"Cannot secure the new temporary file in {link.parent} before publishing {link.name}. "
+            f"Found UID {info.st_uid}, mode {stat.S_IMODE(info.st_mode):04o}, links {info.st_nlink}. "
+            "Check inherited permissions on the web directory. Required UID 568 and mode 0600 or 0700."
+        ) from error
 
 
 def publish_web_link(passwords, link, *, compact=False):
@@ -237,14 +305,18 @@ def publish_web_link(passwords, link, *, compact=False):
         require_link_directory(link.parent, create=compact)
         if compact:
             try:
-                require_link_file(link.lstat(), link, compact=True)
+                # Never read or chmod an old key. Replace only a safe, single-owner
+                # file with a freshly secured copy derived from private audio data.
+                previous = link.lstat()
+                if not can_tighten_link(previous):
+                    require_link_file(previous, link, compact=True)
             except FileNotFoundError:
                 pass
             for name in ("audio", "jvm"):
-                require_link_directory(link.parent / name, create=True)
+                require_link_directory(link.parent / name, create=True, report_dir=True)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=link.parent, delete=False) as file:
             pending = Path(file.name)
-            require_link_file(os.fstat(file.fileno()), link, compact=compact)
+            secure_pending_link(file.fileno(), link, compact=compact)
             json.dump({name: passwords[name] for name in WEB_SECRET_NAMES}, file)
             file.flush()
             os.fsync(file.fileno())
@@ -265,12 +337,15 @@ def publish_web_link(passwords, link, *, compact=False):
                 report_failure(RuntimeFailure("RUNTIME_LINK_CLEANUP", f"Check write access in {link.parent} and remove its temporary file."))
 
 
-def read_web_link(link, *, compact=False):
+def read_web_link(link, *, compact=False, wait_for_audio=False):
     try:
         require_link_directory(link.parent)
         descriptor = os.open(link, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as file:
-            require_link_file(os.fstat(file.fileno()), link, compact=compact)
+            info = os.fstat(file.fileno())
+            if compact and wait_for_audio and stat.S_IMODE(info.st_mode) not in PRIVATE_MODES and can_tighten_link(info):
+                return None  # The writer can replace this file. Never read its contents.
+            require_link_file(info, link, compact=compact)
             content = file.read(4097)
         values = json.loads(content) if len(content) <= 4096 else None
     except FileNotFoundError:
@@ -553,14 +628,17 @@ def start_nginx(supervisor, env):
 def wait_web_link(supervisor, link, *, compact=False):
     deadline = time.monotonic() + WEB_LINK_WAIT_SECONDS
     supervisor.check()
-    if (passwords := read_web_link(link, compact=compact)) is not None:
+    if (passwords := read_web_link(link, compact=compact, wait_for_audio=True)) is not None:
         return passwords
     print(f"vocard runtime: waiting for audio to publish the keys at {link}", flush=True)
     while (remaining := deadline - time.monotonic()) > 0:
         time.sleep(min(0.25, remaining))
         supervisor.check()
-        if (passwords := read_web_link(link, compact=compact)) is not None:
+        if (passwords := read_web_link(link, compact=compact, wait_for_audio=True)) is not None:
             return passwords
+    # Preserve the specific permissions error if audio never corrected the file.
+    if compact and (passwords := read_web_link(link, compact=True)) is not None:
+        return passwords
     raise RuntimeFailure("RUNTIME_LINK_TIMEOUT",
                          f"{link} was unavailable for {WEB_LINK_WAIT_SECONDS} seconds. "
                          f"Check that audio is running and both services share the directory mounted at {link.parent}.")
@@ -599,7 +677,7 @@ def serve(supervisor, values):
     compact = role == "audio-compact"
     link = CONFIG / "web" / "web.json" if compact else WEB_LINK
     pause_log = link.parent / "jvm" / "pauses.log" if compact else LAVALINK_PAUSE_LOG
-    passwords = load_secrets(CONFIG, create=True)
+    passwords = load_secrets(CONFIG, create=True, compact=compact)
     if role in AUDIO_ROLES:
         publish_web_link(passwords, link, compact=compact)
     else:

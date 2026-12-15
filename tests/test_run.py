@@ -374,6 +374,199 @@ class RuntimeTest(unittest.TestCase):
         self.assertIn(f"-Xlog:gc=info,safepoint=info:file={exchange / 'jvm' / 'pauses.log'}:utctime,tags:filecount=1,filesize=512K",
                       started["lavalink"][0])
 
+    def test_compact_publish_corrects_inherited_modes_before_writing_keys(self):
+        exchange = self.config / "web"
+        link = exchange / "web.json"
+        passwords = {"ipc": "a" * 64, "session": "b" * 64}
+        make_tempfile = tempfile.NamedTemporaryFile
+        mkdir = Path.mkdir
+
+        def inherited_file(*args, **kwargs):
+            file = make_tempfile(*args, **kwargs)
+            os.fchmod(file.fileno(), 0o700)
+            return file
+
+        def inherited_dir(path, *args, **kwargs):
+            mkdir(path, *args, **kwargs)
+            path.chmod(0o750)
+
+        with (patch.object(tempfile, "NamedTemporaryFile", inherited_file),
+              patch.object(Path, "mkdir", inherited_dir)):
+            self.runtime.publish_web_link(passwords, link, compact=True)
+        for path in (exchange, exchange / "audio", exchange / "jvm"):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o600)
+        self.assertEqual(self.runtime.read_web_link(link, compact=True), passwords)
+
+    def test_fresh_compact_reports_and_empty_pending_file_can_inherit_write_bits(self):
+        root = self.config / "web"
+        root.mkdir(mode=0o700)
+        link = root / "web.json"
+        make_temp, mkdir = tempfile.NamedTemporaryFile, Path.mkdir
+
+        def wide_file(*args, **kwargs):
+            file = make_temp(*args, **kwargs)
+            os.fchmod(file.fileno(), 0o660)
+            return file
+
+        def wide_reports(path, *args, **kwargs):
+            mkdir(path, *args, **kwargs)
+            path.chmod(0o770 if path.name == "audio" else 0o777)
+
+        passwords = {"ipc": "c" * 64, "session": "d" * 64}
+        with (patch.object(tempfile, "NamedTemporaryFile", wide_file),
+              patch.object(Path, "mkdir", wide_reports)):
+            self.runtime.publish_web_link(passwords, link, compact=True)
+        for directory in (root, root / "audio", root / "jvm"):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o600)
+        self.assertEqual(self.runtime.read_web_link(link, compact=True), passwords)
+
+    def test_compact_truenas_0770_becomes_owner_only_0700_and_web_reads_immediately(self):
+        root = self.config / "web"
+        root.mkdir(mode=0o700)
+        link = root / "web.json"
+        make_temp, chmod = tempfile.NamedTemporaryFile, os.fchmod
+        secured = []
+
+        def wide_file(*args, **kwargs):
+            file = make_temp(*args, **kwargs)
+            chmod(file.fileno(), 0o770)
+            return file
+
+        def nas_chmod(fd, mode):
+            self.assertEqual(os.fstat(fd).st_size, 0)
+            self.assertEqual(mode, 0o600)
+            secured.append(mode)
+            chmod(fd, 0o700)
+
+        with (patch.object(tempfile, "NamedTemporaryFile", wide_file),
+              patch.object(os, "fchmod", nas_chmod),
+              patch.object(self.runtime.time, "sleep", side_effect=AssertionError("unexpected wait"))):
+            passwords = self.runtime.load_secrets(self.config, create=True, compact=True)
+            self.runtime.publish_web_link(passwords, link, compact=True)
+            self.assertEqual(self.runtime.wait_web_link(Mock(), link, compact=True),
+                             {name: passwords[name] for name in self.runtime.WEB_SECRET_NAMES})
+            self.assertEqual(self.runtime.load_secrets(self.config, create=True, compact=True), passwords)
+        self.assertEqual(secured, [0o600, 0o600])
+        self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o700)
+        with self.assertRaises(self.runtime.RuntimeFailure):
+            self.runtime.read_web_link(link)
+
+    def test_compact_does_not_take_over_existing_group_writable_entries(self):
+        root = self.config / "web"
+        root.mkdir(mode=0o700)
+        link = root / "web.json"
+        report = root / "audio"
+        report.mkdir()
+        report.chmod(0o770)
+        with self.assertRaises(self.runtime.RuntimeFailure):
+            self.runtime.publish_web_link(INTERNAL, link, compact=True)
+        self.assertEqual(stat.S_IMODE(report.stat().st_mode), 0o770)
+        self.assertFalse(link.exists())
+        report.chmod(0o700)
+        link.write_bytes(b"untouched")
+        link.chmod(0o660)
+        with self.assertRaises(self.runtime.RuntimeFailure):
+            self.runtime.publish_web_link(INTERNAL, link, compact=True)
+        self.assertEqual(link.read_bytes(), b"untouched")
+        self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o660)
+
+    def test_legacy_rejects_an_insecure_new_exchange_file_with_original_code(self):
+        make_temp = tempfile.NamedTemporaryFile
+
+        def wrong_mode(*args, **kwargs):
+            file = make_temp(*args, **kwargs)
+            os.fchmod(file.fileno(), 0o700)
+            return file
+
+        with (patch.object(tempfile, "NamedTemporaryFile", wrong_mode),
+              self.assertRaises(self.runtime.RuntimeFailure) as result):
+            self.runtime.publish_web_link(INTERNAL, self.config / "web.json")
+        self.assertEqual(result.exception.code, "RUNTIME_LINK_PERMISSIONS")
+        self.assertEqual(list(self.config.iterdir()), [])
+
+    def test_compact_republish_replaces_owned_link_and_fixes_only_report_directories(self):
+        exchange = self.config / "web"
+        exchange.mkdir(mode=0o700)
+        link = exchange / "web.json"
+        sibling = self.config / "unrelated"
+        sibling.write_bytes(b"untouched")
+        sibling.chmod(0o640)
+        for name in ("audio", "jvm"):
+            (exchange / name).mkdir(mode=0o700)
+            (exchange / name).chmod(0o750)
+        passwords = {"ipc": "a" * 64, "session": "b" * 64}
+        for mode in (0o644, 0o700, 0o600):
+            link.write_bytes(b"not valid keys")
+            link.chmod(mode)
+            previous = link.stat().st_ino
+            self.runtime.publish_web_link(passwords, link, compact=True)
+            self.assertNotEqual(link.stat().st_ino, previous)
+            self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o600)
+            self.assertEqual(self.runtime.read_web_link(link, compact=True), passwords)
+        for name in ("audio", "jvm"):
+            self.assertEqual(stat.S_IMODE((exchange / name).stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(sibling.stat().st_mode), 0o640)
+        self.assertEqual(sibling.read_bytes(), b"untouched")
+
+    def test_compact_publish_rejects_multiple_links_and_untrusted_writes(self):
+        exchange = self.config / "web"
+        exchange.mkdir(mode=0o700)
+        link = exchange / "web.json"
+        other = self.config / "other"
+        other.write_bytes(b"private")
+        other.chmod(0o700)
+        os.link(other, link)
+        with self.assertRaises(self.runtime.RuntimeFailure):
+            self.runtime.publish_web_link(INTERNAL, link, compact=True)
+        self.assertTrue(link.samefile(other))
+        self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0o700)
+        link.unlink()
+        link.write_bytes(b"untouched")
+        link.chmod(0o666)
+        with self.assertRaises(self.runtime.RuntimeFailure):
+            self.runtime.publish_web_link(INTERNAL, link, compact=True)
+        self.assertEqual(link.read_bytes(), b"untouched")
+        self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o666)
+
+    def test_compact_cannot_correct_temporary_mode_keeps_last_link_and_reports_stage(self):
+        link = self.config / "web" / "web.json"
+        self.runtime.publish_web_link(INTERNAL, link, compact=True)
+        previous = link.read_bytes()
+        make_tempfile, chmod = tempfile.NamedTemporaryFile, os.fchmod
+
+        def inherited_file(*args, **kwargs):
+            file = make_tempfile(*args, **kwargs)
+            chmod(file.fileno(), 0o770)
+            return file
+
+        for failure in (PermissionError(1, "ACL"), None):
+            with (patch.object(tempfile, "NamedTemporaryFile", inherited_file),
+                  patch.object(os, "fchmod", side_effect=failure),
+                  patch.object(self.runtime.json, "dump", wraps=json.dump) as dump,
+                  self.assertRaises(self.runtime.RuntimeFailure) as result):
+                self.runtime.publish_web_link(INTERNAL, link, compact=True)
+            self.assertEqual(result.exception.code, "RUNTIME_LINK_TEMP_PERMISSIONS")
+            self.assertIn("0770", str(result.exception))
+            dump.assert_not_called()
+            self.assertEqual(link.read_bytes(), previous)
+            self.assertEqual({p.name for p in link.parent.iterdir()}, {"audio", "jvm", "web.json"})
+
+    def test_compact_web_waits_for_replacement_without_loading_old_wide_file(self):
+        link = self.config / "web.json"
+        link.write_bytes(b"must never be used")
+        link.chmod(0o644)
+        passwords = {"ipc": "a" * 64, "session": "b" * 64}
+        with self.assertRaises(self.runtime.RuntimeFailure):
+            self.runtime.read_web_link(link, compact=True)
+
+        def republish(_):
+            self.runtime.publish_web_link(passwords, link, compact=True)
+
+        with patch.object(self.runtime.time, "sleep", republish):
+            self.assertEqual(self.runtime.wait_web_link(Mock(), link, compact=True), passwords)
+
     def test_compact_web_starts_from_exchange_without_audio_settings_or_writes(self):
         (self.config / "vocard.env").write_bytes(b"\xff")
         (self.config / "audio").mkdir(mode=0o700)
