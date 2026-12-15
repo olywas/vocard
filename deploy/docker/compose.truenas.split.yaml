@@ -1,0 +1,45 @@
+services:
+  vocard-web:
+    cpu_shares: 256
+    environment:
+      VOCARD_CLIENT_ID: ''
+      VOCARD_CLIENT_SECRET: ''
+      VOCARD_DOMAIN: ''
+      VOCARD_GUILD_ID: ''
+      VOCARD_ROLE: web
+    image: ghcr.io/olywas/vocard:1.4.0-beta.1
+    ports:
+      - 192.168.1.50:47825:8080
+    pull_policy: always
+    restart: unless-stopped
+    stop_grace_period: 45s
+    user: '568:568'
+    volumes:
+      - vocard-link:/run/vocard-link:ro
+      - vocard-audio-report:/tmp/vocard-audio:ro
+      - vocard-jvm-report:/tmp/vocard-jvm:ro
+  vocard-audio:
+    cpu_shares: 1024
+    environment:
+      SPOTIFY_CLIENT_ID: ''
+      SPOTIFY_CLIENT_SECRET: ''
+      VOCARD_CLIENT_ID: ''
+      VOCARD_DOMAIN: ''
+      VOCARD_GUILD_ID: ''
+      VOCARD_RADIO_URLS: ''
+      VOCARD_ROLE: audio
+      VOCARD_TOKEN: ''
+    image: ghcr.io/olywas/vocard:1.4.0-beta.1
+    pull_policy: always
+    restart: unless-stopped
+    stop_grace_period: 45s
+    user: '568:568'
+    volumes:
+      - /mnt/POOL/vocard:/config
+      - vocard-link:/run/vocard-link
+      - vocard-audio-report:/tmp/vocard-audio
+      - vocard-jvm-report:/tmp/vocard-jvm
+volumes:
+  vocard-link:
+  vocard-audio-report:
+  vocard-jvm-report:

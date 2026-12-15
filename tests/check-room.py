@@ -1,18 +1,19 @@
-"""Exercise the actual production panels, IPC and queue. No Discord login or audio."""
+"""Exercise the actual production panel, IPC and queue with a Discord fixture."""
 import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
+import sys
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
-import original as main
-from voicelink import NodePool, Player
+from voicelink import NodePool, Player, Track
 
 
 HOST = "radio.example.org"
@@ -20,6 +21,7 @@ BASE = "http://127.0.0.1:8080"
 BOT = "123456789012345678"
 GUILD = "123456789012345679"
 LISTENERS = {"test-only": "323456789012345678", "test-other": "423456789012345678"}
+REPORT_ID = "1234567890124abc8def0123456789ab"
 
 
 async def receive(ws, op):
@@ -72,7 +74,7 @@ async def session_headers(client, code):
     return headers
 
 
-async def check_audio_reports(client):
+async def check_audio_reports(client, expected_event=None):
     manager = await session_headers(client, "test-manager")
     async with client.get(BASE + "/", headers=manager, allow_redirects=False) as response:
         assert response.status == 200
@@ -98,6 +100,9 @@ async def check_audio_reports(client):
         assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
         report = await response.json()
         assert isinstance(report["events"], list) and report["generated_at"].endswith("+00:00")
+        if expected_event:
+            assert any(row.get("id") == expected_event and row["event"] == "AUDIO_CONTROL"
+                       and row.get("version") == "1.4.0-beta.1" for row in report["events"])
     async with client.get(BASE + live, headers=manager, allow_redirects=False) as response:
         assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
         assert response.content_type == "text/event-stream"
@@ -114,10 +119,13 @@ async def check_audio_reports(client):
     async with client.get(BASE + download, headers=manager, allow_redirects=False) as response:
         assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
         assert response.headers["Content-Disposition"] == 'attachment; filename="vocard-audio-report.jsonl"'
-        assert all({"event", "time"} <= json.loads(line).keys() for line in (await response.text()).splitlines())
+        events = [json.loads(line) for line in (await response.text()).splitlines()]
+        assert all({"event", "time"} <= event.keys() for event in events)
+        if expected_event:
+            assert any(event.get("id") == expected_event for event in events)
 
 
-async def login(client, stack, code):
+async def login(client, stack, code, expected_queue=()):
     headers = await session_headers(client, code)
     async with client.get(BASE + "/", headers=headers, allow_redirects=False) as response:
         html = await response.text()
@@ -141,7 +149,8 @@ async def login(client, stack, code):
     assert replies["initUser"]["userId"] == LISTENERS[code]
     assert replies["initUser"]["data"]["history"] == []
     state = replies["initPlayer"]
-    assert state["guildId"] == GUILD and not state["tracks"]
+    assert state["guildId"] == GUILD
+    assert [(row["trackId"], row["requesterId"]) for row in state["tracks"]] == list(expected_queue)
     assert state["mixer"] == {"equalizer": [0] * 15, "speed": 1, "pitch": 1}
     assert state["transition"] == {"enabled": False, "duration": 4, "active": False, "crossfade": True}
     assert state["isDj"] == (code == "test-only")
@@ -324,16 +333,21 @@ async def check_spotify(bot, sockets):
         print("OK: playlist preview, owner and importer, isolation, save, manual and daily sync, online form, selected tracks on 2 sockets.")
 
 
-async def run():
-    config = main.bot_config
+async def setup_fixture_bot(bot, config):
     assert str(config.guild_id) == GUILD and str(config.client_id) == BOT
     assert os.environ["TOKEN"] == "fixture-no-discord" and os.environ["VOCARD_DOMAIN"] == HOST
+    bot._connection.user = SimpleNamespace(id=config.client_id, display_name="Test", display_avatar=SimpleNamespace(url=""))
+    bot.change_presence = AsyncMock()
+    bot.tree.sync = AsyncMock(return_value=[])
+    bot.wait_until_ready = AsyncMock()
+    await bot.setup_hook()
+
+
+async def run():
+    import original as main
+
     async with main.bot as bot, AsyncExitStack() as stack:
-        bot._connection.user = SimpleNamespace(id=config.client_id, display_name="Test", display_avatar=SimpleNamespace(url=""))
-        bot.change_presence = AsyncMock()
-        bot.tree.sync = AsyncMock(return_value=[])
-        bot.wait_until_ready = AsyncMock()
-        await bot.setup_hook()
+        await setup_fixture_bot(bot, main.bot_config)
         for _ in range(60):
             if bot.ipc_client.is_connected and NodePool._nodes.get("DEFAULT") and NodePool._nodes["DEFAULT"].is_connected:
                 break
@@ -394,4 +408,73 @@ async def run():
         await asyncio.sleep(240)
 
 
-asyncio.run(run())
+async def run_split_bot():
+    import original as main
+
+    assert (os.environ["VOCARD_IPC_HOST"], os.environ["VOCARD_IPC_PORT"]) == ("vocard-web", "8002")
+    async with main.bot as bot:
+        await setup_fixture_bot(bot, main.bot_config)
+        async with asyncio.timeout(30):
+            while not (NodePool._nodes.get("DEFAULT") and NodePool._nodes["DEFAULT"].is_connected):
+                await asyncio.sleep(.2)
+        create_player(bot)
+        logging.getLogger("vocard").warning("AUDIO_CONTROL id=%s component=audio action=play version=%s",
+                                            REPORT_ID, os.environ["VOCARD_RELEASE"])
+        print("OK: split audio fixture ready", flush=True)
+        await asyncio.Event().wait()
+
+
+def split_tracks():
+    return tuple(Track.encode({"title": f"Fixture {number}", "author": "Test", "length": 60_000,
+                               "identifier": f"fixture000{number}", "isStream": False, "position": 0,
+                               "uri": f"https://www.youtube.com/watch?v=fixture000{number}",
+                               "artworkUrl": None, "isrc": None, "sourceName": "youtube"})
+                 for number in range(1, 4))
+
+
+async def run_split_probe(phase):
+    global BASE
+    BASE = "http://vocard-web:8080"
+    ipc = "http://vocard-web:8002"
+    tracks = split_tracks()
+    expected = list(zip(tracks, LISTENERS.values()))
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(),
+                                     timeout=aiohttp.ClientTimeout(total=18)) as client, AsyncExitStack() as stack:
+        for path in ("/", "/health", "/ws_user", "/internal/ready"):
+            async with client.get(ipc + path, allow_redirects=False) as response:
+                assert response.status == 404, (path, response.status)
+        async with client.get(BASE + "/ws_bot", allow_redirects=False) as response:
+            assert response.status == 404
+        try:
+            async with client.ws_connect(ipc + "/ws_bot"):
+                raise AssertionError("IPC accepted a WebSocket without authorization")
+        except aiohttp.WSServerHandshakeError as error:
+            assert error.status == 403
+
+        await check_audio_reports(client, REPORT_ID)
+        previous = expected if phase == "after" else []
+        sessions = [await login(client, stack, code, previous) for code in LISTENERS]
+        sockets = [ws for ws, _ in sessions]
+        additions = list(zip(sockets, expected)) if phase == "before" else [(sockets[0], (tracks[2], expected[0][1]))]
+        for owner, (track, requester) in additions:
+            await owner.send_json({"op": "addTracks", "tracks": [track], "type": "addToQueue"})
+            for observer in sockets:
+                event = await receive(observer, "addTrack")
+                assert event["tracks"] == [track] and event["requesterId"] == requester
+        if phase == "after":
+            expected.append((tracks[2], expected[0][1]))
+        for observer in sockets:
+            await observer.send_json({"op": "initPlayer"})
+            state = await receive(observer, "initPlayer")
+            assert state["currentQueuePosition"] == 1 and state["isPlaying"]
+            assert [(row["trackId"], row["requesterId"]) for row in state["tracks"]] == expected
+        print(f"OK: split {phase}, 2 sessions, IPC, queue with {len(expected)} tracks and audio report", flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] in (["before"], ["after"]):
+        asyncio.run(run_split_probe(sys.argv[1]))
+    elif os.getenv("VOCARD_IPC_HOST") == "vocard-web":
+        asyncio.run(run_split_bot())
+    else:
+        asyncio.run(run())
