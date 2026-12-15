@@ -101,8 +101,11 @@ async def check_audio_reports(client, expected_event=None):
         report = await response.json()
         assert isinstance(report["events"], list) and report["generated_at"].endswith("+00:00")
         if expected_event:
+            version = re.search(r'<body\b[^>]*\sdata-version="([^"\s]+)"', html)
+            assert version, "Missing dashboard release version"
+            web_release = version.group(1)
             assert any(row.get("id") == expected_event and row["event"] == "AUDIO_CONTROL"
-                       and row.get("version") == "1.4.0" for row in report["events"])
+                       and row.get("version") == web_release for row in report["events"]), web_release
     async with client.get(BASE + live, headers=manager, allow_redirects=False) as response:
         assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
         assert response.content_type == "text/event-stream"
