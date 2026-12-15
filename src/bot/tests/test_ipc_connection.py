@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from aiohttp import ClientWebSocketResponse, web
+from aiohttp import ClientError, ClientWebSocketResponse, web
 
 from voicelink import Config, IPCClient, Player
 
@@ -265,6 +265,119 @@ class IpcWriteTests(unittest.IsolatedAsyncioTestCase):
         finally:
             closing.cancel()
             await asyncio.gather(closing, return_exceptions=True)
+
+    async def test_writer_failure_lets_the_started_queue_change_finish_without_replaying_commands(self):
+        self.enterContext(patch("voicelink.ipc.client.MAX_PENDING_WRITES", 1))
+        self.enterContext(patch("voicelink.ipc.client.IPC_WRITE_TIMEOUT", 30))
+        self.enterContext(patch("voicelink.ipc.client.IPC_CLOSE_TIMEOUT", 0.1))
+        first = await self.stall_first_write(stall_close=True)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+        pending = ["song", "next"]
+        played = []
+        commands = []
+
+        async def change_queue(ipc, _bot, payload):
+            commands.append(payload["requestId"])
+            track = pending.pop(0)
+            started.set()
+            await release.wait()
+            played.append(track)
+            await ipc.send({"op": "trackUpdate", "requestId": payload["requestId"], "track": track})
+            finished.set()
+
+        self.enterContext(patch("voicelink.ipc.client.process_methods", change_queue))
+        try:
+            await first.send_json({"op": "addTracks", "userId": "2", "requestId": 15})
+            await asyncio.wait_for(started.wait(), timeout=1)
+            await first.send_json({"op": "addTracks", "userId": "2", "requestId": 16})
+            await self.client.send({"op": "playerUpdate", "position": 0})
+            await asyncio.wait_for(self.write_stalled.wait(), timeout=1)
+            await self.client.send({"op": "playerUpdate", "position": 1000})
+            await self.client.send({"op": "playerUpdate", "position": 2000})
+
+            await asyncio.wait_for(self.close_stalled.wait(), timeout=1)
+            self.assertFalse(self.client.is_connected)
+            release.set()
+            try:
+                await asyncio.wait_for(finished.wait(), timeout=1)
+            except TimeoutError:
+                self.fail("Writer failure canceled the queue change after selecting its track")
+            await self.next_connection()
+            await self.client.send({"op": "trackUpdate", "track": played[0]})
+            await self.assert_next_message({"op": "trackUpdate", "track": "song"})
+            self.assertEqual(pending, ["next"])
+            self.assertEqual(played, ["song"])
+            self.assertEqual(commands, [15])
+        finally:
+            release.set()
+
+    async def test_bot_shutdown_still_cancels_the_active_listener(self):
+        first = await self.next_connection()
+        started = asyncio.Event()
+        ended = asyncio.Event()
+
+        async def change_queue(_ipc, _bot, _payload):
+            started.set()
+            try:
+                await self.never.wait()
+            finally:
+                ended.set()
+
+        self.enterContext(patch("voicelink.ipc.client.process_methods", change_queue))
+        await first.send_json({"op": "addTracks", "userId": "2"})
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await asyncio.wait_for(self.client.disconnect(), timeout=1)
+        self.assertTrue(ended.is_set())
+        self.assertFalse(self.client.is_connected)
+
+    async def test_unexpected_handler_exception_restarts_ipc_without_logging_payload(self):
+        async def fail_handler(_ipc, _bot, payload):
+            raise RuntimeError(payload["detail"])
+
+        self.enterContext(patch("voicelink.ipc.client.process_methods", fail_handler))
+        first = await self.next_connection()
+        try:
+            with self.assertLogs("vocard.ipc_client", level="ERROR") as records:
+                await first.send_json({"op": "addTracks", "detail": "marker-only-in-request"})
+                try:
+                    await self.next_connection()
+                except TimeoutError:
+                    self.fail("An unexpected handler error permanently stopped IPC")
+            entry = "\n".join(records.output)
+            self.assertIn("IPC_SESSION_FAILED", entry)
+            self.assertIn("RuntimeError", entry)
+            self.assertNotIn("marker-only-in-request", entry)
+            await self.client.send({"op": "trackUpdate"})
+            await self.assert_next_message({"op": "trackUpdate"})
+        finally:
+            task = self.client._task
+            if task is not None and task.done():
+                await asyncio.gather(task, return_exceptions=True)
+                self.client._task = None
+
+    async def test_close_transport_errors_preserve_reconnect_without_logging_cause_text(self):
+        websocket = await self.next_connection()
+        close = ClientWebSocketResponse.close
+        for error_type in (OSError, ClientError):
+            with self.subTest(error=error_type.__name__):
+                failing_socket = self.client._websocket
+
+                async def fail_close(connection, *args, **kwargs):
+                    result = await close(connection, *args, **kwargs)
+                    if connection is failing_socket:
+                        raise error_type("marker-only-in-close-error")
+                    return result
+
+                with patch.object(ClientWebSocketResponse, "close", fail_close):
+                    with self.assertLogs("vocard.ipc_client", level="WARNING") as records:
+                        await websocket.close()
+                        websocket = await self.next_connection()
+                entry = "\n".join(records.output)
+                self.assertIn("IPC_CLOSE_FAILED", entry)
+                self.assertIn(error_type.__name__, entry)
+                self.assertNotIn("marker-only-in-close-error", entry)
 
     async def test_background_spotify_operation_finishes_without_replying_on_replacement_socket(self):
         started = asyncio.Event()

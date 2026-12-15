@@ -106,6 +106,7 @@ class IPCClient:
         self._task: asyncio.Task | None = None
         self._outgoing: asyncio.Queue[str] | None = None
         self._writer: asyncio.Task | None = None
+        self._receiver: asyncio.Task | None = None
         self._spotify_requests = {}
         self._completed_spotify_requests = OrderedDict()
         self._headers = {
@@ -114,15 +115,22 @@ class IPCClient:
             "Client-Version": Config().version,
         }
 
-    async def _listen(self) -> None:
+    async def _listen(self, writer: asyncio.Task | None = None) -> None:
+        websocket = self._websocket
         searches = {}
         artist_lookups = set()
         home_reads = {}
         profile_reads = {}
         scratch = _ScratchMailbox(self._run_background_request)
         try:
-            while True:
-                message = await self._websocket.receive()
+            while writer is None or (self._is_connected and not writer.done()):
+                self._receiver = asyncio.create_task(websocket.receive())
+                try:
+                    message = await self._receiver
+                finally:
+                    self._receiver = None
+                if writer is not None and (not self._is_connected or writer.done()):
+                    return
                 if message.type in (
                     aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING,
                     aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR,
@@ -274,13 +282,20 @@ class IPCClient:
     async def _run_connection(self, websocket: aiohttp.ClientWebSocketResponse) -> None:
         outgoing = self._outgoing = asyncio.Queue(MAX_PENDING_WRITES)
         writer = self._writer = asyncio.create_task(self._write(websocket, outgoing))
-        listener = asyncio.create_task(self._listen())
+        listener = asyncio.create_task(self._listen(writer))
         self._is_connected = True
         self._logger.info("Connected to dashboard.")
         try:
             done, _ = await asyncio.wait((listener, writer), return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                if not task.cancelled():
+            self._is_connected = False
+            if writer in done and not listener.done():
+                # Stop receiving frames, but let a command already changing audio state finish.
+                if self._receiver is not None:
+                    self._receiver.cancel()
+                await self._close_websocket(websocket)
+                await asyncio.gather(listener, return_exceptions=True)
+            for task in (listener, writer):
+                if task.done() and not task.cancelled():
                     task.result()
         finally:
             self._is_connected = False
@@ -289,6 +304,16 @@ class IPCClient:
             for task in (listener, writer):
                 task.cancel()
             await asyncio.gather(listener, writer, return_exceptions=True)
+
+    async def _close_websocket(self, websocket: aiohttp.ClientWebSocketResponse) -> None:
+        self._websocket = None
+        try:
+            async with asyncio.timeout(IPC_CLOSE_TIMEOUT):
+                await websocket.close()
+        except (aiohttp.ClientError, OSError) as error:
+            code = "IPC_CLOSE_TIMEOUT" if isinstance(error, TimeoutError) else "IPC_CLOSE_FAILED"
+            self._logger.warning("%s id=%s version=%s component=ipc stage=close error=%s",
+                                 code, uuid4().hex, RELEASE, type(error).__name__)
 
     async def _run(self) -> None:
         await self._bot.wait_until_ready()
@@ -306,15 +331,12 @@ class IPCClient:
                     await self._run_connection(self._websocket)
                 except (aiohttp.ClientError, OSError, TimeoutError) as error:
                     self._logger.warning("IPC_CONNECTION_FAILED version=%s error=%s", Config().version, type(error).__name__)
+                except Exception as error:
+                    self._logger.error("IPC_SESSION_FAILED id=%s version=%s component=ipc stage=session error=%s",
+                                       uuid4().hex, RELEASE, type(error).__name__)
                 finally:
                     if websocket := self._websocket:
-                        self._websocket = None
-                        try:
-                            async with asyncio.timeout(IPC_CLOSE_TIMEOUT):
-                                await websocket.close()
-                        except TimeoutError:
-                            self._logger.warning("IPC_CLOSE_TIMEOUT id=%s version=%s component=ipc stage=close",
-                                                 uuid4().hex, RELEASE)
+                        await self._close_websocket(websocket)
                 await asyncio.sleep(10)
 
     async def connect(self) -> None:
