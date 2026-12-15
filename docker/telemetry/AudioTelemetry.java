@@ -464,7 +464,8 @@ public final class AudioTelemetry {
     }
 
     public static final class Exporter implements AutoCloseable {
-        private static final Path DIRECTORY = Path.of("/tmp/vocard-jvm");
+        private static final boolean COMPACT = "audio-compact".equals(System.getenv("VOCARD_ROLE"));
+        private static final Path DIRECTORY = Path.of(COMPACT ? "/config/web/jvm" : "/tmp/vocard-jvm");
         private static final Path LIVE = DIRECTORY.resolve("live.json");
         private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(task -> {
             var thread = new Thread(task, "vocard-audio-telemetry");
@@ -485,8 +486,8 @@ public final class AudioTelemetry {
             } catch (IOException | RuntimeException | LinkageError failure) {
                 if (!failureReported) {
                     LoggerFactory.getLogger(AudioTelemetry.class).warn(
-                        "AUDIO_TELEMETRY_EXPORT_FAILED id={} cause={}. Check write access to /tmp/vocard-jvm.",
-                        UUID.randomUUID(), failure.getClass().getSimpleName());
+                        "AUDIO_TELEMETRY_EXPORT_FAILED id={} cause={}. Check write access to {}.",
+                        UUID.randomUUID(), failure.getClass().getSimpleName(), DIRECTORY);
                     failureReported = true;
                 }
             }
@@ -553,7 +554,13 @@ public final class AudioTelemetry {
         }
 
         private static void writeSample(String contents) throws IOException {
-            Files.createDirectories(DIRECTORY, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            if (COMPACT) {
+                if (!Files.isDirectory(DIRECTORY.getParent(), LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(LIVE)) {
+                    throw new IOException("Telemetry path is unavailable");
+                }
+            } else {
+                Files.createDirectories(DIRECTORY, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            }
             if (!Files.isDirectory(DIRECTORY, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("Telemetry directory is unavailable");
             }

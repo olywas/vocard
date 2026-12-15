@@ -14,8 +14,12 @@ from queue import Empty, Full, Queue
 from threading import Event, Thread
 from uuid import NAMESPACE_OID, UUID, uuid5
 
-REPORT_DIR = Path('/tmp/vocard-audio')
-JVM_DIR = Path('/tmp/vocard-jvm')
+EXCHANGE_DIR = {
+    'audio-compact': Path('/config/web'),
+    'web-compact': Path('/config'),
+}.get(os.environ.get('VOCARD_ROLE', '').strip())
+REPORT_DIR = EXCHANGE_DIR / 'audio' if EXCHANGE_DIR else Path('/tmp/vocard-audio')
+JVM_DIR = EXCHANGE_DIR / 'jvm' if EXCHANGE_DIR else Path('/tmp/vocard-jvm')
 LOG_FILE = 'events.jsonl'
 PREVIOUS_LOG = 'events.jsonl.1'
 CONTAINER_UID = 568
@@ -170,12 +174,23 @@ def _event_line(record):
 
 @contextmanager
 def _report_directory(path, *, write=False):
-    if write:
-        path.mkdir(mode=0o700, exist_ok=True)
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    owners = {os.geteuid()} if write else {os.geteuid(), CONTAINER_UID}
+    if EXCHANGE_DIR and path in (REPORT_DIR, JVM_DIR):
+        root_fd = os.open(EXCHANGE_DIR, flags)
+        try:
+            root = os.fstat(root_fd)
+            if root.st_uid not in owners or stat.S_IMODE(root.st_mode) != 0o700:
+                raise PermissionError(f'Unsafe audio report directory: {EXCHANGE_DIR}')
+            fd = os.open(path.name, flags, dir_fd=root_fd)
+        finally:
+            os.close(root_fd)
+    else:
+        if write:
+            path.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(path, flags)
     try:
         directory = os.fstat(fd)
-        owners = {os.geteuid()} if write else {os.geteuid(), CONTAINER_UID}
         if directory.st_uid not in owners or stat.S_IMODE(directory.st_mode) != 0o700:
             raise PermissionError('Unsafe audio report directory')
         fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)

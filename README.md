@@ -23,24 +23,25 @@ Jeśli stacja podaje dane utworu, na dolnym pasku i w sekcji **Teraz gra** zobac
 
 ## TrueNAS z osobnym panelem i audio
 
-Od wersji 1.4.0 [szablon dwóch usług](deploy/docker/compose.truenas.split.yaml) uruchamia ten sam obraz `latest` dwukrotnie. Zwykła aktualizacja obrazu zachowuje dotychczasową liczbę usług.
+**[Krótki YAML dla dwóch usług](deploy/docker/compose.truenas.split.yaml) wymaga obrazu 1.4.1 lub nowszego.** Zachowaj katalog danych i przygotuj w nim jeden pusty podfolder `web`. Każda usługa ma jedno mapowanie. Nie musisz tworzyć dodatkowych wolumenów. Poprzednie pliki dla jednej i dwóch usług nadal działają po aktualizacji samego obrazu.
 
-| Usługa | Podaj w konfiguracji | Co obsługuje |
+| Sekcja | Podaj w konfiguracji | Co obsługuje |
 |---|---|---|
-| `vocard-web` | `VOCARD_DOMAIN`, `VOCARD_CLIENT_ID`, `VOCARD_GUILD_ID`, `VOCARD_CLIENT_SECRET` | Panel, OAuth, nginx i publiczny port panelu |
-| `vocard-audio` | Te same trzy pierwsze wartości, `VOCARD_TOKEN` i opcjonalnie Spotify oraz radio | Baza, bot, Lavalink, cipher, wysyłka do Discorda i raporty |
+| `x-discord` | `VOCARD_CLIENT_ID`, `VOCARD_DOMAIN` bez `https://`, `VOCARD_GUILD_ID` | Wspólne pola obu usług. Wprowadź oba ID jako tekst w pojedynczych cudzysłowach. |
+| `vocard-web` | `VOCARD_CLIENT_SECRET` | Panel, OAuth, nginx i publiczny port panelu |
+| `vocard-audio` | `VOCARD_TOKEN` i opcjonalnie oba klucze Spotify | Baza, bot, Lavalink, cipher, wysyłka do Discorda i raporty |
 
-### Przejście z jednej usługi na dwie
+### Przejście na krótki YAML z jednej lub dwóch usług
 
 1. Zachowaj **prywatną kopię** działającego YAML i ustawień. Przed aktualizacją zapisz pełne odwołanie do aktualnie uruchomionego obrazu z jego digestem (`ghcr.io/olywas/vocard@sha256:…`) lub tagiem pełnego SHA commitu. Samo `latest` nie identyfikuje wersji. Pobierz potrzebny raport audio. Zatrzymaj aplikację, po czym wykonaj migawkę całego katalogu danych razem z ukrytym `.runtime-secrets.json`. Migracja przerywa bieżące odtwarzanie.
-2. Edytuj tę samą aplikację w TrueNAS Apps. Wstaw [nowy szablon](deploy/docker/compose.truenas.split.yaml). Podmień przykładowy adres LAN i port na dotychczasowe. Zachowaj port wewnętrzny 8080, domenę HTTPS i ścieżkę OAuth `/callback`. Zastąp `/mnt/POOL/vocard` dotychczasową ścieżką danych **tylko przy audio**. Uruchamiaj jedną instancję bazy na tym katalogu.
-3. Uzupełnij pola zgodnie z tabelą. Jeśli używasz `vocard.env`, zachowaj jego kopię poza katalogiem danych. W kopii roboczej dla audio pozostaw tylko pola wspólne i audio. Przenieś `VOCARD_CLIENT_SECRET` do ustawień web. Web nie czyta `/config/vocard.env`. Nie udostępniaj wypełnionego YAML.
-4. Pozostaw nazwy usług, trzy wolumeny, UID i GID 568. Do reverse proxy prowadzi tylko port WWW. Port 8002 jest przeznaczony wyłącznie dla bota w prywatnej sieci Compose. Nie publikuj go na hoście. Nie podłączaj do tej sieci obcych usług.
+2. **Przed pierwszym startem** utwórz w katalogu danych pusty podfolder `web` z właścicielem `568:568` i trybem `0700`. Pominięcie tego kroku może spowodować [automatyczne utworzenie katalogu przez Dockera](https://docs.docker.com/reference/compose-file/container-spec/#short-syntax) z niewłaściwymi prawami. Panel odczyta całą zawartość podfolderu. Przeznacz go wyłącznie na plik `web.json` oraz raporty w `audio/` i `jvm/`. Aplikacja sama je zapisze. Przy kolejnych uruchomieniach zachowaj je. Dotychczasowe raporty z osobnych wolumenów pozostaną poza nowym katalogiem.
+3. Edytuj tę samą aplikację w TrueNAS Apps. Wstaw [nowy szablon](deploy/docker/compose.truenas.split.yaml). Zastąp `/mnt/POOL/vocard` dotychczasową ścieżką **w obu wierszach**. Audio ma cały katalog z prawem zapisu, web tylko końcówkę `/web:/config:ro`. Nie podstawiaj całego katalogu danych pod panel. Pozostaw UID i GID 568 oraz nazwy usług. Uruchamiaj jedną instancję bazy na tym katalogu.
+4. Zachowaj dotychczasowe IP, port, domenę i adres OAuth z końcówką `/callback`. Wystaw tylko port WWW przekierowany na 8080. Port 8002 służy wyłącznie do komunikacji bota z panelem w sieci Compose. Wypełnij pola z tabeli. Pozostaw `VOCARD_CLIENT_SECRET` wyłącznie w web. Prywatny `vocard.env` z tokenem, Spotify lub `VOCARD_RADIO_URLS` może zostać w głównym katalogu audio. Nie umieszczaj go w podfolderze `web`. Przepisz własne ustawienia radia, jeśli były w starym YAML. Nie udostępniaj wypełnionego YAML.
 5. Uruchom aplikację. W **Workloads** sprawdź obie usługi, zaloguj się i sprawdź kolejkę, playlisty, raport i odsłuch. Po restarcie samego web może być potrzebne ponowne logowanie Discord. Bot ponawia połączenie z panelem co 10 s. Restart całej aplikacji zatrzymuje również audio.
 
-**Powrót do jednej usługi.** Zatrzymaj obie usługi. Przywróć poprzedni YAML i prywatne ustawienia dla jednej usługi, zachowując ten sam katalog danych. Aby wrócić do konkretnej wersji, w polu `image:` poprzedniego YAML wstaw zapisane w kroku 1 pełne odwołanie z digestem lub tagiem commitu. Uruchom aplikację i sprawdź wersję w ustawieniach konta. Jeśli potrzebujesz odzyskać dane, zachowaj aktualną kopię i przywróć razem bazę i odpowiadający jej plik kluczy z jednej migawki. Nie usuwaj wolumenów podczas zmiany układu.
+**Powrót do poprzedniego układu.** Zatrzymaj obie usługi. Przywróć poprzedni YAML i prywatne ustawienia, zachowując ten sam katalog danych. Aby wrócić do konkretnej wersji, w polu `image:` poprzedniego YAML wstaw zapisane w kroku 1 pełne odwołanie z digestem lub tagiem commitu. Uruchom aplikację i sprawdź wersję w ustawieniach konta. Jeśli potrzebujesz odzyskać dane, zachowaj aktualną kopię i przywróć razem bazę i odpowiadający jej plik kluczy z jednej migawki. Nie usuwaj wolumenów podczas zmiany układu.
 
-**Diagnostyka.** `RUNTIME_LINK_TIMEOUT` oznacza, że w ciągu 120 s panel nie odczytał kluczy. Sprawdź najpierw logi audio, nazwy wolumenów i właściciela katalogu. Przy `RUNTIME_LINK_PERMISSIONS` sprawdź UID 568, tryb 0700 katalogu i 0600 pliku. Zapisz identyfikator `reference` z logu usługi. Przy `IPC_SEND_QUEUE_FULL` lub `IPC_SEND_TIMEOUT` panel nadrabia stan po ponownym połączeniu. Sprawdź kolejkę przed ponowieniem ostatniego polecenia. Wykresy CPU, sieci i pamięci w panelu dotyczą kontenera audio. Obciążenie web sprawdzisz osobno w statystykach kontenerów.
+**Diagnostyka.** `RUNTIME_LINK_TIMEOUT` oznacza, że w ciągu 120 s panel nie odczytał kluczy. Sprawdź najpierw logi audio, obie ścieżki oraz właściciela podfolderu `web`. Przy `RUNTIME_LINK_PERMISSIONS` sprawdź UID 568, tryb 0700 katalogu i 0600 pliku. Zapisz identyfikator `reference` z logu usługi. Przy `IPC_SEND_QUEUE_FULL` lub `IPC_SEND_TIMEOUT` panel nadrabia stan po ponownym połączeniu. Sprawdź kolejkę przed ponowieniem ostatniego polecenia. Wykresy CPU, sieci i pamięci w panelu dotyczą kontenera audio. Obciążenie web sprawdzisz osobno w statystykach kontenerów.
 
 ## Instalacja na TrueNAS z jednym kontenerem
 

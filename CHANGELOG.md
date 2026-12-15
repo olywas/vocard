@@ -1,5 +1,19 @@
 # Release notes / Zmiany w tym forku
 
+## 1.4.1 · 2026-12-15
+
+### English
+
+- The [two-service TrueNAS template](https://github.com/olywas/vocard/releases/download/v1.4.1/compose.truenas.split.yaml) now has one directory mount per service. Set the domain, Discord application ID and server ID once. The existing single-service and 1.4.0 split configurations still work.
+- Audio keeps its data directory. The dashboard reads only the `web` subdirectory containing session and IPC keys, audio reports and JVM diagnostics. Its mount is read-only.
+- Before switching, save your old settings and report, stop the app and back up the entire data directory. Create `web` inside it with owner `568:568` and mode `0700`. Keep the bot token and optional Spotify or radio settings on the audio side. The Discord OAuth secret belongs in web. [Migration and rollback](https://github.com/olywas/vocard/blob/v1.4.1/README.md#truenas-z-osobnym-panelem-i-audio).
+
+### Polski
+
+- [Szablon dwóch usług na TrueNAS](https://github.com/olywas/vocard/releases/download/v1.4.1/compose.truenas.split.yaml) ma po jednym mapowaniu katalogu na usługę. Domenę, ID aplikacji i serwera Discord wpisujesz raz. Wcześniejsze konfiguracje z jednym kontenerem oraz z dwiema usługami z wersji 1.4.0 nadal działają.
+- Audio zachowuje dotychczasowy katalog danych. Panel może tylko odczytać podfolder `web` z kluczami sesji i komunikacji, raportami audio oraz diagnostyką Javy.
+- Przed zmianą zachowaj ustawienia i raport, zatrzymaj aplikację i wykonaj kopię całego katalogu danych. W nim utwórz folder `web` z właścicielem `568:568` i prawami `0700`. Token bota oraz opcjonalne ustawienia Spotify i radia zostają po stronie audio. Sekret OAuth Discorda wpisz w web. [Migracja i powrót](https://github.com/olywas/vocard/blob/v1.4.1/README.md#truenas-z-osobnym-panelem-i-audio).
+
 ## 1.4.0 · 2026-12-15
 
 ### English

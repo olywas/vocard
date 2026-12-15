@@ -49,6 +49,8 @@ jobs:
         run: sh tests/verify.sh vocard:check
       - name: Test split services and dashboard restart
         run: node tests/smoke-split.cjs vocard:check
+      - name: Test the original two-service layout
+        run: node tests/smoke-split.cjs vocard:check --legacy
       - name: Publish the tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:

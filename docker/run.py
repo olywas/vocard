@@ -26,9 +26,13 @@ COMMON_SETTINGS = ("VOCARD_DOMAIN", "VOCARD_CLIENT_ID", "VOCARD_GUILD_ID")
 ROLE_SECRETS = {
     "all": ("VOCARD_TOKEN", "VOCARD_CLIENT_SECRET"),
     "audio": ("VOCARD_TOKEN",),
+    "audio-compact": ("VOCARD_TOKEN",),
     "web": ("VOCARD_CLIENT_SECRET",),
+    "web-compact": ("VOCARD_CLIENT_SECRET",),
 }
-RELEASE = "1.4.0"
+AUDIO_ROLES = ("audio", "audio-compact")
+WEB_ROLES = ("web", "web-compact")
+RELEASE = "1.4.1"
 SPOTIFY = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
 RADIO = "VOCARD_RADIO_URLS"
 STATIONS_FILE = Path(__file__).resolve().parents[1] / "bot" / "voicelink" / "stations.json"
@@ -70,7 +74,7 @@ def report_failure(error):
 def runtime_role(environ):
     role = (environ.get("VOCARD_ROLE") or "all").strip()
     if role not in ROLE_SECRETS:
-        raise RuntimeFailure("RUNTIME_ROLE_INVALID", "Set VOCARD_ROLE to all, audio or web.")
+        raise RuntimeFailure("RUNTIME_ROLE_INVALID", f"Set VOCARD_ROLE to one of: {', '.join(ROLE_SECRETS)}.")
     return role
 
 
@@ -88,9 +92,10 @@ def read_config_settings(config):
 
 def load_settings(config, environ):
     role = runtime_role(environ)
+    web = role in WEB_ROLES
     required = COMMON_SETTINGS + ROLE_SECRETS[role]
-    optional = () if role == "web" else (*SPOTIFY, RADIO)
-    file_values = {} if role == "web" else read_config_settings(config)
+    optional = () if web else (*SPOTIFY, RADIO)
+    file_values = {} if web else read_config_settings(config)
 
     values = {"VOCARD_ROLE": role}
     for key in (*required, *optional):
@@ -100,7 +105,7 @@ def load_settings(config, environ):
         values[key] = value if value.strip() else ""
 
     if missing := [key for key in required if not values[key]]:
-        location = "in the app" if role == "web" else "in the app or /config/vocard.env"
+        location = "in the app" if web else "in the app or /config/vocard.env"
         raise RuntimeFailure("RUNTIME_CONFIG_REQUIRED", f"Set {', '.join(missing)} {location}.")
     if bool(values.get(SPOTIFY[0])) != bool(values.get(SPOTIFY[1])):
         raise RuntimeFailure("RUNTIME_CONFIG_SPOTIFY_PAIR", "Set both Spotify fields or leave both empty.")
@@ -120,7 +125,7 @@ def load_settings(config, environ):
         value = values.get(key, "")
         if len(value) > 4096 or any(not 33 <= ord(char) <= 126 for char in value):
             invalid.append(key)
-    if role != "web":
+    if not web:
         radio_urls = [url.strip() for url in (values[RADIO] or DEFAULT_RADIO).split(",")]
         if not all(valid_radio_url(url) for url in radio_urls):
             invalid.append(RADIO)
@@ -207,53 +212,65 @@ def valid_secrets(values, names):
             and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in values.values()))
 
 
-def require_link_directory():
-    info = WEB_LINK.parent.lstat()
+def require_link_directory(path, *, create=False):
+    if create:
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise RuntimeFailure("RUNTIME_LINK_PERMISSIONS",
-                             "Use a /run/vocard-link directory owned by UID 568 with mode 0700.")
+                             f"Use a {path} directory owned by UID 568 with mode 0700.")
 
 
-def require_link_file(descriptor):
-    info = os.fstat(descriptor)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+def require_link_file(info, path, *, compact=False):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or (compact and info.st_nlink != 1)):
         raise RuntimeFailure("RUNTIME_LINK_PERMISSIONS",
-                             "Use a regular /run/vocard-link/web.json file owned by UID 568 with mode 0600.")
+                             f"Use a regular {path} file owned by UID 568 with mode 0600.")
 
 
-def publish_web_link(passwords):
+def publish_web_link(passwords, link, *, compact=False):
     pending = None
     try:
-        require_link_directory()
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=WEB_LINK.parent, delete=False) as file:
+        require_link_directory(link.parent, create=compact)
+        if compact:
+            try:
+                require_link_file(link.lstat(), link, compact=True)
+            except FileNotFoundError:
+                pass
+            for name in ("audio", "jvm"):
+                require_link_directory(link.parent / name, create=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=link.parent, delete=False) as file:
             pending = Path(file.name)
-            require_link_file(file.fileno())
+            require_link_file(os.fstat(file.fileno()), link, compact=compact)
             json.dump({name: passwords[name] for name in WEB_SECRET_NAMES}, file)
             file.flush()
             os.fsync(file.fileno())
-        pending.replace(WEB_LINK)
+        pending.replace(link)
         pending = None
-        directory = os.open(WEB_LINK.parent, os.O_RDONLY | os.O_DIRECTORY)
+        directory = os.open(link.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(directory)
         finally:
             os.close(directory)
     except OSError as error:
-        raise RuntimeFailure("RUNTIME_LINK_PUBLISH", "Give UID 568 write access to the audio /run/vocard-link mount.") from error
+        raise RuntimeFailure("RUNTIME_LINK_PUBLISH", f"Give UID 568 write access to {link.parent} in audio.") from error
     finally:
         if pending is not None:
             try:
                 pending.unlink(missing_ok=True)
             except OSError:
-                report_failure(RuntimeFailure("RUNTIME_LINK_CLEANUP", "Check write access in /run/vocard-link and remove its temporary file."))
+                report_failure(RuntimeFailure("RUNTIME_LINK_CLEANUP", f"Check write access in {link.parent} and remove its temporary file."))
 
 
-def read_web_link():
+def read_web_link(link, *, compact=False):
     try:
-        require_link_directory()
-        descriptor = os.open(WEB_LINK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        require_link_directory(link.parent)
+        descriptor = os.open(link, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as file:
-            require_link_file(file.fileno())
+            require_link_file(os.fstat(file.fileno()), link, compact=compact)
             content = file.read(4097)
         values = json.loads(content) if len(content) <= 4096 else None
     except FileNotFoundError:
@@ -261,13 +278,13 @@ def read_web_link():
     except OSError as error:
         if error.errno in (errno.EACCES, errno.EPERM, errno.ELOOP):
             raise RuntimeFailure("RUNTIME_LINK_PERMISSIONS",
-                                 "Check ownership, permissions and the regular file at /run/vocard-link/web.json.") from error
-        raise RuntimeFailure("RUNTIME_LINK_READ", "Check the shared /run/vocard-link mount in web.") from error
+                                 f"Check ownership, permissions and the regular file at {link}.") from error
+        raise RuntimeFailure("RUNTIME_LINK_READ", f"Check the shared {link.parent} mount in web.") from error
     except (ValueError, RecursionError):
         values = None
 
     if not valid_secrets(values, WEB_SECRET_NAMES):
-        raise RuntimeFailure("RUNTIME_LINK_INVALID", "Check the shared volume and restart audio to republish web.json.")
+        raise RuntimeFailure("RUNTIME_LINK_INVALID", f"Check the shared volume and restart audio to republish {link}.")
     return values
 
 
@@ -276,9 +293,11 @@ def child_environments(values, passwords):
     common = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
     common.update(HOME="/tmp", TMPDIR="/tmp")
     python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": RELEASE}
+    if role in ("audio-compact", "web-compact"):
+        python["VOCARD_ROLE"] = role
     discord_ids = {"CLIENT_ID": values["VOCARD_CLIENT_ID"], "VOCARD_GUILD_ID": values["VOCARD_GUILD_ID"]}
     env = {}
-    if role != "audio":
+    if role not in AUDIO_ROLES:
         env["dashboard"] = python | discord_ids | {
             "HOST": LOOPBACK,
             "PORT": "8000",
@@ -289,7 +308,7 @@ def child_environments(values, passwords):
             "REDIRECT_URL": f"https://{values['VOCARD_DOMAIN']}/callback",
         }
         env["nginx"] = common
-    if role != "web":
+    if role not in WEB_ROLES:
         spotify = {key: values[key] for key in SPOTIFY}
         env["mongo"] = common
         env["cipher"] = common | {"HOST": LOOPBACK, "PORT": "8001", "XDG_CACHE_HOME": "/tmp/.cache"}
@@ -305,8 +324,10 @@ def child_environments(values, passwords):
             "HAS_SPOTIFY_SECRET": "1" if values[SPOTIFY[1]] else "",
             "MONGODB_URL": f"mongodb://vocard:{passwords['mongo_app']}@{LOOPBACK}:27017/vocard?authSource=vocard",
         }
-        if role == "audio":
+        if role in AUDIO_ROLES:
             env["bot"].update(VOCARD_IPC_HOST="vocard-web", VOCARD_IPC_PORT="8002")
+        if role == "audio-compact":
+            env["lavalink"]["VOCARD_ROLE"] = role
     return env
 
 
@@ -460,14 +481,14 @@ def lavalink_ready(password):
 
 def health(role="all"):
     probes = []
-    if role != "web":
+    if role not in WEB_ROLES:
         passwords = load_secrets(CONFIG)
         probes.extend((
             ("mongo", lambda: mongo_ready(passwords["mongo_app"])),
             ("cipher", lambda: tcp_ready(8001)),
             ("lavalink", lambda: lavalink_ready(passwords["audio"])),
         ))
-    if role != "audio":
+    if role not in AUDIO_ROLES:
         probes.extend((
             ("dashboard", lambda: http_ready(8000, "/health")),
             ("nginx", lambda: http_ready(8080, "/health")),
@@ -478,8 +499,8 @@ def health(role="all"):
             raise RuntimeFailure(f"RUNTIME_HEALTH_{name.upper()}", f"{name} is not ready. Check the container logs.")
 
 
-def lavalink_pause_logging():
-    path = LAVALINK_PAUSE_LOG
+def lavalink_pause_logging(path=None):
+    path = path or LAVALINK_PAUSE_LOG
     uid = os.geteuid()
     try:
         path.parent.mkdir(mode=0o700, exist_ok=True)
@@ -500,7 +521,7 @@ def lavalink_pause_logging():
     except OSError:
         report_failure(RuntimeFailure(
             "RUNTIME_LAVALINK_PAUSE_LOG_UNAVAILABLE",
-            "Lavalink will start without JVM pause logs. Check ownership and write access in /tmp/vocard-jvm.",
+            f"Lavalink will start without JVM pause logs. Check ownership and write access in {path.parent}.",
         ))
         return []
     return ["-Xlog:async", f"-Xlog:gc=info,safepoint=info:file={path}:utctime,tags:filecount=1,filesize=512K"]
@@ -508,7 +529,7 @@ def lavalink_pause_logging():
 
 def prepare_nginx(role):
     try:
-        if role == "web":
+        if role in WEB_ROLES:
             NGINX_IPC_INCLUDE.parent.mkdir(mode=0o700, exist_ok=True)
             NGINX_IPC_INCLUDE.write_bytes(NGINX_IPC_TEMPLATE.read_bytes())
         else:
@@ -529,25 +550,28 @@ def start_nginx(supervisor, env):
     supervisor.wait_ready("nginx", lambda: http_ready(8080, "/health"), 20)
 
 
-def wait_web_link(supervisor):
+def wait_web_link(supervisor, link, *, compact=False):
     deadline = time.monotonic() + WEB_LINK_WAIT_SECONDS
     supervisor.check()
-    if (passwords := read_web_link()) is not None:
+    if (passwords := read_web_link(link, compact=compact)) is not None:
         return passwords
-    print("vocard runtime: waiting for audio to publish /run/vocard-link/web.json", flush=True)
+    print(f"vocard runtime: waiting for audio to publish the keys at {link}", flush=True)
     while (remaining := deadline - time.monotonic()) > 0:
         time.sleep(min(0.25, remaining))
         supervisor.check()
-        if (passwords := read_web_link()) is not None:
+        if (passwords := read_web_link(link, compact=compact)) is not None:
             return passwords
     raise RuntimeFailure("RUNTIME_LINK_TIMEOUT",
-                         f"web.json was unavailable for {WEB_LINK_WAIT_SECONDS} seconds. "
-                         "Check that audio is running and both services share /run/vocard-link.")
+                         f"{link} was unavailable for {WEB_LINK_WAIT_SECONDS} seconds. "
+                         f"Check that audio is running and both services share the directory mounted at {link.parent}.")
 
 
 def serve_web(supervisor, values):
-    passwords = wait_web_link(supervisor)
-    prepare_nginx("web")
+    role = values["VOCARD_ROLE"]
+    compact = role == "web-compact"
+    link = CONFIG / "web.json" if compact else WEB_LINK
+    passwords = wait_web_link(supervisor, link, compact=compact)
+    prepare_nginx(role)
     while True:
         env = child_environments(values, passwords)
         start_dashboard(supervisor, env["dashboard"])
@@ -557,7 +581,7 @@ def serve_web(supervisor, values):
         while True:
             supervisor.check()
             if time.monotonic() >= next_check:
-                replacement = read_web_link()
+                replacement = read_web_link(link, compact=compact)
                 if replacement != passwords:
                     if replacement is None:
                         print("vocard runtime: shared credentials missing, stopping web services", flush=True)
@@ -567,14 +591,17 @@ def serve_web(supervisor, values):
                     break
                 next_check = time.monotonic() + WEB_LINK_POLL_SECONDS
             time.sleep(0.25)
-        passwords = wait_web_link(supervisor)
+        passwords = wait_web_link(supervisor, link, compact=compact)
 
 
 def serve(supervisor, values):
     role = values["VOCARD_ROLE"]
+    compact = role == "audio-compact"
+    link = CONFIG / "web" / "web.json" if compact else WEB_LINK
+    pause_log = link.parent / "jvm" / "pauses.log" if compact else LAVALINK_PAUSE_LOG
     passwords = load_secrets(CONFIG, create=True)
-    if role == "audio":
-        publish_web_link(passwords)
+    if role in AUDIO_ROLES:
+        publish_web_link(passwords, link, compact=compact)
     else:
         prepare_nginx(role)
     db = CONFIG / "db"
@@ -595,7 +622,7 @@ def serve(supervisor, values):
     supervisor.wait_task("cipher_install", 240)
     cipher = supervisor.start("cipher", [CIPHER_PATH], env=env["cipher"])
     supervisor.wait_ready("cipher", lambda: tcp_ready(8001), 60)
-    lavalink = supervisor.start("lavalink", ["java", "-Xmx1G", *lavalink_pause_logging(), "-jar", "Lavalink.jar"],
+    lavalink = supervisor.start("lavalink", ["java", "-Xmx1G", *lavalink_pause_logging(pause_log), "-jar", "Lavalink.jar"],
                                env=env["lavalink"], cwd="/opt/Lavalink")
     # Private to this process tree. Sample only our children, without scanning /proc.
     metrics = {"VOCARD_MONGO_PID": str(mongo.pid), "VOCARD_CIPHER_PID": str(cipher.pid),
@@ -631,7 +658,7 @@ def main(args):
         for signum in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, supervisor.request_stop)
         values = load_settings(CONFIG, os.environ)
-        web = values["VOCARD_ROLE"] == "web"
+        web = values["VOCARD_ROLE"] in WEB_ROLES
         with nullcontext() if web else lock_config(CONFIG):
             try:
                 launch = serve_web if web else serve

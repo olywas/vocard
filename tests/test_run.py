@@ -335,6 +335,205 @@ class RuntimeTest(unittest.TestCase):
         self.assertIn("RUNTIME_LINK_PERMISSIONS", output.getvalue())
         self.assertNotIn("a" * 64, output.getvalue())
 
+    def test_compact_audio_creates_private_exchange_and_starts_local_services(self):
+        private_config = self.config / "vocard.env"
+        private_config.write_text("VOCARD_TOKEN=token-from-file\n", encoding="utf-8")
+        private_config.chmod(0o640)
+        environ = PUBLIC | {"VOCARD_ROLE": " audio-compact ", "VOCARD_TOKEN": ""}
+        started = {}
+
+        def start(name, args, *, env, cwd="/tmp"):
+            started[name] = (args, env)
+            return Mock(pid=len(started))
+
+        with (patch.dict(os.environ, environ, clear=True),
+              patch.object(self.runtime, "CONFIG", self.config),
+              patch.object(self.runtime, "Supervisor") as supervisor_class,
+              patch.object(self.runtime, "initialize_mongo")):
+            supervisor = supervisor_class.return_value
+            supervisor.start.side_effect = start
+            supervisor.check.side_effect = self.runtime.StopRequested
+            self.assertEqual(self.runtime.main([]), 0)
+
+        exchange = self.config / "web"
+        for directory in (exchange, exchange / "audio", exchange / "jvm"):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+            self.assertEqual(directory.stat().st_uid, os.geteuid())
+        self.assertEqual({entry.name for entry in exchange.iterdir()}, {"audio", "jvm", "web.json"})
+        link = exchange / "web.json"
+        self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o600)
+        passwords = self.runtime.load_secrets(self.config)
+        self.assertEqual(json.loads(link.read_bytes()), {"ipc": passwords["ipc"], "session": passwords["session"]})
+        self.assertEqual(stat.S_IMODE(private_config.stat().st_mode), 0o640)
+        self.assertEqual(list(started), ["mongo", "cipher_install", "cipher", "lavalink", "bot"])
+        self.assertEqual(started["bot"][1]["TOKEN"], "token-from-file")
+        self.assertEqual(started["bot"][1]["VOCARD_ROLE"], "audio-compact")
+        self.assertEqual(started["bot"][1]["VOCARD_IPC_HOST"], "vocard-web")
+        self.assertNotIn("oauth-test-secret", started["bot"][1].values())
+        self.assertEqual(started["lavalink"][1]["VOCARD_ROLE"], "audio-compact")
+        self.assertIn(f"-Xlog:gc=info,safepoint=info:file={exchange / 'jvm' / 'pauses.log'}:utctime,tags:filecount=1,filesize=512K",
+                      started["lavalink"][0])
+
+    def test_compact_web_starts_from_exchange_without_audio_settings_or_writes(self):
+        (self.config / "vocard.env").write_bytes(b"\xff")
+        (self.config / "audio").mkdir(mode=0o700)
+        (self.config / "jvm").mkdir(mode=0o700)
+        link = self.config / "web.json"
+        link.write_text(json.dumps({"ipc": "a" * 64, "session": "b" * 64}), encoding="utf-8")
+        link.chmod(0o600)
+        template = self.config.parent / f"{self.config.name}-nginx"
+        self.addCleanup(template.unlink, missing_ok=True)
+        template.write_text("# internal IPC configuration\n", encoding="utf-8")
+        started = {}
+
+        def start(name, _args, *, env, cwd="/tmp"):
+            started[name] = env
+
+        original_entries = sorted(self.config.iterdir())
+        with (tempfile.TemporaryDirectory() as nginx,
+              patch.dict(os.environ, PUBLIC | {"VOCARD_ROLE": "web-compact", "SPOTIFY_CLIENT_ID": "unused"}, clear=True),
+              patch.multiple(self.runtime, CONFIG=self.config, NGINX_IPC_TEMPLATE=template,
+                             NGINX_IPC_INCLUDE=Path(nginx) / "nginx-ipc.conf"),
+              patch.object(self.runtime, "Supervisor") as supervisor_class):
+            supervisor = supervisor_class.return_value
+            supervisor.start.side_effect = start
+            supervisor.check.side_effect = [None, self.runtime.StopRequested]
+            self.assertEqual(self.runtime.main([]), 0)
+            self.assertEqual((Path(nginx) / "nginx-ipc.conf").read_bytes(), template.read_bytes())
+
+        self.assertEqual(sorted(self.config.iterdir()), original_entries)
+        self.assertEqual(list(started), ["dashboard", "nginx"])
+        self.assertEqual(started["dashboard"]["PASSWORD"], "a" * 64)
+        self.assertEqual(started["dashboard"]["SECRET_KEY"], "b" * 64)
+        self.assertEqual(started["dashboard"]["VOCARD_ROLE"], "web-compact")
+        self.assertNotIn("discord-test-token", started["dashboard"].values())
+        self.assertNotIn("unused", started["dashboard"].values())
+
+    def test_compact_web_keeps_serving_if_the_jvm_report_directory_becomes_unavailable(self):
+        jvm = self.config / "jvm"
+        jvm.mkdir(mode=0o700)
+        (self.config / "audio").mkdir(mode=0o700)
+        link = self.config / "web.json"
+        link.write_text(json.dumps({"ipc": "a" * 64, "session": "b" * 64}), encoding="utf-8")
+        link.chmod(0o600)
+        clock = 0
+
+        def sleep(seconds):
+            nonlocal clock
+            clock += seconds
+            if clock == 0.25:
+                jvm.rmdir()
+            elif clock == 2.25:
+                jvm.mkdir(mode=0o755)
+            elif clock == 4.25:
+                raise self.runtime.StopRequested
+
+        with (patch.dict(os.environ, PUBLIC | {"VOCARD_ROLE": "web-compact"}, clear=True),
+              patch.object(self.runtime, "CONFIG", self.config),
+              patch.object(self.runtime, "prepare_nginx"),
+              patch.object(self.runtime, "Supervisor") as supervisor_class,
+              patch.object(self.runtime.time, "monotonic", side_effect=lambda: clock),
+              patch.object(self.runtime.time, "sleep", side_effect=sleep)):
+            self.assertEqual(self.runtime.main([]), 0)
+            supervisor = supervisor_class.return_value
+            self.assertEqual([call.args[0] for call in supervisor.start.call_args_list], ["dashboard", "nginx"])
+            supervisor.close.assert_called_once()
+
+    def test_compact_audio_refuses_an_existing_public_or_linked_exchange(self):
+        exchange = self.config / "web"
+        outside = self.config / "unrelated"
+        outside.mkdir(mode=0o700)
+        for mode in ("public", "symlink"):
+            with self.subTest(mode=mode):
+                if mode == "public":
+                    exchange.mkdir(mode=0o755)
+                else:
+                    exchange.symlink_to(outside, target_is_directory=True)
+                with (patch.dict(os.environ, PUBLIC | {"VOCARD_ROLE": "audio-compact"}, clear=True),
+                      patch.object(self.runtime, "CONFIG", self.config),
+                      redirect_stderr(io.StringIO()) as output):
+                    self.assertEqual(self.runtime.main([]), 1)
+                if mode == "public":
+                    self.assertEqual(stat.S_IMODE(exchange.stat().st_mode), 0o755)
+                    exchange.rmdir()
+                else:
+                    self.assertTrue(exchange.is_symlink())
+                    self.assertEqual(list(outside.iterdir()), [])
+                    exchange.unlink()
+                self.assertIn("RUNTIME_LINK_PERMISSIONS", output.getvalue())
+                self.assertIn(str(exchange), output.getvalue())
+
+    def test_compact_audio_refuses_a_linked_report_directory_or_key_file(self):
+        exchange = self.config / "web"
+        exchange.mkdir(mode=0o700)
+        outside_directory = self.config / "unrelated"
+        outside_directory.mkdir(mode=0o700)
+        outside_file = self.config / "unrelated.json"
+        outside_file.write_text("untouched", encoding="utf-8")
+        outside_file.chmod(0o600)
+        for name, target in (("audio", outside_directory), ("jvm", outside_directory), ("web.json", outside_file)):
+            with self.subTest(name=name):
+                path = exchange / name
+                if path.is_dir():
+                    path.rmdir()
+                path.symlink_to(target, target_is_directory=target.is_dir())
+                with (patch.dict(os.environ, PUBLIC | {"VOCARD_ROLE": "audio-compact"}, clear=True),
+                      patch.object(self.runtime, "CONFIG", self.config),
+                      redirect_stderr(io.StringIO()) as output):
+                    self.assertEqual(self.runtime.main([]), 1)
+                self.assertTrue(path.is_symlink())
+                path.unlink()
+                self.assertIn("RUNTIME_LINK_PERMISSIONS", output.getvalue())
+                self.assertIn(str(path), output.getvalue())
+        self.assertEqual(list(outside_directory.iterdir()), [])
+        self.assertEqual(outside_file.read_text(encoding="utf-8"), "untouched")
+
+    def test_compact_web_rejects_an_unsafe_key_without_reading_it(self):
+        secret = self.config / "outside.json"
+        secret.write_text(json.dumps({"ipc": "a" * 64, "session": "b" * 64}), encoding="utf-8")
+        secret.chmod(0o600)
+        link = self.config / "web.json"
+        for link_type in ("symlink", "hardlink"):
+            with self.subTest(link_type=link_type):
+                if link_type == "symlink":
+                    link.symlink_to(secret)
+                else:
+                    os.link(secret, link)
+                with (patch.dict(os.environ, PUBLIC | {"VOCARD_ROLE": "web-compact"}, clear=True),
+                      patch.object(self.runtime, "CONFIG", self.config),
+                      redirect_stderr(io.StringIO()) as output):
+                    self.assertEqual(self.runtime.main([]), 1)
+                link.unlink()
+                self.assertIn("RUNTIME_LINK_PERMISSIONS", output.getvalue())
+                self.assertIn(str(link), output.getvalue())
+                self.assertNotIn("a" * 64, output.getvalue())
+
+    def test_compact_health_uses_the_same_probes_as_the_legacy_split(self):
+        for role, audio in (("audio-compact", True), ("web-compact", False)):
+            with (self.subTest(role=role), patch.dict(os.environ, {"VOCARD_ROLE": role}),
+                  patch.object(self.runtime, "load_secrets", return_value=INTERNAL) as load_secrets,
+                  patch.object(self.runtime, "mongo_ready", side_effect=lambda password: password == "app-secret"),
+                  patch.object(self.runtime, "tcp_ready", side_effect=lambda port: port == 8001),
+                  patch.object(self.runtime, "http_ready") as http_ready):
+                expected = ([(2333, "/version")] if audio else
+                            [(8000, "/health"), (8080, "/health"), (8000, "/internal/ready")])
+                http_ready.side_effect = lambda port, path, headers=None: (port, path) in expected
+                self.assertEqual(self.runtime.main(["health"]), 0)
+                self.assertEqual(load_secrets.call_count, int(audio))
+                self.assertEqual([call.args[:2] for call in http_ready.call_args_list], expected)
+
+    def test_compact_reports_use_only_the_fixed_directories_for_each_role(self):
+        report = RUNTIME_PATH.parents[1] / "src" / "bot" / "audio_report.py"
+        for role, expected in ((" audio-compact ", ("/config/web/audio", "/config/web/jvm")),
+                               ("web-compact", ("/config/audio", "/config/jvm")),
+                               ("all", ("/tmp/vocard-audio", "/tmp/vocard-jvm"))):
+            with (self.subTest(role=role),
+                  patch.dict(os.environ, {"VOCARD_ROLE": role, "VOCARD_REPORT_DIR": "/untrusted"}, clear=True)):
+                spec = importlib.util.spec_from_file_location("vocard_audio_report", report)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                self.assertEqual((str(module.REPORT_DIR), str(module.JVM_DIR)), expected)
+
 
     def test_credentials_keep_identity_and_restrict_access(self):
         with self.runtime.lock_config(self.config):

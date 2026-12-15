@@ -24,13 +24,16 @@ node --test tests/check-search-load.cjs
 docker build --platform linux/amd64 -t vocard:latest .
 sh tests/verify.sh vocard:latest
 node tests/smoke-split.cjs vocard:latest
+node tests/smoke-split.cjs vocard:latest --legacy
 ```
 
 Test `verify.sh` uruchamia kontener i wolumen jednorazowy. Używa rzeczywistych usług i wyszukiwania. Odpowiedzi Discorda, użytkowników na kanale i start dźwięku symuluje za pomocą skryptów zamontowanych wyłącznie na czas testu. Wymaga dostępu do GHCR, repozytoriów pluginów i YouTube. Nie używa prywatnych kont.
 
 Test `smoke-split.cjs` uruchamia osobny projekt Compose na lokalnym Dockerze. Na podstawie szablonu wystawia panel tylko w sieci testu. Sprawdza dwie sesje, odczyt raportu i strumień SSE, kolejkę z autorami oraz identyfikatory i czasy uruchomienia procesów audio podczas zatrzymania i ponownego startu web. Po restarcie loguje oba konta testowe ponownie. Zastępuje Discorda i rozruch utworu danymi testowymi. Wymaga dostępu do zależności startowych.
 
-Wariant `VOCARD_ROLE=audio` publikuje dwa klucze w pliku `/run/vocard-link/web.json` przez atomową podmianę. Rola `web` sprawdza właściciela i prawa, czeka do 120 s i odświeża procesy po zmianie kluczy. Raporty i klucze montuje tylko do odczytu. Do kontroli IPC służy wyłącznie wewnętrzny adres `ws://vocard-web:8002/ws_bot`. Jeden proces wysyłający obsługuje do 32 oczekujących komunikatów w kolejności. Pełna kolejka lub blokada zapisu na 3 s wymusza ponowne połączenie i odtworzenie stanu. Połączenie ma 2 s na zamknięcie. Domyślna rola `all` zachowuje adres lokalny. [Wagi CPU Dockera](https://docs.docker.com/engine/containers/resource_constraints/) 1024 dla audio i 256 dla web działają przy konkurencji o czas procesora. Nie rezerwują rdzeni.
+Od 1.4.1 `audio-compact` publikuje klucze w `/config/web/web.json`, raporty bota w `/config/web/audio/`, a pomiary i pauzy JVM w `/config/web/jvm/`. Rola `web-compact` odczytuje wyłącznie podfolder `web` zamontowany jako `/config:ro`. Nie montuj bazy ani pliku konfiguracyjnego bota w panelu. Obie role wybierają katalogi raportów również dla narzędzi uruchamianych przez `docker exec`. [Kotwice Compose](https://docs.docker.com/reference/compose-file/fragments/) współdzielą ustawienia usług i publiczne pola Discorda.
+
+Starszy wariant `VOCARD_ROLE=audio` publikuje dwa klucze w pliku `/run/vocard-link/web.json` przez atomową podmianę. Rola `web` sprawdza właściciela i prawa, czeka do 120 s i odświeża procesy po zmianie kluczy. Raporty i klucze montuje tylko do odczytu. Do kontroli IPC służy wyłącznie wewnętrzny adres `ws://vocard-web:8002/ws_bot`. Jeden proces wysyłający obsługuje do 32 oczekujących komunikatów w kolejności. Pełna kolejka lub blokada zapisu na 3 s wymusza ponowne połączenie i odtworzenie stanu. Połączenie ma 2 s na zamknięcie. Domyślna rola `all` zachowuje adres lokalny. [Wagi CPU Dockera](https://docs.docker.com/engine/containers/resource_constraints/) 1024 dla audio i 256 dla web działają przy konkurencji o czas procesora. Nie rezerwują rdzeni.
 
 Po wdrożeniu sprawdź zewnętrzne HTTPS, OAuth, odmowę dla osoby spoza serwera, wspólną kolejkę i słyszalny dźwięk na dwóch kontach. Sprawdź również logowanie po odtworzeniu kontenera i kopię zapasową.
 

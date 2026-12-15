@@ -35,13 +35,14 @@ assert.deepEqual(app.ports.map(port => [port.host_ip, Number(port.published), po
 const splitPath = "deploy/docker/" + splitFile
 const splitYaml = fs.readFileSync(splitPath, "utf8")
 assert.doesNotMatch(splitYaml, /\b(?:build|include|privileged|env_file):|docker\.sock|\$\{|#|\n[ \t]*\r?\n/)
+assert.ok(splitYaml.trim().split("\n").length <= 23, "Keep the split example short too")
 const split = JSON.parse(execFileSync("docker", ["compose","-p","vocard-test","-f",splitPath,"config","--format","json"]))
 assert.deepEqual(Object.keys(split.services).sort(), ["vocard-audio", "vocard-web"])
 const {"vocard-web": web, "vocard-audio": sound} = split.services
 const shared = {VOCARD_CLIENT_ID: "", VOCARD_DOMAIN: "", VOCARD_GUILD_ID: ""}
-assert.deepEqual(web.environment, {...shared, VOCARD_CLIENT_SECRET: "", VOCARD_ROLE: "web"})
+assert.deepEqual(web.environment, {...shared, VOCARD_CLIENT_SECRET: "", VOCARD_ROLE: "web-compact"})
 assert.deepEqual(sound.environment, {...shared, SPOTIFY_CLIENT_ID: "", SPOTIFY_CLIENT_SECRET: "",
-    VOCARD_RADIO_URLS: "", VOCARD_ROLE: "audio", VOCARD_TOKEN: ""})
+    VOCARD_ROLE: "audio-compact", VOCARD_TOKEN: ""})
 assert.deepEqual(web.ports, app.ports)
 assert.equal(sound.ports, undefined)
 assert.equal(web.cpu_shares, 256)
@@ -50,21 +51,13 @@ assert.deepEqual(Object.keys(split.networks), ["default"])
 assert.ok(!split.networks.default.external)
 assert.ok(!split.networks.default.driver || split.networks.default.driver === "bridge")
 
-const sharedPaths = ["/run/vocard-link", "/tmp/vocard-audio", "/tmp/vocard-jvm"]
-assert.deepEqual(web.volumes.map(vol => vol.target).sort(), sharedPaths)
-assert.deepEqual(sound.volumes.map(vol => vol.target).sort(), ["/config", ...sharedPaths])
-assert.deepEqual(sound.volumes.find(vol => vol.target === "/config"), app.volumes[0])
-for (const target of sharedPaths) {
-    const read = web.volumes.find(vol => vol.target === target)
-    const write = sound.volumes.find(vol => vol.target === target)
-    assert.equal(read.type, "volume")
-    assert.equal(write.type, "volume")
-    assert.equal(read.read_only, true)
-    assert.ok(!write.read_only)
-    assert.equal(read.source, write.source)
-    assert.ok(split.volumes[read.source] && !split.volumes[read.source].external)
-}
-assert.deepEqual(Object.keys(split.volumes).sort(), web.volumes.map(vol => vol.source).sort())
+assert.equal(split.volumes, undefined)
+assert.deepEqual(sound.volumes, app.volumes)
+const [data] = sound.volumes
+assert.equal(data.type, "bind")
+assert.ok(!data.read_only)
+assert.deepEqual(web.volumes, [{...data, source: data.source + "/web", read_only: true}],
+    "Only the web subdirectory should be visible in the dashboard, read-only")
 for (const service of [web, sound]) {
     assert.equal(service.image, app.image)
     assert.equal(service.user, app.user)
