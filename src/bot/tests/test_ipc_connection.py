@@ -5,9 +5,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from aiohttp import web
+from aiohttp import ClientWebSocketResponse, web
 
-from voicelink import Config, IPCClient
+from voicelink import Config, IPCClient, Player
 
 
 class IpcConfigTests(unittest.TestCase):
@@ -127,3 +127,166 @@ class IpcReconnectTests(unittest.IsolatedAsyncioTestCase):
 
         await client.disconnect()
         self.assertFalse(client.is_connected)
+
+class IpcWriteTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.addCleanup(setattr, Config, "_instance", Config._instance)
+        with patch.dict(os.environ, {"VOCARD_GUILD_ID": "123456789012345678"}):
+            Config({"client_id": 1})
+        self.connections = asyncio.Queue()
+        self.messages = asyncio.Queue()
+        self.first_websocket = None
+        self.write_stalled = asyncio.Event()
+        self.close_stalled = asyncio.Event()
+        self.never = asyncio.Event()
+
+        async def wait_to_retry(_):
+            await asyncio.sleep(0.05)
+
+        retry_clock = SimpleNamespace(**(vars(asyncio) | {"sleep": wait_to_retry}))
+        self.enterContext(patch("voicelink.ipc.client.asyncio", retry_clock))
+        app = web.Application()
+        app.router.add_get("/ws_bot", self.serve_websocket)
+        runner = web.AppRunner(app, shutdown_timeout=0.1)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+
+        ready = asyncio.Event()
+        ready.set()
+        bot = SimpleNamespace(user=SimpleNamespace(id=1), wait_until_ready=ready.wait)
+        self.client = IPCClient(bot, host="127.0.0.1", port=runner.addresses[0][1])
+        self.addAsyncCleanup(self.client.disconnect)
+        await self.client.connect()
+
+    async def serve_websocket(self, request):
+        websocket = web.WebSocketResponse()
+        await websocket.prepare(request)
+        await self.connections.put(websocket)
+        async for message in websocket:
+            await self.messages.put(message.json())
+        return websocket
+
+    async def next_connection(self):
+        websocket = await asyncio.wait_for(self.connections.get(), timeout=2)
+        async with asyncio.timeout(2):
+            while not self.client.is_connected:
+                await asyncio.sleep(0.01)
+        return websocket
+
+    async def stall_first_write(self, *, stall_close=False):
+        first = await self.next_connection()
+        self.first_websocket = self.client._websocket
+        send_str = ClientWebSocketResponse.send_str
+        close = ClientWebSocketResponse.close
+
+        async def stall_write(websocket, *args, **kwargs):
+            if websocket is self.first_websocket:
+                self.write_stalled.set()
+                await self.never.wait()
+            await send_str(websocket, *args, **kwargs)
+
+        async def stall_socket_close(websocket, *args, **kwargs):
+            if websocket is self.first_websocket:
+                self.close_stalled.set()
+                try:
+                    await self.never.wait()
+                finally:
+                    await close(websocket, *args, **kwargs)
+            else:
+                await close(websocket, *args, **kwargs)
+
+        self.enterContext(patch.object(ClientWebSocketResponse, "send_str", stall_write))
+        if stall_close:
+            self.enterContext(patch.object(ClientWebSocketResponse, "close", stall_socket_close))
+        return first
+
+    async def assert_next_message(self, expected):
+        self.assertEqual(await asyncio.wait_for(self.messages.get(), timeout=2), expected)
+
+    async def test_stalled_write_and_close_do_not_hold_audio_or_replay_queued_updates(self):
+        self.enterContext(patch("voicelink.ipc.client.IPC_WRITE_TIMEOUT", 0.3))
+        self.enterContext(patch("voicelink.ipc.client.IPC_CLOSE_TIMEOUT", 0.1))
+        await self.stall_first_write(stall_close=True)
+        player = SimpleNamespace(guild=SimpleNamespace(id=123456789012345678), _ipc_client=self.client)
+        next_lock = asyncio.Lock()
+
+        async def publish_track_update():
+            async with next_lock:
+                await Player.send_ws(player, {"op": "trackUpdate", "track": "before outage"})
+
+        publish = asyncio.create_task(publish_track_update())
+        try:
+            await asyncio.wait_for(self.write_stalled.wait(), timeout=1)
+            self.assertFalse(next_lock.locked(), "IPC stalled while the audio operation held its queue lock")
+        finally:
+            publish.cancel()
+            await asyncio.gather(publish, return_exceptions=True)
+
+        await self.client.send({"op": "trackUpdate", "track": "obsolete"})
+        await asyncio.wait_for(self.close_stalled.wait(), timeout=1)
+        self.assertFalse(self.client.is_connected)
+        await self.next_connection()
+
+        update = {"op": "trackUpdate", "position": [25]}
+        await self.client.send(update)
+        update["position"][0] = 50
+        await self.client.send({"op": "updatePause"})
+        await self.assert_next_message({"op": "trackUpdate", "position": [25]})
+        await self.assert_next_message({"op": "updatePause"})
+
+    async def test_outbox_overflow_reconnects_without_waiting_for_the_inflight_write(self):
+        self.enterContext(patch("voicelink.ipc.client.MAX_PENDING_WRITES", 2))
+        self.enterContext(patch("voicelink.ipc.client.IPC_WRITE_TIMEOUT", 30))
+        await self.stall_first_write()
+        try:
+            await asyncio.wait_for(self.client.send({"number": 0}), timeout=0.2)
+        except TimeoutError:
+            self.fail("Audio publication waited for the blocked WebSocket")
+        await asyncio.wait_for(self.write_stalled.wait(), timeout=1)
+        for number in range(1, 4):
+            await self.client.send({"number": number})
+
+        self.assertFalse(self.client.is_connected)
+        await self.next_connection()
+        await self.client.send({"number": 4})
+        await self.assert_next_message({"number": 4})
+
+    async def test_server_close_with_an_idle_writer_is_also_bounded(self):
+        self.enterContext(patch("voicelink.ipc.client.IPC_CLOSE_TIMEOUT", 0.1))
+        first = await self.stall_first_write(stall_close=True)
+        closing = asyncio.create_task(first.close())
+        try:
+            await asyncio.wait_for(self.close_stalled.wait(), timeout=1)
+            self.assertFalse(self.client.is_connected)
+            await self.next_connection()
+            await self.client.send({"op": "trackUpdate"})
+            await self.assert_next_message({"op": "trackUpdate"})
+        finally:
+            closing.cancel()
+            await asyncio.gather(closing, return_exceptions=True)
+
+    async def test_background_spotify_operation_finishes_without_replying_on_replacement_socket(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def process(ipc, _bot, payload):
+            started.set()
+            await release.wait()
+            await ipc.send({"op": "updatePlaylist", "requestId": payload["requestId"]})
+            finished.set()
+
+        self.enterContext(patch("voicelink.ipc.client.process_methods", process))
+        first = await self.next_connection()
+        try:
+            await first.send_json({"op": "updatePlaylist", "type": "importSpotify", "userId": "2", "requestId": 15})
+            await asyncio.wait_for(started.wait(), timeout=2)
+            await first.close()
+            await self.next_connection()
+            release.set()
+            await asyncio.wait_for(finished.wait(), timeout=2)
+            await self.client.send({"op": "trackUpdate"})
+            await self.assert_next_message({"op": "trackUpdate"})
+        finally:
+            release.set()
