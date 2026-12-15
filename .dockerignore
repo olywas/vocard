@@ -8,6 +8,7 @@
 !docker/
 !docker/application.yml
 !docker/nginx.conf
+!docker/nginx-ipc.conf
 !docker/bot.config.json
 !docker/dashboard.config.json
 !docker/run.py

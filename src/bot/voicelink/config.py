@@ -112,6 +112,12 @@ class Config:
             self.nodes = {**self.nodes, "DEFAULT": {**self.nodes["DEFAULT"], "password": audio_password}}
         if ipc_password := os.getenv("VOCARD_IPC"):
             self.ipc_client = {**self.ipc_client, "password": ipc_password}
+        if ipc_host := os.getenv("VOCARD_IPC_HOST", "").strip():
+            self.ipc_client = {**self.ipc_client, "host": ipc_host}
+        if ipc_port := os.getenv("VOCARD_IPC_PORT", "").strip():
+            if not (ipc_port.isascii() and ipc_port.isdecimal() and len(ipc_port) <= 5 and 0 < int(ipc_port) <= 65535):
+                raise ValueError("BOT_CONFIG_INVALID_IPC_PORT: set VOCARD_IPC_PORT to a port from 1 to 65535.")
+            self.ipc_client = {**self.ipc_client, "port": int(ipc_port)}
 
         self.initialized = True
 

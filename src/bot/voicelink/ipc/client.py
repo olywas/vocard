@@ -113,7 +113,10 @@ class IPCClient:
         try:
             while True:
                 message = await self._websocket.receive()
-                if message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                if message.type in (
+                    aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING,
+                    aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR,
+                ):
                     return
                 if message.type != aiohttp.WSMsgType.TEXT:
                     continue
@@ -180,6 +183,7 @@ class IPCClient:
                             continue
                 await process_methods(self, self._bot, payload)
         finally:
+            self._is_connected = False
             tasks = (*searches.values(), *artist_lookups, *home_reads.values(), *profile_reads.values())
             for task in tasks:
                 task.cancel()
@@ -227,17 +231,21 @@ class IPCClient:
                     completed.popitem(last=False)
 
     async def send(self, data: dict) -> None:
-        if not self.is_connected:
+        websocket = self._websocket
+        if not self._is_connected or websocket is None or websocket.closed:
             return
         try:
-            await self._websocket.send_json(data)
-        except (aiohttp.ClientConnectionError, ConnectionResetError) as error:
+            await websocket.send_json(data)
+        except (aiohttp.ClientConnectionError, OSError) as error:
+            if websocket is self._websocket:
+                self._is_connected = False
             self._logger.warning("IPC_SEND_DISCONNECTED version=%s error=%s", Config().version, type(error).__name__)
-            await self._websocket.close()
+            await websocket.close()
 
     async def _run(self) -> None:
         await self._bot.wait_until_ready()
-        async with aiohttp.ClientSession() as session:
+        # The web service may return at a different address after recreation.
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(use_dns_cache=False)) as session:
             while True:
                 try:
                     self._websocket = await asyncio.wait_for(
