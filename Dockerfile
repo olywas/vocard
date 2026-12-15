@@ -25,6 +25,8 @@ RUN javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d plugin prefetch/
     javac --release 17 -cp 'vocard-prefetch.jar:BOOT-INF/lib/*' -d check prefetch/tests/*.java && \
     java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/lib/*' vocard.prefetch.VocardFxCheck && \
     java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/classes:BOOT-INF/lib/*' vocard.prefetch.VocardScratchCheck && \
+    java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/classes:BOOT-INF/lib/*' vocard.prefetch.VocardLiveCheck && \
+    java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/classes:BOOT-INF/lib/*' vocard.prefetch.VocardShadowCheck && \
     java -ea -cp 'check:vocard-prefetch.jar:BOOT-INF/classes:BOOT-INF/lib/*' vocard.prefetch.VocardCrossfadeCheck
 
 # Only the build stage needs a compiler. Keep CPU feature dispatch portable.

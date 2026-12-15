@@ -66,7 +66,9 @@ public final class VocardFxCheck {
         checkShortTrackFlush(extension);
         checkIndependentTuning(extension);
         checkTuningRetarget(extension);
-        checkInterruptedFlush(extension);
+        checkInterruptedFlush(extension, NIGHTCORE, 120);
+        checkInterruptedFlush(extension, VAPORWAVE, 8);
+        checkLinkedRateContinuity(extension);
         checkSlowTransitionDuration(extension);
         System.out.println("Vocard FX PCM transitions, final filters, seeks and flush OK");
     }
@@ -461,7 +463,32 @@ public final class VocardFxCheck {
 
 
 
-    private static void checkInterruptedFlush(AudioFilterExtension extension) throws Exception {
+    private static void checkLinkedRateContinuity(AudioFilterExtension extension) throws Exception {
+        var signal = new Signal();
+        var first = (VocardFxFilter) build(extension, transition(500, DRY, VAPORWAVE), signal);
+        var second = (VocardFxFilter) build(extension, transition(500, VAPORWAVE, DRY), signal);
+        try {
+            first.continueAfter(null);
+            tone(first, 0, RATE);
+            second.continueAfter(first);
+            first.flush();
+            first.close();
+            tone(second, RATE, RATE);
+            second.flush();
+            closeTo(frequency(signal, 32_000, 44_000), 352, 4, "Linked pitch");
+            closeTo(frequency(signal, signal.size - 18_000, signal.size - 300), 440, 4, "Restored pitch");
+            // Maximum step of a 440 Hz, 0.3 amplitude sine is 0.0173 at 48 kHz.
+            for (int i = 20; i < signal.size - 20; i++) {
+                require(Math.abs(signal.left[i] - signal.left[i - 1]) < 0.019,
+                    "Phase jump during a Vaporwave ramp at sample " + i);
+            }
+        } finally {
+            first.close();
+            second.close();
+        }
+    }
+
+    private static void checkInterruptedFlush(AudioFilterExtension extension, String target, int samples) throws Exception {
         var format = StandardAudioDataFormats.DISCORD_OPUS;
         var buffer = new AllocatingAudioFrameBuffer(0, format, null);
         var originalFrame = new ImmutableAudioFrame(0, format.silenceBytes(), 100, format);
@@ -475,9 +502,9 @@ public final class VocardFxCheck {
                 buffer.consume(tailFrame);
             }
         };
-        var filter = build(extension, transition(1_200, DRY, VAPORWAVE), output);
+        var filter = build(extension, transition(1_200, DRY, target), output);
         try {
-            tone(filter, 0, 1_200);
+            tone(filter, 0, samples);
             require(output.size == 0, "Test must reach the full buffer during flush");
             filter.flush();
             require(Thread.currentThread().isInterrupted(), "Flush lost the audio thread's interrupt");

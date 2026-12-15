@@ -433,6 +433,84 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=1_000))
         self.assertEqual(self.patches, [])
 
+    async def test_repeated_immediate_effect_keeps_the_playhead_and_confirms_the_panel_request(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        await self.change(type="add", tag="rotation", fadeMs=0)
+        self.patches.clear()
+
+        self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=0, requestId="same-effect"))
+        self.assertEqual(self.patches, [])
+        reply = self.player._ipc_client.send.await_args.args[0]
+        self.assertEqual(reply["requestId"], "same-effect")
+        self.assertEqual([effect["tag"] for effect in reply["filters"]], ["rotation"])
+
+    async def test_repeated_effect_clear_does_not_refresh_buffered_audio(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        await self.change(type="add", tag="rotation", fadeMs=0)
+        await self.change(type="resetEffects", fadeMs=0)
+        self.patches.clear()
+
+        self.assertIsNone(await self.change(type="resetEffects", fadeMs=0))
+        self.assertEqual(self.patches, [])
+        self.assertEqual((await self.state())["filters"], [])
+
+    async def test_repeated_equalizer_setting_does_not_refresh_buffered_audio(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        bands = [0.2] + [0] * 14
+        await self.change(type="mixer", equalizer=bands)
+        self.patches.clear()
+
+        self.assertIsNone(await self.change(type="mixer", equalizer=bands))
+        self.assertEqual(self.patches, [])
+        self.assertEqual((await self.state())["mixer"]["equalizer"], bands)
+
+    async def test_live_dsp_changes_effects_and_tuning_without_automatic_seeks(self):
+        await self.start_queue(with_next=False)
+        self.node._live_dsp_enabled = True
+        self.node.send.side_effect = self.confirm_filters
+        self.patches.clear()
+
+        self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=1_000))
+        self.assertIsNone(await self.change(type="mixer", speed=1.2, speedFadeMs=1_000))
+        self.assertIsNone(await self.change(type="resetEffects", fadeMs=0))
+        self.assertEqual([set(payload) for payload in self.patches], [{"filters"}] * 3)
+        self.assertEqual((await self.state())["mixer"]["speed"], 1.2)
+
+        await self.player.seek(24_000, self.member)
+        self.assertEqual(self.patches[-1], {"position": 24_000})
+
+    async def test_non_boolean_live_dsp_capability_keeps_legacy_filter_refresh(self):
+        await self.start_queue(with_next=False)
+        self.node._live_dsp_enabled = "true"
+        self.node.send.side_effect = self.confirm_filters
+        self.patches.clear()
+
+        self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=0))
+        self.assertEqual(self.patches[-1], {"position": 12_000})
+
+    async def test_filter_confirmation_is_invalidated_by_a_lost_response_or_new_session(self):
+        await self.start_queue(with_next=False)
+        self.node.send.side_effect = self.confirm_filters
+        await self.change(type="add", tag="rotation", fadeMs=0)
+
+        self.node.send.side_effect = TimeoutError("REST response lost")
+        with self.assertLogs(level="WARNING"):
+            reply = await self.change(type="resetEffects", fadeMs=0)
+        self.assertEqual(reply["op"], "errorMsg")
+        self.node.send.side_effect = self.confirm_filters
+        self.patches.clear()
+
+        self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=0))
+        self.assertEqual(self.patches[-1], {"position": 12_000})
+        self.patches.clear()
+        self.node._session_id = "replacement-session"
+
+        self.assertIsNone(await self.change(type="add", tag="rotation", fadeMs=0))
+        self.assertEqual(self.patches[-1], {"position": 12_000})
+
     async def test_effect_fade_is_steady_while_idle_and_removal_at_zero_is_immediate(self):
         self.node.send.side_effect = self.confirm_filters
         self.assertIsNone(await self.change(type="add", tag="lowpass", fadeMs=800))
@@ -731,6 +809,31 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("DJ_CONTROL_FAILED", result["msg"])
         self.assertNotIn("private", result["msg"])
         self.assertEqual((await self.state())["mixer"]["speed"], 1.2)
+
+    async def test_repeated_volume_does_not_rebuild_buffered_audio(self):
+        await self.start_queue(with_next=False)
+        self.patches.clear()
+
+        self.assertEqual(await self.player.set_volume(80, self.member), 80)
+        self.assertEqual(await self.player.set_volume(73, self.member), 73)
+        self.assertEqual(await self.player.set_volume(73, self.member), 73)
+        self.assertEqual(self.patches, [{"volume": 73}])
+        reply = self.player._ipc_client.send.await_args.args[0]
+        self.assertEqual((reply["op"], reply["volume"]), ("updateVolume", 73))
+
+    async def test_volume_is_sent_again_after_a_lost_response_or_new_session(self):
+        await self.start_queue(with_next=False)
+
+        self.node.send.side_effect = TimeoutError("REST response lost")
+        with self.assertRaises(TimeoutError):
+            await self.player.set_volume(60)
+        self.node.send.side_effect = self.node_request
+        self.patches.clear()
+
+        self.assertEqual(await self.player.set_volume(80), 80)
+        self.node._session_id = "replacement-session"
+        self.assertEqual(await self.player.set_volume(80), 80)
+        self.assertEqual(self.patches, [{"volume": 80}, {"volume": 80}])
 
     async def test_failed_volume_change_does_not_skip_the_track(self):
         first, _ = await self.start_queue()

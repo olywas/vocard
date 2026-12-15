@@ -130,6 +130,7 @@ class Node:
         self._session_id: str = None
         self._scratch_enabled = False
         self._crossfade_enabled = False
+        self._live_dsp_enabled = False
         self._available = False
         self._closing = False
         self._connection_lock = asyncio.Lock()
@@ -282,6 +283,7 @@ class Node:
             return type(error).__name__
         finally:
             self._available = False
+            self._live_dsp_enabled = False
             payloads.put_nowait(None)
 
     async def _receive_payload(self, payload: dict) -> None:
@@ -449,6 +451,7 @@ class Node:
                 capabilities = await self._audio_capabilities()
                 self._scratch_enabled = capabilities.get("scratch") is True
                 self._crossfade_enabled = capabilities.get("crossfade") is True
+                self._live_dsp_enabled = capabilities.get("liveDsp") is True
         except (Exception, asyncio.CancelledError):
             if websocket is not None:
                 await websocket.close()
@@ -506,6 +509,7 @@ class Node:
                 if remove_from_pool:
                     self._pool._nodes.pop(self._identifier, None)
                 self._available = False
+                self._live_dsp_enabled = False
                 self._session_id = None
 
         self._logger.info(f"Node [{self._identifier}] is disconnected!")

@@ -1,5 +1,25 @@
 # Release notes / Zmiany w tym forku
 
+## 1.3.1 · 2026-12-15
+
+### English
+
+- Volume changes now ramp over 60 ms after the music buffer. Moving the slider no longer requires rebuilding seconds of encoded audio. Repeated settings can reuse a confirmed state within the same session.
+- Changing an effect on the bundled audio engine no longer seeks the track. Radio uses the same controls. The 600 ms voice queue and the listener’s connection still affect when a change becomes audible.
+- Vaporwave now slows down speed and pitch together with a continuous resampling clock. Independent tempo and pitch controls still use SoundTouch. The renderer preserves effect state across ramps and drains the tail of short tracks.
+- Voice startup prepares the initial packet burst before switching to a two-frame rendering queue. The player releases the previous buffer once the next track takes over.
+
+**Trade-off** — The live controls use PCM and encode to Opus even at 100% volume. That costs extra CPU for compatible Opus sources. Eight seconds of stereo PCM use about 1.5 MiB per track, plus processing overhead.
+
+### Polski
+
+- Zmiana głośności trwa 60 ms i odbywa się za buforem muzyki. Przesunięcie suwaka nie wymaga ponownego kodowania kilku sekund nagrania. Bot pomija powtórzone ustawienia potwierdzone w tej samej sesji.
+- Zmiana efektu we wbudowanym silniku nie przewija już utworu. Te same ustawienia działają w radiu. Na czas reakcji nadal wpływają kolejka głosowa 600 ms i połączenie słuchacza.
+- Vaporwave zmienia tempo i wysokość dźwięku razem, zachowując ciągłość próbek. Niezależne zmiany tempa i tonacji nadal obsługuje SoundTouch. Silnik zachowuje stan efektów przy przejściach i odtwarza końcówki krótkich nagrań.
+- Przy starcie silnik przygotowuje pierwszą serię pakietów, a później zachowuje dwie gotowe ramki za efektami. Zwalnia poprzedni bufor, gdy kolejny utwór przejmuje odtwarzanie.
+
+**Koszt zmiany** — Silnik używa PCM i koduje do Opus również przy 100% głośności. Przy zgodnych źródłach Opus wymaga to dodatkowej pracy procesora. Osiem sekund stereo w buforze PCM zajmuje około 1,5 MiB na utwór, poza pamięcią potrzebną do przetwarzania.
+
 ## 1.3.0 · 2026-12-15
 
 ### English

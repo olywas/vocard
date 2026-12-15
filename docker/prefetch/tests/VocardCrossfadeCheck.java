@@ -61,6 +61,9 @@ public final class VocardCrossfadeCheck {
         checkPeakProtectionWithEffects();
         var source = new Fixtures();
         try (var test = new Harness(source)) {
+            liveControls(test);
+        }
+        try (var test = new Harness(source)) {
             signalAndAdoption(test);
         }
         try (var test = new Harness(source)) {
@@ -85,6 +88,40 @@ public final class VocardCrossfadeCheck {
             shortenToOutgoing(test);
         }
         System.out.println("Crossfade Opus signal, 10 ms control, continuity, end and cancellation checks passed.");
+    }
+
+    private static void liveControls(Harness test) throws Exception {
+        test.start("controls");
+        try (var decode = new Decode()) {
+            // After the first packet, Koe immediately asks for the rest of the 600 ms burst.
+            for (int i = 1; i < 30; i++) {
+                require(test.player.provide(test.frame), "Startup burst inserted silence at frame " + i);
+                require(test.frame.getTimecode() == 20L * i, "Startup changed the playhead");
+            }
+            int frame = 30;
+            for (int volume : new int[]{100, 35, 0, 100}) {
+                test.player.setVolume(volume);
+                for (int i = 0; i < 12; i++) {
+                    test.provide();
+                    require(test.frame.getTimecode() == 20L * frame++, "Volume changed the playhead");
+                    decode.accept(test.frame.getData());
+                }
+                double peak = decode.level(FIRST);
+                require(volume == 0 ? peak < 200 : volume == 35 ? peak > 1_000 && peak < 6_000 : peak > 8_000,
+                    "Volume did not reach the output without a queue rebuild: " + volume + " " + peak);
+            }
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            test.player.setFilterFactory((track, format, output) -> {
+                calls.incrementAndGet();
+                return List.of();
+            });
+            for (int i = 0; i < 4; i++) {
+                test.provide();
+                require(test.frame.getTimecode() == 20L * frame++, "Effect changed the playhead");
+            }
+            require(calls.get() > 0, "Effect waited for the source buffer");
+            test.player.setFilterFactory(null);
+        }
     }
 
     private static void checkPeakProtectionWithEffects() throws Exception {
@@ -576,8 +613,19 @@ public final class VocardCrossfadeCheck {
                             if (sequence == stallAt) {
                                 open(info.identifier).await();
                             }
-                            executor.getAudioBuffer().consume(new ImmutableAudioFrame(sequence * 20L,
-                                data[sequence], 100, DISCORD_OPUS));
+                            var format = executor.getProcessingContext().outputFormat;
+                            if ("controls".equals(info.identifier) && !format.equals(DISCORD_OPUS)) {
+                                var pcm = ByteBuffer.allocate(SAMPLES * 4).order(ByteOrder.LITTLE_ENDIAN);
+                                for (int n = 0; n < SAMPLES; n++) {
+                                    short value = (short) (12_000 * Math.sin(2 * Math.PI * FIRST * n / RATE));
+                                    pcm.putShort(value).putShort(value);
+                                }
+                                executor.getAudioBuffer().consume(new ImmutableAudioFrame(sequence * 20L,
+                                    pcm.array(), 100, format));
+                            } else {
+                                executor.getAudioBuffer().consume(new ImmutableAudioFrame(sequence * 20L,
+                                    data[sequence], 100, DISCORD_OPUS));
+                            }
                             if (sequence == stallAt) {
                                 released(info.identifier).countDown();
                             }

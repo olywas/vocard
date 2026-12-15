@@ -49,7 +49,11 @@ Kod `IPC_REQUEST_RATE_LIMITED` wskazuje na limit lokalny, `SPOTIFY_IMPORT_RATE_L
 
 Panel przesyła `fadeMs` w jednym komunikacie `updateFilter` przy dodaniu, usunięciu lub wyłączeniu efektów. Brak pola i wartość zero zachowują natychmiastową zmianę. Ustawienie czasu dotyczy kolejnych poleceń z tej przeglądarki. Dźwięk jest wspólny dla kanału.
 
-Bot przekazuje stan początkowy i docelowy do `filters.pluginFilters.vocardFx`. Rozszerzenie w pakiecie `vocard-prefetch.jar` przetwarza próbki przed kodowaniem. Przy Vaporwave i Nightcore stopniowo zmienia parametry tempa i wysokości dźwięku. Pozostałe efekty przechodzą między dwoma wariantami tego samego sygnału. Korektor pozostaje w Lavalinku. Dla źródła z przewijaniem działa dotychczasowe pojedyncze odświeżenie bufora, jeśli odtwarzacz potwierdzi bieżący utwór. Radio musi najpierw odtworzyć zbuforowane dane. Przy braku wtyczki bot wraca do zwykłej zmiany filtrów i zapisuje `AUDIO_EFFECT_FADE_UNAVAILABLE`.
+Bot przekazuje stan początkowy i docelowy do `filters.pluginFilters.vocardFx`. Rozszerzenie w pakiecie `vocard-prefetch.jar` przetwarza próbki przed kodowaniem. Przy Vaporwave i Nightcore stopniowo zmienia parametry tempa i wysokości dźwięku. Pozostałe efekty przechodzą między dwoma wariantami tego samego sygnału. Korektor pozostaje w Lavalinku. Gdy węzeł zgłasza `liveDsp`, bot pomija dodatkowe przewijanie. Wcześniejszy mechanizm pozostaje dla węzłów bez tej funkcji. Przy braku wtyczki bot wraca do zwykłej zmiany filtrów i zapisuje `AUDIO_EFFECT_FADE_UNAVAILABLE`.
+
+Wtyczka [VocardLiveBuffer](../docker/prefetch/VocardLiveBuffer.java) oddziela źródłowy PCM od ustawień odtwarzacza. 401 ramek stereo po 20 ms zajmuje około 1,47 MiB danych na utwór. Przy starcie Koe pobiera do 30 pakietów jednocześnie, więc przygotowujemy 32 ramki albo czekamy do 120 ms od pierwszej. Później kolejka za efektami mieści dwie ramki. Tempo może zmieniać liczbę próbek. Przy zmianie ustawień zachowujemy stan konwertera, a na końcu utworu opróżniamy go przed wysłaniem znacznika końca. Przy równoczesnym zmniejszeniu tempa i wysokości w tym samym stosunku (0,5–1,0) działa interpolacja sinc. Niezależne zmiany obsługuje SoundTouch.
+
+Testy `VocardLiveCheck` i `VocardShadowCheck` sprawdzają zakończenie, anulowanie, pozycję i przejęcie ścieżki. Do kontrolnego porównania w osobnym procesie Javy służy `-Dvocard.liveDsp=false`. W przypadku `DJ_LIVE_DSP_FAILED` odszukaj ID w logu Lavalinka, zanotuj wersję i efekt, po czym ponownie uruchom utwór. Nie dołączaj tokenów ani adresów strumieni.
 
 Podczas budowy obrazu `VocardFxCheck` sprawdza wyniki przetwarzania próbek, czas, pozycję i zachowanie po przewinięciu. Do odsłuchu na Discordzie sprawdź oba kierunki przejścia, szybką zmianę presetu oraz zakończenie utworu. Potwierdzenie polecenia w panelu oznacza przyjęcie ustawień. Czas dotarcia dźwięku do słuchacza zależy też od buforów i sieci.
 
@@ -88,7 +92,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -o /tmp/vocard-udp docker/udp/pacer.c
 python3 docker/udp/test_pacer.py /tmp/vocard-udp
 ```
 
-Podczas porównania zachowaj źródło, głośność, filtry i ten sam kanał. AAC lub MP3 wymaga kodowania. Zgodny Opus przy głośności odtwarzacza 100% bez efektów może przejść bez niego. W diagnostyce porównaj czas kodowania, zapas ramek i najdłuższe przerwy UDP. Osobno zanotuj czas do pierwszego dźwięku oraz momenty zaniku podczas odtwarzania.
+Podczas porównania zachowaj źródło, głośność, filtry i ten sam kanał. AAC lub MP3 wymaga kodowania. Tor live DSP koduje także źródła Opus. Przekazywanie zgodnych pakietów bez ponownego kodowania jest możliwe tylko w starszym trybie. W diagnostyce porównaj czas kodowania, zapas ramek i najdłuższe przerwy UDP. Osobno zanotuj czas do pierwszego dźwięku oraz momenty zaniku podczas odtwarzania.
 
 Własny fork publikuje do `ghcr.io/właściciel/repozytorium`. Zmień w pliku YAML nazwę obrazu na swoją, małymi literami. Przy pierwszym wydaniu sprawdź [widoczność pakietu](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility). Publiczny kod i publiczny obraz mają odrębne ustawienia.
 

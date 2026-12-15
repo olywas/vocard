@@ -105,6 +105,11 @@ def _is_live_radio(track):
     return bool(track and track.source == "http" and track.is_stream)
 
 
+def _audio_control_session(node: Node) -> tuple[Node, str] | None:
+    session_id = getattr(node, "_session_id", None)
+    return (node, session_id) if session_id else None
+
+
 def check_voice_permissions(channel: VoiceChannel, member: Member) -> None:
     if channel is None:
         raise VoiceAccessError("noChannel")
@@ -218,6 +223,8 @@ class Player(VoiceProtocol):
         self._last_voice = None
         self._pending_voice = False
         self._filters: Filters = Filters()
+        self._filters_applied_to: tuple[Node, str] | None = None
+        self._volume_applied_to: tuple[Node, str] | None = None
         self._active_effect_fade: EffectFade | None = None
         self._last_tuning_refresh: tuple[str, float] | None = None
         self._restore_filters_on_play = False
@@ -1036,6 +1043,10 @@ class Player(VoiceProtocol):
                 steady_effects = self.filters.steady_effect_payload(filters)
                 data["filters"] = steady_effects or filters
             data["volume"] = await transition.volume_for_play(track, restore_state=restore_state) if transition else self.volume
+            applied_to = _audio_control_session(self._node)
+            self._volume_applied_to = None
+            if "filters" in data:
+                self._filters_applied_to = None
             try:
                 result = await self.send(method=RequestMethod.PATCH, query=f"noReplace={ignore_if_playing}", data=data)
             except Exception:
@@ -1044,6 +1055,7 @@ class Player(VoiceProtocol):
                 raise
             self._restore_filters_on_play = False
             self._set_playback(track, playback, start_position, end_position)
+            self._volume_applied_to = applied_to
             if transition:
                 transition.played(data["volume"])
             sync_cadence(self._node)
@@ -1051,9 +1063,12 @@ class Player(VoiceProtocol):
                 self._log_effect_filter_unavailable()
                 try:
                     await self.send(method=RequestMethod.PATCH, data={"filters": filters})
+                    self._filters_applied_to = applied_to
                 except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError) as error:
                     self._logger.warning("AUDIO_EFFECT_RESTORE_FAILED id=%s version=%s component=player error=%s",
                                          uuid4().hex, RELEASE, type(error).__name__)
+            elif "filters" in data:
+                self._filters_applied_to = applied_to
         source = track.source if track.source in AUDIO_REPORT_SOURCES else "other"
         self._logger.info("AUDIO_PLAYBACK_START version=%s component=player playback=%s source=%s live=%s volume=%s restored=%s",
                           RELEASE, playback, source, track.is_stream, self.volume, restore_state)
@@ -1357,7 +1372,14 @@ class Player(VoiceProtocol):
         async with self._play_lock:
             transition = getattr(self, "_dj_transition", None)
             applied = transition.effective_volume(volume) if transition else volume
-            await self.send(method=RequestMethod.PATCH, data={"volume": applied})
+            session = _audio_control_session(self._node)
+            already_applied = (session is not None and session == self._volume_applied_to
+                               and self._node._available and transition is not None and not transition.needs_restore
+                               and transition.applied_volume == applied)
+            if not already_applied:
+                self._volume_applied_to = None
+                await self.send(method=RequestMethod.PATCH, data={"volume": applied})
+                self._volume_applied_to = session
             self._volume = volume
             if transition:
                 transition.applied_volume = applied
@@ -1513,22 +1535,26 @@ class Player(VoiceProtocol):
             change(candidate)
             node, track, playback = self._node, self._current, self._playback_id
             previous_position = self.position
+            session = _audio_control_session(node)
+            previous = self._filters.get_all_payloads()
             filters = candidate.get_all_payloads()
             steady_effects = candidate.steady_effect_payload(filters)
             fade_payload = effect_fade = None
-            # A paused player has no audible timeline for an effect transition.
             active = getattr(self, "_active_effect_fade", None)
             preserve_tuning = fade_ms is not None and active and active.timescale_durations is not None
-            if ((fade_ms or continue_fade or mixer_fades is not None or preserve_tuning)
-                    and fast_apply and playback and self.is_playing and not self.is_paused):
-                previous = self._filters.get_all_payloads()
-                if (fade_ms and previous == filters
-                        and steady_effects == self._filters.steady_effect_payload(previous)):
-                    self._filters = candidate
-                    return
+            # A paused player has no audible timeline for an effect transition.
+            animate = ((fade_ms or continue_fade or mixer_fades is not None or preserve_tuning)
+                       and fast_apply and playback and self.is_playing and not self.is_paused)
+            unchanged = (session is not None and session == self._filters_applied_to and node._available
+                         and previous == filters and steady_effects == self._filters.steady_effect_payload(previous))
+            if unchanged and (active is None or (animate and fade_ms)):
+                self._filters = candidate
+                return
+            if animate:
                 fade_payload, effect_fade = self._effect_fade(
                     previous, filters, playback, fade_ms, continue_fade, mixer_fades)
             plugin_filters = fade_payload or steady_effects
+            self._filters_applied_to = None
             result = await self.send(method=RequestMethod.PATCH, data={"filters": plugin_filters or filters})
             self._restore_filters_on_play = False
             self._active_effect_fade = None
@@ -1540,6 +1566,7 @@ class Player(VoiceProtocol):
                     self._log_effect_filter_unavailable()
                     result = await self.send(method=RequestMethod.PATCH, data={"filters": filters})
             self._filters = candidate
+            self._filters_applied_to = session
             timescale = filters.get("timescale", {})
             tempo = timescale.get("speed", 1) * timescale.get("rate", 1)
             if track is self._current and tempo != getattr(self, "_tempo", 1):
@@ -1552,7 +1579,7 @@ class Player(VoiceProtocol):
             if transition:
                 transition.schedule()
             if (not fast_apply or (transition and transition.phase) or not playback or not self.is_playing
-                    or node is not self._node
+                    or node is not self._node or getattr(node, "_live_dsp_enabled", False) is True
                     or track is not self._current or playback != self._playback_id
                     or track.source == "http" or track.is_stream or not track.is_seekable):
                 return
@@ -1579,6 +1606,7 @@ class Player(VoiceProtocol):
                 async with asyncio.timeout(1):
                     await self.send(method=RequestMethod.PATCH, data={"position": position})
             except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError) as error:
+                self._filters_applied_to = None
                 self._logger.warning("AUDIO_FILTER_REFRESH_FAILED id=%s version=%s component=player error=%s",
                                      uuid4().hex, RELEASE, type(error).__name__)
 

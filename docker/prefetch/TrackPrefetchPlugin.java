@@ -8,13 +8,16 @@ import com.sedmelluq.discord.lavaplayer.player.AudioPlayerManager;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayerOptions;
 import com.sedmelluq.discord.lavaplayer.player.DefaultAudioPlayer;
 import com.sedmelluq.discord.lavaplayer.player.DefaultAudioPlayerManager;
+import com.sedmelluq.discord.lavaplayer.player.event.TrackEndEvent;
 import com.sedmelluq.discord.lavaplayer.tools.FriendlyException;
 import com.sedmelluq.discord.lavaplayer.tools.io.MessageInput;
 import com.sedmelluq.discord.lavaplayer.tools.io.MessageOutput;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
+import com.sedmelluq.discord.lavaplayer.track.AudioTrackEndReason;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrackState;
 import com.sedmelluq.discord.lavaplayer.track.InternalAudioTrack;
 import com.sedmelluq.discord.lavaplayer.track.TrackStateListener;
+import com.sedmelluq.discord.lavaplayer.track.playback.AudioFrame;
 import com.sedmelluq.discord.lavaplayer.track.playback.LocalAudioTrackExecutor;
 import com.sedmelluq.discord.lavaplayer.track.playback.MutableAudioFrame;
 import com.sedmelluq.discord.lavaplayer.track.playback.PrimordialAudioTrackExecutor;
@@ -47,6 +50,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,6 +77,7 @@ public class TrackPrefetchPlugin {
     private static final String CROSSFADE_PATH = "/v4/vocard/sessions/{sessionId}/players/{guildId}/crossfade";
     private static final Set<String> SOURCES = Set.of("youtube", "soundcloud", "spotify");
     private static final int MAX_BUFFER_MS = 8_000;
+    private static final boolean LIVE_DSP = Boolean.parseBoolean(System.getProperty("vocard.liveDsp", "true"));
     private static final int MIN_FRAMES = 10;
     private static final long START_TIMEOUT_MS = 5_000;
     private static final long EXPIRY_MS = 20_000;
@@ -262,7 +267,8 @@ public class TrackPrefetchPlugin {
             if (!isLoopback(request)) {
                 return error(403, "SCRATCH_REQUEST_LOCAL_REQUIRED");
             }
-            return ResponseEntity.ok(Map.of("scratch", SCRATCH_ENABLED, "crossfade", CROSSFADE_ENABLED));
+            return ResponseEntity.ok(Map.of("scratch", SCRATCH_ENABLED, "crossfade", CROSSFADE_ENABLED,
+                "liveDsp", LIVE_DSP));
         }
 
         @PostMapping(CROSSFADE_PATH)
@@ -418,6 +424,9 @@ public class TrackPrefetchPlugin {
             Preparation preparation = player.claimed;
             if (preparation != null && preparation.track == track) {
                 preparation.attach(listener);
+            } else if (LIVE_DSP) {
+                upstream.executeTrack(listener, track, VocardLiveBuffer.configuration(configuration, options),
+                    VocardLiveBuffer.sourceOptions(options));
             } else {
                 upstream.executeTrack(listener, track, configuration, options);
             }
@@ -429,6 +438,8 @@ public class TrackPrefetchPlugin {
         private final VocardFxContinuity fxContinuity = new VocardFxContinuity();
         private final VocardScratch scratchOutput = new VocardScratch(scratch);
         private final VocardCrossfadeLeadIn leadIn = CROSSFADE_ENABLED ? new VocardCrossfadeLeadIn() : null;
+        private final AtomicReference<LiveTrack> liveActive = new AtomicReference<>();
+        private final AtomicReference<LiveTrack> liveShadow = new AtomicReference<>();
         private Crossfade crossfade;
         private CrossfadeFailure crossfadeFailure;
         private VocardCrossfadePcm crossfadeOutput;
@@ -441,8 +452,82 @@ public class TrackPrefetchPlugin {
         PrefetchPlayer(ExecutionManager manager) {
             super(manager);
             this.manager = manager;
+            if (LIVE_DSP) {
+                addListener(event -> {
+                    if (event instanceof TrackEndEvent end && end.track instanceof InternalAudioTrack track) {
+                        LiveTrack ended = liveActive.get();
+                        if (ended == null || ended.track() != track || !liveActive.compareAndSet(ended, null)) {
+                            ended = liveTrack(track);
+                        }
+                        if (end.endReason == AudioTrackEndReason.REPLACED && SHADOW_TRACK != null) {
+                            // Lavaplayer publishes REPLACED before installing the outgoing track as its shadow.
+                            releaseLiveTrack(liveShadow.getAndSet(ended));
+                        } else {
+                            releaseLiveTrack(ended);
+                            if (getPlayingTrack() == null) releaseLiveTrack(liveShadow.getAndSet(null));
+                        }
+                    }
+                });
+            }
             AudioTelemetry.register(this);
         }
+
+        private static LiveTrack liveTrack(AudioTrack track) {
+            if (track instanceof InternalAudioTrack internal &&
+                internal.getActiveExecutor() instanceof LocalAudioTrackExecutor local &&
+                local.getAudioBuffer() instanceof VocardLiveBuffer) {
+                return new LiveTrack(internal, local);
+            }
+            return null;
+        }
+
+        private static void releaseLiveTrack(LiveTrack track) {
+            if (track != null) VocardLiveBuffer.release(track.executor().getAudioBuffer());
+        }
+
+        private void rememberLiveTrack(AudioTrack track) {
+            if (!LIVE_DSP || track == null || getPlayingTrack() != track) return;
+            LiveTrack running = liveTrack(track);
+            if (running != null) {
+                liveActive.set(running);
+                if (getPlayingTrack() != track && liveActive.compareAndSet(running, null)) releaseLiveTrack(running);
+            }
+        }
+
+        private LiveTrack currentLiveShadow() {
+            LiveTrack retained = liveShadow.get();
+            if (retained != null && SHADOW_TRACK.getVolatile(this) != retained.track()) {
+                retireShadow(retained);
+                return null;
+            }
+            return retained;
+        }
+
+        private void retireShadow(LiveTrack shadow) {
+            SHADOW_TRACK.compareAndSet(this, shadow.track(), null);
+            if (liveShadow.compareAndSet(shadow, null)) releaseLiveTrack(shadow);
+        }
+
+        private boolean startWithShadow(AudioTrack track, boolean noInterrupt) {
+            try {
+                return super.startTrack(track, noInterrupt);
+            } catch (RuntimeException | Error failure) {
+                if (LIVE_DSP && track != null && getPlayingTrack() == track) {
+                    rememberLiveTrack(track);
+                    try {
+                        super.stopTrack();
+                    } catch (RuntimeException | Error cleanup) {
+                        failure.addSuppressed(cleanup);
+                    }
+                }
+                throw failure;
+            } finally {
+                rememberLiveTrack(track);
+                currentLiveShadow();
+            }
+        }
+
+        private record LiveTrack(InternalAudioTrack track, LocalAudioTrackExecutor executor) {}
 
         synchronized boolean prepare(InternalAudioTrack track, int volume) throws IOException {
             return prepare(track, volume, false) != null;
@@ -765,10 +850,11 @@ public class TrackPrefetchPlugin {
                         encodedOutputEnded = current.incomingEnded;
                         claimed = next;
                         try {
-                            boolean started = super.startTrack(next.track, noInterrupt);
+                            boolean started = startWithShadow(next.track, noInterrupt);
                             if (started) {
                                 // The mix already handled the handoff. A must never be replayed as a shadow of B.
                                 SHADOW_TRACK.setVolatile(this, null);
+                                currentLiveShadow();
                                 adoptedCrossfade = next;
                                 LOG.info("AUDIO_CROSSFADE_ADOPTED positionMs={}", next.track.getPosition());
                             }
@@ -792,7 +878,7 @@ public class TrackPrefetchPlugin {
                         initial.applyStateToExecutor(preparation.executor);
                         claimed = preparation;
                         try {
-                            boolean started = super.startTrack(preparation.track, noInterrupt);
+                            boolean started = startWithShadow(preparation.track, noInterrupt);
                             if (started) {
                                 LOG.info("AUDIO_PREFETCH_ADOPTED");
                             }
@@ -803,7 +889,7 @@ public class TrackPrefetchPlugin {
                     }
                     cancel(preparation);
                 }
-                return super.startTrack(requested, noInterrupt);
+                return startWithShadow(requested, noInterrupt);
             }
         }
 
@@ -858,6 +944,43 @@ public class TrackPrefetchPlugin {
                 adoptedCrossfade = null;
             }
             return provided;
+        }
+
+        @Override
+        public AudioFrame provide(long timeout, TimeUnit unit) throws TimeoutException, InterruptedException {
+            AudioFrame result = super.provide(timeout, unit);
+            if (liveShadow.get() == null) return result;
+            synchronized (this) {
+                LiveTrack shadow = currentLiveShadow();
+                if (result == null && canPullLiveShadow(shadow, timeout)) {
+                    result = shadow.executor().provide();
+                    if (result != null && result.isTerminator()) {
+                        retireShadow(shadow);
+                        return null;
+                    }
+                }
+                return result;
+            }
+        }
+
+        @Override
+        public boolean provide(MutableAudioFrame targetFrame, long timeout, TimeUnit unit)
+            throws TimeoutException, InterruptedException {
+            boolean provided = super.provide(targetFrame, timeout, unit);
+            if (liveShadow.get() == null) return provided;
+            synchronized (this) {
+                LiveTrack shadow = currentLiveShadow();
+                if (!provided && canPullLiveShadow(shadow, timeout) && shadow.executor().provide(targetFrame)) {
+                    if (!targetFrame.isTerminator()) return true;
+                    retireShadow(shadow);
+                }
+                return provided;
+            }
+        }
+
+        private boolean canPullLiveShadow(LiveTrack shadow, long timeout) {
+            // BaseAudioTrack.stop detaches its executor before the upstream shadow reads from the track.
+            return shadow != null && timeout == 0 && !isPaused() && getPlayingTrack() != null;
         }
 
         private boolean provideOrdinary(MutableAudioFrame targetFrame) {
@@ -1078,7 +1201,11 @@ public class TrackPrefetchPlugin {
             closeCrossfadeOutput();
             scratchOutput.reset();
             resetCrossfadeLeadIn();
-            super.stopTrack();
+            try {
+                super.stopTrack();
+            } finally {
+                currentLiveShadow();
+            }
         }
 
         private boolean preserveRadioPreparation() {
@@ -1125,6 +1252,7 @@ public class TrackPrefetchPlugin {
             if (!preparation.adopted && !preparation.cancelled) {
                 preparation.cancelled = true;
                 preparation.executor.stop();
+                VocardLiveBuffer.release(preparation.executor.getAudioBuffer());
             }
         }
 
@@ -1226,7 +1354,10 @@ public class TrackPrefetchPlugin {
             this.encoded = encoded;
             this.volume = volume;
             this.radioPlayback = radioPlayback;
-            this.executor = new LocalAudioTrackExecutor(track, player.manager.getConfiguration(), options,
+            var config = player.manager.getConfiguration();
+            this.executor = new LocalAudioTrackExecutor(track,
+                LIVE_DSP ? VocardLiveBuffer.configuration(config, options) : config,
+                LIVE_DSP ? VocardLiveBuffer.sourceOptions(options) : options,
                 player.manager.upstream.isUsingSeekGhosting(), bufferMs);
         }
 
