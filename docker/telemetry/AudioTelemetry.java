@@ -54,6 +54,8 @@ public final class AudioTelemetry {
         final AtomicLong passthrough = new AtomicLong();
         final AtomicLong sourceBytes = new AtomicLong();
         final AtomicLong koePollTicks = new AtomicLong();
+        final AtomicLong koeDeferredMisses = new AtomicLong();
+        final AtomicLong koeSilenceFrames = new AtomicLong();
         final AtomicLong koeQueueFullTicks = new AtomicLong();
         final AtomicLong koeTransportBlockedTicks = new AtomicLong();
         final AtomicLong koeDaveBlockedTicks = new AtomicLong();
@@ -135,6 +137,10 @@ public final class AudioTelemetry {
         boolean transportBlocked;
         boolean daveBlocked;
         boolean provided;
+        int pacerDepth;
+        boolean activeMiss;
+        boolean deferredMiss;
+        int silenceFrames;
         int queued;
         int rejected;
         long pollToProvide;
@@ -160,6 +166,10 @@ public final class AudioTelemetry {
         poll.transportBlocked = false;
         poll.daveBlocked = false;
         poll.provided = false;
+        poll.pacerDepth = 0;
+        poll.activeMiss = false;
+        poll.deferredMiss = false;
+        poll.silenceFrames = 0;
         poll.queued = poll.rejected = 0;
         poll.pollToProvide = poll.provide = poll.write = 0;
         poll.lastReady = poll.frameReady = poll.readyToQueue = 0;
@@ -169,6 +179,28 @@ public final class AudioTelemetry {
     private static KoePoll currentKoePoll() {
         KoePoll poll = KOE_POLL.get();
         return poll != null && poll.active ? poll : null;
+    }
+
+    public static void observePacerDepth(int pending) {
+        KoePoll poll = currentKoePoll();
+        if (poll != null) poll.pacerDepth = pending;
+    }
+
+    // Koe treats a single empty pull as the end of speech and inserts five
+    // silence packets. Leave the RTP clock alone and retry on the next tick
+    // while the external sender still has those five frames plus three in reserve.
+    public static boolean deferSilence(boolean available, boolean wasProviding) {
+        if (available || !wasProviding) return false;
+        KoePoll poll = currentKoePoll();
+        if (poll == null || !poll.activeMiss || poll.pacerDepth < 8
+                || System.nanoTime() - poll.start >= TimeUnit.MILLISECONDS.toNanos(20)) return false;
+        poll.deferredMiss = true;
+        return true;
+    }
+
+    public static void observeSilenceFrame() {
+        KoePoll poll = currentKoePoll();
+        if (poll != null) poll.silenceFrames++;
     }
 
     public static int observeKoeQueueCapacity(int capacity) {
@@ -217,6 +249,8 @@ public final class AudioTelemetry {
         Window window = writing();
         try {
             window.koePollTicks.incrementAndGet();
+            if (poll.deferredMiss) window.koeDeferredMisses.incrementAndGet();
+            if (poll.silenceFrames > 0) window.koeSilenceFrames.addAndGet(poll.silenceFrames);
             if (poll.remaining >= 0) {
                 window.koeQueueRemainingMin.accumulateAndGet(poll.remaining, Math::min);
                 window.koeQueueRemainingMax.accumulateAndGet(poll.remaining, Math::max);
@@ -256,6 +290,7 @@ public final class AudioTelemetry {
         long started = poll == null ? 0 : System.nanoTime();
         boolean available = player.provide(frame);
         if (poll != null) {
+            poll.activeMiss = false;
             poll.provide = Math.max(poll.provide, System.nanoTime() - started);
             if (!poll.provided) {
                 poll.pollToProvide = started - poll.start;
@@ -278,6 +313,7 @@ public final class AudioTelemetry {
                 long now = System.nanoTime();
                 voice.lastPollNs = now;
                 if (!available && track == before) {
+                    if (poll != null) poll.activeMiss = true;
                     Window window = writing();
                     try {
                         window.misses.incrementAndGet();
@@ -531,6 +567,7 @@ public final class AudioTelemetry {
                 "opus_passthrough_packets":%d,"source_bytes":%s,
                 "koe_poll_ticks":%d,"koe_queue_full_ticks":%d,"koe_transport_blocked_ticks":%d,"koe_dave_blocked_ticks":%d,
                 "koe_udp_packets_queued":%d,"koe_udp_queue_rejected":%d,
+                "koe_deferred_misses":%d,"koe_silence_frames":%d,
                 "koe_queue_remaining_min":%s,"koe_queue_remaining_max":%s,
                 "koe_poll_gap_ms":%s,"koe_poll_to_provide_ms":%s,"koe_provide_ms":%s,"koe_write_ms":%s,
                 "koe_ready_to_queue_ms":%s,"koe_ready_to_next_poll_ms":%s,
@@ -542,6 +579,7 @@ public final class AudioTelemetry {
                 window.passthrough.get(), sourceSeen ? Long.toString(sourceBytes) : "null",
                 window.koePollTicks.get(), window.koeQueueFullTicks.get(), window.koeTransportBlockedTicks.get(),
                 window.koeDaveBlockedTicks.get(), window.koeUdpPacketsQueued.get(), window.koeUdpQueueRejected.get(),
+                window.koeDeferredMisses.get(), window.koeSilenceFrames.get(),
                 window.koeQueueRemainingMin.get() == Integer.MAX_VALUE ? "null" : window.koeQueueRemainingMin.toString(),
                 window.koeQueueRemainingMax.get() < 0 ? "null" : window.koeQueueRemainingMax.toString(),
                 decimalMillis(window.koePollGapNs.get()), decimalMillis(window.koePollToProvideNs.get()),

@@ -255,7 +255,10 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
 
     private void render(AudioFrame raw, boolean reset) throws InterruptedException {
         long time = raw.getTimecode();
+        PcmFilterFactory requested = context.playerOptions.filterFactory.get();
+        VocardFxFilter seekEffects = null;
         if (reset || filters == null || Math.abs(time - expected) > 2) {
+            if (requested == applied) seekEffects = effects;
             closePipeline();
             sourcePosition = time;
             boolean resumeAfterSeek = reset && encoder != null;
@@ -263,7 +266,6 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
             output = new FinalPcmAudioFilter(context, List.of(new Output(resumeAfterSeek)));
             output.seekPerformed(time, time);
         }
-        PcmFilterFactory requested = context.playerOptions.filterFactory.get();
         if (filters == null || requested != applied) {
             var previous = filters;
             if (previous != null && stock != null) {
@@ -292,6 +294,7 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
                     previous.close();
                 }
             } else {
+                if (effects != null && seekEffects != null) effects.resumeAfterSeek(seekEffects);
                 filters.seekPerformed(time, time);
             }
         }

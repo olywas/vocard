@@ -12,7 +12,8 @@ from audio_report import JVM_DIR, REPORT_DIR, VERSION, VERSION_BYTES, _log_file,
 
 SLOTS = 3600
 LEGACY_RING = 'samples-v3.bin'
-RING = 'samples-v4.bin'
+PACER_RING = 'samples-v4.bin'
+RING = 'samples-v5.bin'
 BOT = ('bot_ping_ms', 'discord_ping_ms', 'voice_age_ms', 'rx_bps', 'tx_bps',
        'udp_pps', 'quiet_max_ms', 'sample_max_ms', 'sndbuf_errors', 'loop_lag_ms',
        'cpu_pct', 'memory_bytes', 'playing')
@@ -31,12 +32,16 @@ SENDER = ('koe_poll_ticks', 'koe_queue_full_ticks', 'koe_transport_blocked_ticks
           'koe_queue_remaining_min', 'koe_queue_remaining_max')
 SCHEDULER = ('sender_wait_ms', 'sender_run_ms', 'sender_slices', 'sender_interval_ms')
 FIELDS = (*BOT, *RATES.values(), *ENGINE, *SENDER, *SCHEDULER)
-PACER = ('pacer_sent', 'pacer_send_errors', 'pacer_fallbacks', 'pacer_active')
-PACER_MISSING = (65535, 65535, 65535, 255)
+PACER = ('pacer_sent', 'pacer_send_errors', 'pacer_fallbacks', 'pacer_active',
+         'koe_deferred_misses', 'koe_silence_frames')
+PACER_MISSING = (65535, 65535, 65535, 255, 65535, 65535)
 # Each fixed-size hourly ring is below 1 MiB. For the original fields, negative = absent.
 LEGACY_RECORD = Struct(f'<QQ{VERSION_BYTES}s' + 'd' * (len(BOT) + len(RATES))
                        + 'f' * (len(ENGINE) + len(SENDER) + len(SCHEDULER)))
-RECORD = Struct(LEGACY_RECORD.format + 'HHHB')
+PACER_RECORD = Struct(LEGACY_RECORD.format + 'HHHB')
+# 'playing' only holds -1, 0 or 1. Its spare four bytes fit the two new counters.
+RECORD = Struct(f'<QQ{VERSION_BYTES}s' + 'd' * BOT.index('playing') + 'f' + 'd' * len(RATES)
+                + 'f' * (len(ENGINE) + len(SENDER) + len(SCHEDULER)) + 'HHHBHH')
 RELEASE = os.getenv('VOCARD_RELEASE', 'dev')
 RELEASE = RELEASE if VERSION.fullmatch(RELEASE) else 'dev'
 
@@ -142,6 +147,6 @@ def read_samples(path=REPORT_DIR, *, seconds=SLOTS, now_ms=None):
     first = end - min(SLOTS, max(0, seconds))
     rows = {}
     with suppress(FileNotFoundError), _report_directory(path) as (directory, owner):
-        for name, record in ((LEGACY_RING, LEGACY_RECORD), (RING, RECORD)):
+        for name, record in ((LEGACY_RING, LEGACY_RECORD), (PACER_RING, PACER_RECORD), (RING, RECORD)):
             rows.update(_read_ring(directory, owner, name, record, first, end, now))
     return [rows[second] for second in sorted(rows)]

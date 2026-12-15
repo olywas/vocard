@@ -33,7 +33,6 @@ function searchTrackRow(track) {
                 <span>${track.isStream ? escapeHtml(localeTexts.live) : msToReadableTime(track.length)}</span>
             </span>
         </button>
-        ${trackActionsHtml(track)}
     </div>`;
 }
 
@@ -88,7 +87,6 @@ class DashboardSearch {
         submit.addEventListener("click", () => this.search());
         close.addEventListener("click", () => this.close());
         results.addEventListener("click", event => {
-            if (event.target.closest(".track-actions")) return;
             const row = event.target.closest(".track-row");
             if (!row) return;
             const track = this.player.searchList[Array.prototype.indexOf.call(results.children, row)];

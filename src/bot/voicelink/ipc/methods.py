@@ -24,6 +24,7 @@ from voicelink.audio_sources import validate_track_source
 from voicelink.exceptions import NodeException, NodeNotAvailable, NoNodesAvailable, QueueChanged, VoiceAccessError
 from voicelink.enums import RequestMethod
 from voicelink.filters import MAX_EFFECT_FADE_MS
+from voicelink.dj_transition import TransitionSaveError, valid_transition
 from voicelink.panel_search import empty_artist_reply, panel_search
 from voicelink.poland_chart import PolandChart
 from voicelink.queue import FairQueue
@@ -516,6 +517,8 @@ DJ_ERRORS = {
         "DJ_MIXER_INVALID ({0}): check the equalizer, tempo and pitch values and try again.",
     "DJ_TRANSITION_INVALID":
         "DJ_TRANSITION_INVALID ({0}): choose a transition duration between 1 and 12 seconds.",
+    "DJ_TRANSITION_SAVE_FAILED":
+        "DJ_TRANSITION_SAVE_FAILED ({0}): could not confirm the database save. Check the transition settings and try again.",
     "DJ_TRANSITION_UNAVAILABLE":
         "DJ_TRANSITION_UNAVAILABLE ({0}): play a song and queue another finite track before starting a transition.",
     "DJ_TRANSITION_ACTIVE":
@@ -604,10 +607,12 @@ async def updateFilter(player: Player, member: Member, data: Dict) -> Optional[D
             await player.set_mixer(values, member, reply, mixer_fades=mixer_fades or None)
         elif action == "transition":
             enabled, duration = data.get("enabled"), data.get("duration")
-            if (type(enabled) is not bool or not _dj_number(duration, 1, 12)
-                    or round(duration, 2) != duration):
+            if not valid_transition(enabled, duration):
                 return _dj_error("DJ_TRANSITION_INVALID", "transition_values", member, reply)
-            await player._dj_transition.configure(enabled, duration, member, reply)
+            try:
+                await player._dj_transition.configure(enabled, duration, member, reply)
+            except TransitionSaveError as error:
+                return _dj_error("DJ_TRANSITION_SAVE_FAILED", type(error.__cause__).__name__ if error.__cause__ else "no_ack", member, reply)
         elif action == "transitionNow":
             if reason := await player._dj_transition.start(member, reply, playback_id=data.get("playbackId")):
                 return _dj_error(f"DJ_TRANSITION_{reason.upper()}", reason, member, reply)

@@ -1036,16 +1036,21 @@ public class TrackPrefetchPlugin {
         }
 
         private boolean provideCrossfade(Crossfade current, MutableAudioFrame target) {
-            MutableAudioFrame outgoing = pollOutgoing(current);
             if (current.incomingEnded) {
                 return false;
             }
+            // Once B leads, retain A's next packet during a gap in B so
+            // cancellation can resume A from its last available position.
+            MutableAudioFrame outgoing = current.complete() ? null : pollOutgoing(current);
             try {
                 if (current.next.failure != null && !current.complete()) {
                     failCrossfade("CROSSFADE_SOURCE_FAILED", current.next.failure);
                 } else {
                     MutableAudioFrame incoming = current.next.track.provide(current.incomingFrame) ? current.incomingFrame : null;
                     if (incoming == null || !incoming.isTerminator()) {
+                        if (current.complete() && incoming != null) {
+                            outgoing = pollOutgoing(current);
+                        }
                         return renderCrossfade(current, target, outgoing, incoming);
                     }
                     if (current.complete()) {

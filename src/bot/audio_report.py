@@ -31,10 +31,11 @@ EVENTS = frozenset('''
     AUDIO_PLAYBACK_STATS AUDIO_MEMORY AUDIO_FRAME_GAP AUDIO_NODE_DISCONNECTED AUDIO_NODE_RECOVERED
     AUDIO_NODE_RETRY_FAILED AUDIO_NODE_EVENT_FAILED AUDIO_PLAYER_PENDING_FAILED
     AUDIO_PLAYER_RECOVERY_FAILED AUDIO_VOICE_STATE AUDIO_VOICE_PING AUDIO_CONTROL AUDIO_FILTER_REFRESH_FAILED
-    AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
+    AUDIO_EFFECT_RESTORE_FAILED
+    AUDIO_PLAYBACK_START AUDIO_TRACK_EVENT AUDIO_SOURCE_RECOVERY AUDIO_UDP_GAP AUDIO_UDP_WINDOW AUDIO_UDP_UNAVAILABLE
     AUDIO_PREFETCH AUDIO_RADIO_METADATA_FAILED AUDIO_AUTOPLAY_FETCH_FAILED AUDIO_AUTOPLAY_QUEUE_FAILED AUDIO_LIVE_SAMPLE_FAILED
     DJ_SCRATCH_BUSY DJ_SCRATCH_RENDER_FAILED DJ_SCRATCH_UNAVAILABLE DJ_TRANSITION_FAILED DJ_CONTROL_FAILED DJ_PERMISSION_DENIED DJ_MIXER_INVALID
-    DJ_TRANSITION_INVALID DJ_TRANSITION_UNAVAILABLE DJ_TRANSITION_ACTIVE
+    DJ_TRANSITION_INVALID DJ_TRANSITION_UNAVAILABLE DJ_TRANSITION_ACTIVE DJ_TRANSITION_SAVE_FAILED
 '''.split())
 ERRORS = frozenset('''
     AttributeError CancelledError ClientConnectionError ClientConnectorError ClientConnectorDNSError
@@ -80,6 +81,7 @@ INT_FIELDS = {
     'deficit': (-1_000_000_000, 1_000_000_000), 'discord_ping_ms': (0, 86_400_000),
     'ping_max_ms': (0, 86_400_000), 'lag_ms': (0, 86_400_000),
     'duration_ms': (0, 86_400_000), 'gap_ms': (0, 86_400_000),
+    'transition_ms': (1_000, 12_000),
     'position_ms': (0, 86_400_000), 'expected_end_ms': (0, 86_400_000), 'threshold_ms': (0, 86_400_000),
     'sender_gap_at_ms': (50, 99), 'sender_gap_cpu': (0, 65_535), 'sender_gap_wait_ms': (0, 86_400_000),
     'quiet_max_ms': (0, 86_400_000), 'sample_max_ms': (0, 86_400_000),
@@ -93,7 +95,8 @@ INT_FIELDS = {
     'high_count': (0, 2**53), 'max_count': (0, 2**53), 'oom_count': (0, 2**53), 'oom_kill_count': (0, 2**53),
 }
 FLOAT_FIELDS = frozenset({'jvm_load', 'system_load'})
-BOOL_FIELDS = frozenset({'paused', 'connected', 'live', 'restored', 'resumed', 'early_end', 'playing'})
+BOOL_FIELDS = frozenset({'paused', 'connected', 'live', 'restored', 'resumed', 'early_end', 'playing',
+                         'transition_enabled'})
 UNKNOWN_FIELDS = FLOAT_FIELDS | {
     'sent', 'nulled', 'deficit', 'discord_ping_ms', 'ping_max_ms', 'lag_ms',
     'memory_bytes', 'memory_pressure_ms', 'cpu_pressure_ms', 'throttled_count', 'throttled_ms', 'sndbuf_errors',
@@ -122,6 +125,10 @@ def normalize_incident(value: str) -> str | None:
 
 
 def _safe_value(key, value, event):
+    if key == 'outcome' and event == 'AUDIO_SOURCE_RECOVERY':
+        return value if value in ('resumed', 'failed') else None
+    if value == 'no_ack' and (key, event) in (('error', 'AUDIO_SOURCE_RECOVERY'), ('reason', 'DJ_TRANSITION_SAVE_FAILED')):
+        return value
     if event != 'AUDIO_UDP_GAP' and key.startswith('sender_gap_'):
         return None
     if key == 'engine_code':

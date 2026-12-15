@@ -144,6 +144,7 @@ public final class VocardSender extends UdpQueueWrapper {
                 fail("TIMEOUT");
                 return fallbackCapacity();
             }
+            if (ready) AudioTelemetry.observePacerDepth(pending);
             return ready ? limit - pending : 0;
         } catch (IOException error) {
             fail("PIPE");

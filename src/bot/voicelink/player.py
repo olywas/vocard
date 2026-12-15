@@ -75,6 +75,8 @@ EMPTY_VOICE_CHANNEL_TIMEOUT = 60
 EMPTY_VOICE_CHANNEL_RETRY = 10
 VOICE_PING_WARNING_MS = 250
 EARLY_END_MARGIN_MS = 10_000
+SOURCE_FAILURE_END_WINDOW = 15.0
+SOURCE_CONTROL_GRACE = 2.0
 FAILURE_ADVANCE_INTERVAL = 5.0
 AUTOPLAY_PREPARE_WINDOW_MS = 20_000
 AUTOPLAY_PREPARE_TIMEOUT = 5.0
@@ -212,6 +214,9 @@ class Player(VoiceProtocol):
         self._play_lock = asyncio.Lock()
         self._playback_id: Optional[str] = None
         self._playback_end_ms: Optional[int] = None
+        self._source_recovery_candidate = None
+        self._source_recovery_used_playback = None
+        self._source_recovery_control = None
         self._crossfade_confirmation = None
         self._recommendation_attempt: Optional[str] = None
         self._recommendation_task: Optional[asyncio.Task] = None
@@ -425,9 +430,19 @@ class Player(VoiceProtocol):
             if "volume" in data and log_volume:
                 self._logger.info("AUDIO_CONTROL version=%s component=player action=volume volume=%s", RELEASE, data["volume"])
             elif "filters" in data:
-                self._logger.info("AUDIO_CONTROL version=%s component=player action=filter filters=%s", RELEASE, len(data["filters"]))
+                # Count the target filters. The vocardFx envelope also exists on a fade to OFF.
+                filters = data["filters"]
+                effect = filters.get("pluginFilters", {}).get("vocardFx")
+                count, duration = len(filters), 0
+                if effect:
+                    count += len(effect["to"]) - 1
+                    if effect.get("fromMix") or effect["from"] != effect["to"]:
+                        duration = effect["durationMs"]
+                self._logger.info("AUDIO_CONTROL version=%s component=player playback=%s action=filter filters=%s duration_ms=%s",
+                                  RELEASE, self._playback_id, count, duration)
             elif "position" in data:
-                self._logger.info("AUDIO_CONTROL version=%s component=player action=seek", RELEASE)
+                self._logger.info("AUDIO_CONTROL version=%s component=player playback=%s action=seek position_ms=%s",
+                                  RELEASE, self._playback_id, data["position"])
         return response
 
     async def _send_playback_control(self, action, origin, data, *, query=None):
@@ -540,7 +555,8 @@ class Player(VoiceProtocol):
         """Dispatches an event based on the type of event data received."""
         event_type = data.get("type")
         if event_type.startswith("Track"):
-            playback = ((data.get("track") or {}).get("userData") or {}).get("playbackId")
+            user_data = (data.get("track") or {}).get("userData") or {}
+            playback = user_data.get("playbackId")
             if pending := getattr(self, "_crossfade_confirmation", None):
                 candidate, node, session, confirmed = pending
                 if self._node is node and node._session_id == session:
@@ -553,6 +569,9 @@ class Player(VoiceProtocol):
             # A late end/error may belong to a previous play of the same URL.
             async with self._play_lock:
                 if playback and playback != self._playback_id:
+                    return
+                if (self._playback_id and getattr(self, "_source_recovery_used_playback", None) == self._playback_id
+                        and (playback != self._playback_id or user_data.get("sourceAttempt") != 1)):
                     return
                 await self._handle_event(event_type, data)
         else:
@@ -570,6 +589,10 @@ class Player(VoiceProtocol):
                 return
             self._log_track_event(event.reason, data)
             if event.reason != "replaced":
+                candidate = getattr(self, "_source_recovery_candidate", None)
+                self._source_recovery_candidate = None
+                if event.reason == "finished" and candidate and await self._recover_source_tail(data, candidate):
+                    return
                 self._track_failed = event.reason == "loadFailed" or (self._track_failed and event.reason == "finished")
                 if transition:
                     await transition.ended(event.reason)
@@ -587,6 +610,7 @@ class Player(VoiceProtocol):
                 self._playback_end_ms = None
                 sync_cadence(self._node)
         elif isinstance(event, events.TrackStuckEvent):
+            self._source_recovery_candidate = None
             if transition := getattr(self, "_dj_transition", None):
                 await transition.cancel()
             self._invalidate_recommendations()
@@ -595,6 +619,7 @@ class Player(VoiceProtocol):
             # The decoder can fail while buffered audio is still playing.
             # Wait for the matching end, even if Discord message delivery lags.
             self._track_failed = True
+            self._source_recovery_candidate = self._source_failure_candidate(data, event.exception)
             if transition := getattr(self, "_dj_transition", None):
                 await transition.cancel()
             self._invalidate_recommendations()
@@ -615,6 +640,139 @@ class Player(VoiceProtocol):
 
         self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) dispatched event {event_type}.")
 
+    def _source_recovery_position(self, data):
+        track = self._current
+        playback = self._playback_id
+        if (not track or not playback or not self.channel or not self.is_connected or self._paused
+                or getattr(self, "_tearing_down", False) or self._source_recovery_used_playback == playback
+                or track.source != "youtube" or track.is_stream or not track.is_seekable):
+            return None
+        reported = data.get("track") or {}
+        info, user_data = reported.get("info"), reported.get("userData") or {}
+        if (user_data.get("playbackId") != playback or not isinstance(info, dict)
+                or info.get("sourceName") != "youtube" or info.get("identifier") != track.identifier
+                or info.get("isStream") is not False or info.get("isSeekable") is not True):
+            return None
+        position, length = info.get("position"), info.get("length")
+        if (type(length) is not int or length != track.length or not 0 < length < (1 << 63) - 1
+                or type(position) is not int or position <= 0):
+            return None
+        expected_end = min(self._playback_end_ms or length, length)
+        if expected_end - position >= EARLY_END_MARGIN_MS:
+            return position, expected_end
+
+    def _source_failure_candidate(self, data, exception):
+        category = self._track_exception_category(exception)
+        severity = exception.get("severity")
+        if (severity == "common" or (category not in {"timeout", "network", "tls", "end_of_stream", "io"}
+                and (category != "unknown" or severity != "suspicious"))):
+            return None
+        now = monotonic()
+        if self._source_recovery_control:
+            playback, applied_at = self._source_recovery_control
+            if playback == self._playback_id and now - applied_at < SOURCE_CONTROL_GRACE:
+                return None
+        transition = getattr(self, "_dj_transition", None)
+        if transition and transition.phase == "mix":
+            return None
+        session = _audio_control_session(self._node)
+        if session and (source := self._source_recovery_position(data)):
+            return self._playback_id, session, source[0], now, exception["reference"]
+
+    def _interrupt_source_recovery(self):
+        self._source_recovery_candidate = None
+        self._source_recovery_control = self._playback_id, monotonic()
+
+    async def _recover_source_tail(self, data, candidate):
+        playback, session, failure_position, failed_at, reference = candidate
+        source = self._source_recovery_position(data)
+        if (not source or playback != self._playback_id or session != _audio_control_session(self._node)
+                or not self._node._available or source[0] < failure_position
+                or monotonic() - failed_at > SOURCE_FAILURE_END_WINDOW):
+            return False
+        position, expected_end = source
+        node, session_id = session
+        track, end_ms = self._current, self._playback_end_ms
+        user_data = {"playbackId": playback, "sourceAttempt": 1}
+        request = {"track": {"encoded": track.track_id, "userData": user_data}, "position": position}
+        if end_ms:
+            request["endTime"] = str(end_ms)
+        transition = getattr(self, "_dj_transition", None)
+        if transition and transition.needs_restore:
+            request["volume"] = self.volume
+        filters = steady_effects = None
+        if self._restore_filters_on_play:
+            filters = self.filters.get_all_payloads()
+            steady_effects = self.filters.steady_effect_payload(filters)
+            request["filters"] = steady_effects or filters
+
+        response = None
+        error_name = "no_ack"
+        route = f"sessions/{session_id}/players/{self.guild.id}"
+        self._source_recovery_used_playback = playback
+        # A timeout can hide a successful PATCH. Only read state after that single attempt.
+        for method, suffix, payload, timeout in (
+            (RequestMethod.PATCH, "?noReplace=true", request, 1.5),
+            (RequestMethod.GET, "", {}, 0.6),
+        ):
+            if session != _audio_control_session(self._node):
+                break
+            try:
+                async with asyncio.timeout(timeout):
+                    result = await node.send(method, route + suffix, payload)
+            except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError) as error:
+                error_name = type(error).__name__
+            else:
+                remote = result.get("track") if isinstance(result, dict) else None
+                if remote and remote.get("userData") == user_data:
+                    response = result
+                    break
+
+        resumed = (response is not None and session == _audio_control_session(self._node)
+                   and not getattr(self, "_tearing_down", False))
+        self._logger.log(
+            logging.INFO if resumed else logging.WARNING,
+            "AUDIO_SOURCE_RECOVERY id=%s version=%s component=player playback=%s source=youtube "
+            "position_ms=%s expected_end_ms=%s outcome=%s error=%s",
+            reference, RELEASE, playback, position, expected_end, "resumed" if resumed else "failed",
+            None if resumed else error_name,
+        )
+        if not resumed:
+            return False
+
+        self._recommendation_attempt = None
+        self._set_playback(track, playback, position, end_ms)
+        if filters is not None:
+            self._restore_filters_on_play = False
+            self._filters_applied_to = session
+            if steady_effects and not self._effect_filter_acknowledged(response):
+                self._filters_applied_to = None
+                self._log_effect_filter_unavailable()
+                try:
+                    async with asyncio.timeout(0.6):
+                        await node.send(RequestMethod.PATCH, route, {"filters": filters})
+                    self._filters_applied_to = session
+                except (ClientError, OSError, NodeException, NodeNotAvailable, ValueError) as error:
+                    self._logger.warning("AUDIO_EFFECT_RESTORE_FAILED id=%s version=%s component=player error=%s",
+                                         reference, RELEASE, type(error).__name__)
+        if transition:
+            if "volume" in request:
+                self._volume_applied_to = session
+                transition.played(request["volume"])
+            else:
+                transition.schedule()
+        sync_cadence(self._node)
+        await self._send_track_update(position=position)
+        return True
+
+    @staticmethod
+    def _track_exception_category(exception):
+        if exception.get("message") == CONTENT_UNAVAILABLE:
+            return "source_unavailable"
+        cause = exception.get("cause")
+        cause_class = cause.partition(":")[0] if isinstance(cause, str) else ""
+        return TRACK_EXCEPTION_CAUSES.get(cause_class, "unknown")
+
     def _log_track_event(self, reason, data, *, exception=None):
         track = data.get("track") or {}
         info = track.get("info") or {}
@@ -633,11 +791,7 @@ class Player(VoiceProtocol):
                 early_end = expected_end - position >= EARLY_END_MARGIN_MS
         if exception is not None:
             severity = exception.get("severity")
-            cause = exception.get("cause")
-            cause_class = cause.partition(":")[0] if isinstance(cause, str) else ""
-            category = TRACK_EXCEPTION_CAUSES.get(cause_class, "unknown")
-            if exception.get("message") == CONTENT_UNAVAILABLE:
-                category = "source_unavailable"
+            category = self._track_exception_category(exception)
 
         if reason not in ("finished", "stopped", "replaced", "loadFailed", "cleanup", "stuck", "exception"):
             reason = "unknown"
@@ -1070,8 +1224,10 @@ class Player(VoiceProtocol):
             elif "filters" in data:
                 self._filters_applied_to = applied_to
         source = track.source if track.source in AUDIO_REPORT_SOURCES else "other"
-        self._logger.info("AUDIO_PLAYBACK_START version=%s component=player playback=%s source=%s live=%s volume=%s restored=%s",
-                          RELEASE, playback, source, track.is_stream, self.volume, restore_state)
+        self._logger.info("AUDIO_PLAYBACK_START version=%s component=player playback=%s source=%s live=%s volume=%s restored=%s "
+                          "transition_enabled=%s transition_ms=%s",
+                          RELEASE, playback, source, track.is_stream, self.volume, restore_state,
+                          transition.enabled if transition else None, round(transition.duration * 1000) if transition else None)
         if restore_state:
             await self._send_track_update(position=start_position)
         if self._node.yt_ratelimit:
@@ -1279,6 +1435,10 @@ class Player(VoiceProtocol):
                 self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been added {len(tracks)} tracks into the queue.")
                 return len(tracks) if is_list else position
 
+    def _wake_transition(self):
+        if transition := getattr(self, "_dj_transition", None):
+            transition.schedule()
+
     async def remove_track(self, index: int, index2: int = None, remove_target: Member = None,
                            requester: Member = None, *, expected_track_id: Optional[str] = None) -> Dict[int, Track]:
         """Removes one or more tracks from the queue."""
@@ -1286,6 +1446,7 @@ class Player(VoiceProtocol):
             removed_tracks = self.queue.remove(index, index2, remove_target, expected_track_id=expected_track_id)
         if removed_tracks:
             self._invalidate_recommendations()
+            self._wake_transition()
         if removed_tracks and self.is_ipc_connected:
             await self.send_ws({
                 "op": "removeTrack",
@@ -1310,12 +1471,14 @@ class Player(VoiceProtocol):
                 raise TrackInvalidPosition("Seek position must be between 0 and the track length")
 
             position = int(position)
+            self._interrupt_source_recovery()
             transition = getattr(self, "_dj_transition", None)
             if transition and transition.remote:
                 await transition.cancel()
                 if self._current is not track:
                     return self.position
             await self.send(method=RequestMethod.PATCH, data={"position": position})
+            self._interrupt_source_recovery()
             self._invalidate_recommendations()
             if self._current is not track:
                 return self.position
@@ -1335,10 +1498,12 @@ class Player(VoiceProtocol):
         """Sets the pause state of the currently playing track."""
 
         async with self._play_lock:
+            self._interrupt_source_recovery()
             transition = getattr(self, "_dj_transition", None)
             if pause and transition and transition.remote:
                 await transition.cancel()
             response = await self._send_playback_control("pause", "user" if requester is not None else "automatic", {"paused": pause})
+            self._interrupt_source_recovery()
             state = response.get("state") if isinstance(response, dict) else None
             confirmed_position = state.get("position") if isinstance(state, dict) else None
             position = confirmed_position if type(confirmed_position) is int and confirmed_position >= 0 else self.position
@@ -1399,6 +1564,8 @@ class Player(VoiceProtocol):
                 raise VoicelinkException(self.get_msg('player.controls.shuffle.error'))
             shuffle(replacement)
             self.queue.replace(queue_type, replacement)
+            if queue_type == "queue":
+                self._wake_transition()
         self.shuffle_votes.clear()
         if self.is_ipc_connected:
             await self.send_ws({
@@ -1413,6 +1580,7 @@ class Player(VoiceProtocol):
         """Swaps two tracks in the queue at the specified indices."""
         async with self._play_lock:
             track1, track2 = self.queue.swap(index1, index2)
+            self._wake_transition()
         if self.is_ipc_connected:
             await self.send_ws({
                 "op": "swapTrack",
@@ -1425,6 +1593,7 @@ class Player(VoiceProtocol):
         """Moves a track from its current position to a new position in the queue."""
         async with self._play_lock:
             moved_track = self.queue.move(index, new_index)
+            self._wake_transition()
 
         if self.is_ipc_connected:
             await self.send_ws({"op": "moveTrack", "movedTrack": {"index": index, "trackId": moved_track.track_id}, "newIndex": new_index}, requester)
@@ -1641,6 +1810,7 @@ class Player(VoiceProtocol):
                 self.queue.history_clear(self.is_playing)
             elif queue_type == "queue":
                 self.queue.clear()
+                self._wake_transition()
         self._invalidate_recommendations()
 
         if self.is_ipc_connected:

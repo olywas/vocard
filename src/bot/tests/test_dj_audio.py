@@ -7,10 +7,13 @@ from unittest.mock import AsyncMock, patch
 from voicelink import NodePool, Player, Timescale, Track
 from voicelink.exceptions import NodeException, VoicelinkException
 from voicelink.ipc.methods import initPlayer, updateFilter, updatePosition
+from voicelink.dj_transition import DjTransition
+from voicelink.mongodb import MongoDBHandler
 
 
 class DjAudioTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.save_settings = self.enterContext(patch.object(MongoDBHandler, "update_settings", return_value=True))
         self.patches = []
         self.pending = []
         self.next_started = asyncio.Event()
@@ -92,6 +95,37 @@ class DjAudioTests(unittest.IsolatedAsyncioTestCase):
 
     def fade_volumes(self):
         return [data["volume"] for data in self.patches if data.keys() == {"volume"}]
+
+    async def test_auto_transition_survives_a_new_player_and_explicit_disable(self):
+        persisted = {}
+        async def save(guild_id, updates):
+            self.assertEqual(guild_id, self.player.guild.id)
+            self.assertFalse(self.player._play_lock.locked())
+            persisted.update(updates["$set"])
+            return True
+
+        self.save_settings.side_effect = save
+        for enabled in (True, False):
+            self.assertIsNone(await self.change(type="transition", enabled=enabled, duration=9.57))
+            fresh = DjTransition(SimpleNamespace(settings=persisted.copy()))
+            self.assertEqual((fresh.enabled, fresh.duration, fresh.phase), (enabled, 9.57, None))
+            self.assertEqual(self.player.settings["dj_transition"], persisted["dj_transition"])
+            self.assertIsNone(await self.change(type="transition", enabled=enabled, duration=9.57))
+        self.assertEqual(self.save_settings.await_count, 2)
+
+    async def test_transition_write_failure_never_confirms_or_arms_a_fade(self):
+        self.save_settings.side_effect = ConnectionError("private connection details")
+        result = await self.change(type="transition", enabled=True, duration=3)
+        self.assertIn("DJ_TRANSITION_SAVE_FAILED", result["msg"])
+        self.assertNotIn("private", result["msg"])
+        self.assertFalse(self.player._dj_transition.enabled)
+        self.assertNotIn("dj_transition", self.player.settings)
+
+    async def test_transition_settings_are_validated_as_a_pair(self):
+        for value in (None, [], {"enabled": "true", "duration": 8}, {"enabled": True, "duration": True},
+                      *({"enabled": True, "duration": d} for d in (0, 0.99, 12.01, float("nan"), 4.126))):
+            effect = DjTransition(SimpleNamespace(settings={"dj_transition": value}))
+            self.assertEqual((effect.enabled, effect.duration), (False, 4))
 
     async def wait_for_volume(self, first, last):
         async with asyncio.timeout(2):

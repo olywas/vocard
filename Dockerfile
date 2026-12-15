@@ -53,8 +53,10 @@ FROM soundcloud AS patched
 COPY --from=pacer-build /build/vocard-udp /opt/Lavalink/vocard-udp
 COPY docker/udp/*.java udp/
 RUN javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d BOOT-INF/classes udp/VocardSender.java && \
-    javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d check udp/SenderCheck.java telemetry/tests/AudioTelemetryCheck.java && \
+    javac --release 17 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d check udp/SenderCheck.java telemetry/tests/*.java && \
     java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' vocard.telemetry.AudioTelemetryCheck && \
+    java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' vocard.telemetry.KoeSilenceCheck && \
+    java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' vocard.telemetry.LavaplayerSeekCheck && \
     java -ea -cp 'check:BOOT-INF/classes:BOOT-INF/lib/*' vocard.udp.SenderCheck
 COPY --from=opus-build /build/libvocard-opus.so /opt/Lavalink/libvocard-opus.so
 COPY docker/opus/*.java opus/

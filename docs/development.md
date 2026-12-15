@@ -97,6 +97,10 @@ Brak procesu, zamknięty potok, trzy kolejne błędy wysyłki lub zanik potwierd
 
 W JSONL `pacer_active` wskazuje okno z aktywnością potwierdzeń, `pacer_sent` i `pacer_send_errors` podają lokalne wyniki wysyłki odczytane w tym oknie, a `pacer_fallbacks` zlicza przełączenia. Po postoju JVM potwierdzenia mogą pojawić się w kolejnym oknie. Nie interpretuj ich czasu jako czasu wysyłki ani potwierdzenia odsłuchu.
 
+Koe po pustym odczycie w trakcie transmisji zwykle wstawia pięć ramek ciszy. Przy ciągłym odtwarzaniu tego samego utworu, odczycie krótszym niż 20 ms i zapasie co najmniej ośmiu pakietów w nadajniku ponawiamy odczyt przy kolejnym wywołaniu bez przesuwania zegara RTP. Pauza, zatrzymanie i mały zapas zachowują domyślne działanie Koe. W `AUDIO_LIVE` pole `koe_deferred_misses` liczy odroczone odczyty, a `koe_silence_frames` wygenerowane ramki ciszy. Żaden z tych liczników nie mierzy strat u słuchacza.
+
+Pole `dj_transition` w ustawieniach serwera Discord przechowuje stan i czas automatycznego przejścia. Samo włączenie tej opcji nie uruchamia wyciszenia bez kolejnego utworu. Gdy po błędzie źródła YouTube odtwarzanie kończy się co najmniej 10 s przed planowanym końcem, bot może raz wznowić przewijalne nagranie od ostatniej zgłoszonej pozycji. Zdarzenie `AUDIO_SOURCE_RECOVERY` zawiera wynik próby. Do powiązania go z wcześniejszym wyjątkiem i końcem utworu służy pole `playback`.
+
 Testy procesu w Linuksie wykonaj z katalogu repozytorium. Testy integracji Java i przełączenia na Koe wykonuje także budowa obrazu.
 
 ```sh

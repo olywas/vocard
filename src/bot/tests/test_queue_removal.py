@@ -78,4 +78,5 @@ class QueueRemovalTests(unittest.IsolatedAsyncioTestCase):
             _invalidate_recommendations=Mock(), is_ipc_connected=True, send_ws=AsyncMock(),
         )
         player.remove_track = MethodType(Player.remove_track, player)
+        player._wake_transition = MethodType(Player._wake_transition, player)
         return player

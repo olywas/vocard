@@ -79,6 +79,9 @@ public final class VocardCrossfadeCheck {
             adoptIncomingEnd(test);
         }
         try (var test = new Harness(source)) {
+            adoptedFinalTrackFinishesNaturally(test);
+        }
+        try (var test = new Harness(source)) {
             incomingContinuesWithoutOutgoing(test);
         }
         try (var test = new Harness(source)) {
@@ -86,6 +89,9 @@ public final class VocardCrossfadeCheck {
         }
         try (var test = new Harness(source)) {
             outgoingRecoversAfterIncomingTimesOut(test);
+        }
+        try (var test = new Harness(source)) {
+            cancellationDoesNotLoseTailWhileWaitingForAdoption(test);
         }
         try (var test = new Harness(source)) {
             shortenToOutgoing(test);
@@ -371,6 +377,22 @@ public final class VocardCrossfadeCheck {
             "B did not emit exactly one end event after adoption");
     }
 
+    private static void adoptedFinalTrackFinishesNaturally(Harness test) throws Exception {
+        test.start("a");
+        test.begin("barely-b", 1000);
+        for (int i = 0; i < 50; i++) {
+            test.provide();
+        }
+        test.player.startTrack(test.track("barely-b", "B"), false);
+        for (int i = 50; i < 52; i++) {
+            test.provide();
+            require(test.frame.getTimecode() == 20L * i, "Adoption skipped the tail of the final track");
+        }
+        test.awaitEnd();
+        require(test.ends.equals(List.of(AudioTrackEndReason.REPLACED, AudioTrackEndReason.FINISHED)),
+            "The final track did not end exactly once");
+    }
+
     private static void shortenToOutgoing(Harness test) throws Exception {
         AudioTrack outgoing = test.start("tempo-a");
         require(test.post("b", 1000, "A", LOCAL, 5.1).getStatusCode().value() == 400, "Accepted invalid tempo");
@@ -475,6 +497,27 @@ public final class VocardCrossfadeCheck {
             require(decoder.level(FIRST) > 10500 && decoder.level(SECOND) < 500,
                 "The outgoing track did not recover to full level after the timeout");
         }
+    }
+
+    private static void cancellationDoesNotLoseTailWhileWaitingForAdoption(Harness test) throws Exception {
+        AudioTrack outgoing = test.start("tempo-a");
+        test.begin("timeout-b", 1000);
+        for (int i = 0; i < 50; i++) {
+            test.provide();
+        }
+        require(phase(test.status()).equals("complete"), "The fixture did not reach the handoff");
+        long before = outgoing.getPosition();
+        for (int i = 0; i < 5; i++) {
+            require(!test.player.provide(test.frame), "B unexpectedly provided audio during the handoff gap");
+        }
+        require(test.delete("A").getStatusCode().value() == 204, "Cancellation failed");
+        require(test.player.getPlayingTrack() == outgoing, "The canceled successor replaced A");
+        for (long position = before + 20; position <= 1180; position += 20) {
+            test.provide();
+            require(test.frame.getTimecode() == position, "The mixer discarded A's tail while B had no audio");
+        }
+        test.awaitEnd();
+        require(test.ends.equals(List.of(AudioTrackEndReason.FINISHED)), "A did not finish once after cancellation");
     }
 
     private static void waitForSeekBeforeMixing(Harness test) throws Exception {
@@ -595,6 +638,15 @@ public final class VocardCrossfadeCheck {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
             while (!player.provide(frame)) {
                 require(System.nanoTime() < deadline, "Timed out waiting for an audio packet");
+                Thread.sleep(2);
+            }
+        }
+
+        void awaitEnd() throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (player.getPlayingTrack() != null) {
+                require(!player.provide(frame), "The last track replayed audio past its end");
+                require(System.nanoTime() < deadline, "The final track did not finish");
                 Thread.sleep(2);
             }
         }

@@ -156,12 +156,6 @@ msgstr "Otwórz plik MP3"
 msgid "Search on YouTube"
 msgstr "Wyszukaj w YouTube"
 
-msgid "Copy artist and title"
-msgstr "Skopiuj wykonawcę i tytuł"
-
-msgid "Artist and title copied to clipboard"
-msgstr "Skopiowano wykonawcę i tytuł"
-
 msgid "Could not copy to the clipboard. Check browser permissions and try again."
 msgstr "Nie udało się skopiować do schowka. Sprawdź uprawnienia przeglądarki i spróbuj ponownie."
 
@@ -1249,6 +1243,9 @@ msgstr "Nadmiar ramek"
 msgid "Track event"
 msgstr "Zdarzenie utworu"
 
+msgid "Resuming interrupted track"
+msgstr "Wznowienie przerwanego utworu"
+
 msgid "UDP transmission gap"
 msgstr "Przerwa w wysyłce UDP"
 
@@ -1743,6 +1740,9 @@ msgstr "DJ_MIXER_INVALID ({0}) · Sprawdź ustawienia korektora, tempa i tonacji
 msgid "DJ_TRANSITION_INVALID ({0}): choose a transition duration between 1 and 12 seconds."
 msgstr "DJ_TRANSITION_INVALID ({0}) · Wybierz czas przejścia od 1 do 12 sekund."
 
+msgid "DJ_TRANSITION_SAVE_FAILED ({0}): could not confirm the database save. Check the transition settings and try again."
+msgstr "DJ_TRANSITION_SAVE_FAILED ({0}) · Nie udało się potwierdzić zapisu w bazie. Sprawdź ustawienia przejścia i spróbuj ponownie."
+
 msgid "DJ_TRANSITION_UNAVAILABLE ({0}): play a song and queue another finite track before starting a transition."
 msgstr "DJ_TRANSITION_UNAVAILABLE ({0}) · Włącz utwór i dodaj następny o znanym czasie trwania do kolejki, aby rozpocząć przejście."
 
@@ -1874,6 +1874,15 @@ msgstr "Pakiety przyjęte do kolejki"
 
 msgid "Packets rejected"
 msgstr "Odrzucone pakiety"
+
+msgid "Empty reads and silence"
+msgstr "Puste odczyty i cisza"
+
+msgid "Deferred reads"
+msgstr "Odroczone odczyty"
+
+msgid "Silence frames inserted by Koe"
+msgstr "Ramki ciszy wstawione przez Koe"
 
 msgid "Gateway ping tracks bot commands. Voice ping tracks the voice connection. Neither measures when a listener hears the sound."
 msgstr "Ping bramy dotyczy połączenia sterującego bota, a ping głosu dotyczy serwera głosowego. Żaden nie mierzy czasu do usłyszenia dźwięku."

@@ -107,6 +107,10 @@
                         ("koe_udp_packets_queued", _('Packets queued'), 1, false),
                         ("koe_udp_queue_rejected", _('Packets rejected'), 1, false)
                     ]) }}
+                    {{ audio_chart("sender-silence", _('Empty reads and silence'), "", [
+                        ("koe_deferred_misses", _('Deferred reads'), 1, false),
+                        ("koe_silence_frames", _('Silence frames inserted by Koe'), 1, false)
+                    ]) }}
                     {{ audio_chart("voice-age", _('Voice connection reports'), "ms", [
                         ("voice_age_ms", _('Time since the last Lavalink ping report'), 1, false)
                     ]) }}
@@ -167,6 +171,7 @@
         AUDIO_AUTOPLAY_QUEUE_FAILED: {{ _('Could not queue autoplay suggestions') | tojson }},
         AUDIO_RADIO_METADATA_FAILED: {{ _('Radio song information unavailable. Playback continues. Retrying automatically.') | tojson }},
         AUDIO_TRACK_EVENT: {{ _('Track event') | tojson }},
+        AUDIO_SOURCE_RECOVERY: {{ _('Resuming interrupted track') | tojson }},
         AUDIO_UDP_GAP: {{ _('UDP transmission gap') | tojson }},
         AUDIO_JVM_PAUSE: {{ _('Java pause') | tojson }},
         AUDIO_CONTROL: {{ _('Playback control') | tojson }},

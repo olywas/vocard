@@ -1,5 +1,27 @@
 # Release notes / Zmiany w tym forku
 
+## 1.4.3 · 2026-12-16
+
+### English
+
+- Seeking no longer restarts a Nightcore fade that has already finished. A fade still in progress keeps its position, including when you seek near the end of a buffered track.
+- When a music frame is briefly unavailable and the sender still has enough audio queued, it retries before inserting silence. Audio diagnostics now chart deferred reads and silence frames separately.
+- Automatic transitions remember the on/off setting and duration for each Discord server. The last track keeps playing when there is no next track or the next track is removed.
+- If a seekable YouTube track ends at least 10 seconds early after a source error, Vocard can retry once from the last reported position. The audio report records the result.
+- Removed duplicate copy and open buttons from the dashboard. Linked titles and the original Copy link menu item remain available.
+
+Keep your current TrueNAS YAML and data. Pull `ghcr.io/olywas/vocard:latest` and recreate both services together if you use the split setup.
+
+### Polski
+
+- Przewijanie nie włącza ponownie wygaszonego Nightcore. Trwająca zmiana efektu zachowuje swój postęp, również przy przewijaniu końcówki utworu.
+- Gdy na chwilę brakuje ramki muzyki, a nadajnik ma wystarczający zapas dźwięku, ponawia odczyt przed wstawieniem ciszy. W diagnostyce osobno widać odroczone odczyty i wstawione ramki ciszy.
+- Bot zapamiętuje włączenie i czas przejścia dla każdego serwera Discord. Ostatni utwór gra dalej, gdy brakuje następnego lub ktoś usunie go z kolejki.
+- Jeśli po błędzie źródła przewijalny utwór z YouTube zakończy się co najmniej 10 sekund za wcześnie, bot może raz wznowić go od ostatniej zgłoszonej pozycji. Wynik próby trafia do raportu audio.
+- Z panelu zniknęły powielone przyciski kopiowania i otwierania utworów. Nadal można klikać tytuły i korzystać z opcji „Kopiuj link” w menu.
+
+Zachowaj dotychczasowy YAML i dane na TrueNAS. Pobierz `ghcr.io/olywas/vocard:latest`. Jeśli korzystasz z dwóch usług, odtwórz oba kontenery razem.
+
 ## 1.4.2 · 2026-12-15
 
 ### English

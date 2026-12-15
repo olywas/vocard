@@ -390,11 +390,26 @@ test("the visible range and freshness use Java measurement time", async () => {
     assert.equal(ui.output.textContent, "— · max 33\u00a0ms")
 })
 
+test("Koe retry and silence counters follow the engine clock and stay absent in older reports", async () => {
+    const ui = panelFixture(true, {fields: ["koe_deferred_misses", "koe_silence_frames"]})
+    ui.respond(200, {generated_at: row(11, "AUDIO_LIVE").time, events: [
+        row(9, "AUDIO_LIVE", {engine_age_ms: 1000}),
+        row(10, "AUDIO_LIVE", {engine_age_ms: 1000, koe_deferred_misses: 1, koe_silence_frames: 0}),
+        row(11, "AUDIO_LIVE", {engine_age_ms: 1000, koe_deferred_misses: 0, koe_silence_frames: 5}),
+    ]})
+    await ui.open()
+    const points = Array.from(ui.plots[0].data.datasets, series => Array.from(series.data, p => [p.x, p.y]))
+    assert.deepEqual(points, [
+        [[8000, null], [9000, 1], [10000, 0]],
+        [[8000, null], [9000, 0], [10000, 5]],
+    ])
+})
+
 test("sender charts map every measured Koe field once and explain both ping paths", () => {
     const html = fs.readFileSync("src/dashboard/templates/audio-diagnostics.html", "utf8")
     const fields = fs.readFileSync("src/bot/audio_live.py", "utf8").match(/'koe_\w+'/g)
     const details = html.split('id="audio-more"')[1].split('</details>')[0]
-    assert.equal(fields.length, 14)
+    assert.equal(fields.length, 16)
     for (const field of fields) assert.equal(details.split('"' + field.slice(1, -1) + '"').length, 2, field)
     assert.match(html, /Neither measures when a listener hears the sound/)
 })

@@ -1615,12 +1615,12 @@ class Player {
         const title = song?.title ?? station?.name ?? currentTrack?.title ?? "";
         const artist = song?.artist ?? (station ? "" : currentTrack?.author ?? "");
         const link = song ? radioSongLink(song) : originalTrackLink(currentTrack);
-        const titleMarkup = title && link ? trackLinkHtml(link, title) : escapeHtml(title);
+        const titleMarkup = trackTitleHtml(title, link);
         if (titleMarkup !== this.trackTitleMarkup) {
             this.trackTitleMarkup = titleMarkup;
             $("#now-playing-title").html(titleMarkup);
         }
-        const controllerTitleMarkup = song ? titleMarkup : escapeHtml(title);
+        const controllerTitleMarkup = song ? titleMarkup : trackTitleHtml(title, controllerTrackLink(currentTrack));
         if (controllerTitleMarkup !== this.controllerTitleMarkup) {
             this.controllerTitleMarkup = controllerTitleMarkup;
             $("#controller-title").html(controllerTitleMarkup).attr("title", title);
@@ -1640,11 +1640,6 @@ class Player {
         $("#controller-station").prop("hidden", !song);
         $("#now-playing-station").prop("hidden", !song);
         $("#now-playing-radio-status").prop("hidden", !error);
-        const controllerMarkup = controllerTrackLinkHtml(currentTrack);
-        if (controllerMarkup !== this.controllerTrackLinkMarkup) {
-            this.controllerTrackLinkMarkup = controllerMarkup;
-            $("#controller-track-actions").html(controllerMarkup);
-        }
 
         const recent = station && !this.isPaused && this.isPlaying() ? this.radioRecent : null;
         if (this.renderedRadioRecent === recent && this.renderedRadioSong === song) return;
@@ -1654,10 +1649,9 @@ class Player {
             !song || entry.stationId !== song.stationId || entry.artist !== song.artist || entry.title !== song.title);
         const history = previousSongs.map(song => `<div class="radio-recent-song">
             <div class="track-info">
-                ${trackLinkHtml(radioSongLink(song), song.title)}
+                ${trackTitleHtml(song.title, radioSongLink(song))}
                 <p class="description">${escapeHtml(song.artist)} · ${escapeHtml(song.station)}</p>
             </div>
-            ${trackActionsHtml(null, song, { includeLink: false })}
         </div>`).join("");
         if (history !== this.radioHistoryMarkup) {
             this.radioHistoryMarkup = history;

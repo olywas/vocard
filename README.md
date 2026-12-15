@@ -180,7 +180,7 @@ Jeśli przerywa, puść jeden utwór przez ponad dwie minuty bez pauzy i przewij
 python /opt/bot/audio_report.py | tail -n 40
 ```
 
-Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techniczne bez nagrań, tytułów, adresów strumieni, tokenów i identyfikatorów użytkowników. Dane są rotowane w katalogu tymczasowym kontenera. Na zdarzenia przeznaczono 2 MiB, na dzienniki Javy około 1 MiB, a na godzinę pomiarów 864 000 bajtów. Eksport z panelu zawiera też próbki `AUDIO_LIVE`. Wersja konsolowa domyślnie pokazuje tylko zdarzenia. Zapisz raport przed wymianą kontenera. Aby sprawdzić wersję, kliknij swój awatar i wybierz **Ustawienia → Wersja aplikacji**.
+Raport ma format JSON Lines i używa czasu UTC. Zawiera wybrane parametry techniczne bez nagrań, tytułów, adresów strumieni, tokenów i identyfikatorów użytkowników. Dane są rotowane w katalogu tymczasowym kontenera. Na zdarzenia przeznaczono 2 MiB, na dzienniki Javy około 1 MiB, a na bieżącą godzinę pomiarów 1 047 600 bajtów. Eksport z panelu zawiera też próbki `AUDIO_LIVE`. Wersja konsolowa domyślnie pokazuje tylko zdarzenia. Zapisz raport przed wymianą kontenera. Aby sprawdzić wersję, kliknij swój awatar i wybierz **Ustawienia → Wersja aplikacji**.
 
 **Jak odczytać spadek na wykresie**
 

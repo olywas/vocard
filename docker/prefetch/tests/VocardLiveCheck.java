@@ -34,6 +34,9 @@ public final class VocardLiveCheck {
         check(failures, "dry audio and seek", VocardLiveCheck::checkSeek);
         check(failures, "loud audio after seek", VocardLiveCheck::checkLoudSeek);
         check(failures, "seek during the DSP tail", VocardLiveCheck::checkSeekDuringTail);
+        check(failures, "completed Nightcore exit survives repeated seeks", () -> checkNightcoreSeek(false));
+        check(failures, "completed Nightcore entry survives repeated seeks", () -> checkNightcoreSeek(true));
+        check(failures, "Nightcore exit keeps its progress during a seek", VocardLiveCheck::checkNightcoreFadeProgress);
         for (var effect : Effect.values()) {
             check(failures, effect + " short tail", () -> checkDuration(effect, 0.8, 5));
             check(failures, effect + " 100 frames at 0.8", () -> checkDuration(effect, 0.8, 100));
@@ -166,6 +169,87 @@ public final class VocardLiveCheck {
         packet.clear().put(frame.getData()).flip();
         require(decoder.decode(packet, pcm) == DISCORD_PCM_S16_LE.chunkSampleCount,
             "Expected 20 ms of decoded audio");
+    }
+
+    private static PcmFilterFactory nightcoreTransition(boolean enabled) {
+        String dry = "{}";
+        String nightcore = "{\"timescale\":{\"speed\":1.25,\"pitch\":1.3,\"rate\":1}}";
+        var transition = Json.Default.parseToJsonElement("{\"durationMs\":2400,\"from\":" +
+            (enabled ? dry : nightcore) + ",\"to\":" + (enabled ? nightcore : dry) + "}");
+        var extension = new VocardFxExtension();
+        var continuity = new VocardFxContinuity();
+        return continuity.wrap((track, format, output) -> List.of(extension.build(transition, format, output)));
+    }
+
+    private static void checkNightcoreSeek(boolean enabled) throws Exception {
+        var decoder = new OpusDecoder(DISCORD_OPUS.sampleRate, 2);
+        var packet = ByteBuffer.allocateDirect(4096);
+        var pcm = ByteBuffer.allocateDirect(DISCORD_PCM_S16_LE.totalSampleCount() * Short.BYTES)
+            .order(ByteOrder.nativeOrder()).asShortBuffer();
+        int frameStep = enabled ? 25 : 20;
+        int targetPitch = enabled ? 520 : 400;
+        try (var fixture = new Fixture(nightcoreTransition(enabled), 1500, new AudioConfiguration())) {
+            fixture.feed(0, 250, false, VocardLiveCheck::loudTone);
+            long deadline = deadline();
+            AudioFrame frame;
+            do {
+                frame = fixture.next(deadline);
+                decodeOpus(decoder, packet, pcm, frame);
+            } while (frame.getTimecode() < 4_300);
+            fixture.awaitSource();
+
+            for (long seekTime : new long[]{24_000, 7_000}) {
+                fixture.buffer.setClearOnInsert();
+                fixture.feed(seekTime, 20, false, VocardLiveCheck::loudTone);
+                fixture.awaitSource();
+                deadline = deadline();
+                int crossings = 0;
+                short previous = 0;
+                for (int i = 0; i < 10; i++) {
+                    frame = fixture.next(deadline);
+                    decodeOpus(decoder, packet, pcm, frame);
+                    long expected = seekTime + i * frameStep;
+                    require(frame.getTimecode() == expected,
+                        "Seek restored the old tempo: expected " + expected + " ms, got " + frame.getTimecode());
+                    if (i < 2) continue;
+                    for (int sample = 0; sample < pcm.capacity(); sample += 2) {
+                        short value = pcm.get(sample);
+                        if (previous <= 0 && value > 0) crossings++;
+                        previous = value;
+                    }
+                }
+                double pitch = crossings / 0.16;
+                require(Math.abs(pitch - targetPitch) <= 16,
+                    "Seek restored the old pitch: expected " + targetPitch + " Hz, got " + pitch + " Hz");
+            }
+        } finally {
+            decoder.close();
+        }
+    }
+
+    private static void checkNightcoreFadeProgress() throws Exception {
+        try (var fixture = new Fixture(nightcoreTransition(false), 1500, new AudioConfiguration())) {
+            fixture.feed(0, 100, false, VocardLiveCheck::loudTone);
+            long deadline = deadline();
+            for (int i = 0; i < 55; i++) checkOpus(fixture.next(deadline));
+            fixture.awaitSource();
+
+            long seekTime = 20_000;
+            fixture.buffer.setClearOnInsert();
+            fixture.feed(seekTime, 20, false, VocardLiveCheck::loudTone);
+            fixture.awaitSource();
+            var first = fixture.next(deadline);
+            checkOpus(first);
+            require(first.getTimecode() == seekTime, "The first frame was not at the seek position");
+            AudioFrame frame = first;
+            for (int i = 0; i < 6; i++) {
+                frame = fixture.next(deadline);
+                checkOpus(frame);
+            }
+            long sourceAdvance = frame.getTimecode() - first.getTimecode();
+            require(sourceAdvance >= 124 && sourceAdvance <= 140,
+                "During the exit ramp, 120 ms of audio should still cover 124–140 ms of source, got " + sourceAdvance);
+        }
     }
 
 

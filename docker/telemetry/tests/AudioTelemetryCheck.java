@@ -4,7 +4,7 @@ import java.util.regex.Pattern;
 
 /** A published window aggregates pacer status updates and resets counters at rotation. */
 public final class AudioTelemetryCheck {
-    private static void counter(String json, String name, int expected) {
+    static void counter(String json, String name, int expected) {
         var field = Pattern.compile("\"" + name + "\"\\s*:\\s*(-?\\d+)").matcher(json);
         if (!field.find() || Integer.parseInt(field.group(1)) != expected) {
             throw new AssertionError(name + " expected " + expected + " in " + json);

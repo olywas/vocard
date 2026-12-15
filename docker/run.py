@@ -32,7 +32,7 @@ ROLE_SECRETS = {
 }
 AUDIO_ROLES = ("audio", "audio-compact")
 WEB_ROLES = ("web", "web-compact")
-RELEASE = "1.4.2"
+RELEASE = "1.4.3"
 PRIVATE_MODES = (0o600, 0o700)
 SPOTIFY = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
 RADIO = "VOCARD_RADIO_URLS"

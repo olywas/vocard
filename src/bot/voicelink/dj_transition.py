@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from .audio_sources import validate_track_source
 from .enums import LoopType, RequestMethod
+from .mongodb import MongoDBHandler
 from .radio import playback_id
 
 RELEASE = os.getenv("VOCARD_RELEASE", "dev")
@@ -23,11 +24,24 @@ TRANSITION_FAILED = (
 )
 
 
+class TransitionSaveError(Exception):
+    """The guild's automatic transition preference could not be confirmed."""
+
+
+def valid_transition(enabled, duration):
+    return (type(enabled) is bool and type(duration) in (float, int)
+            and 1 <= duration <= 12 and round(duration, 2) == duration)
+
+
 class DjTransition:
     def __init__(self, player):
         self.player = player
         self.enabled = False
         self.duration = 4
+        preference = (getattr(player, "settings", None) or {}).get("dj_transition")
+        if isinstance(preference, dict) and valid_transition(preference.get("enabled"), preference.get("duration")):
+            self.enabled, self.duration = preference["enabled"], preference["duration"]
+        self._settings_lock = asyncio.Lock()
         self.phase = None
         self.target = None
         self.factor = 1.0
@@ -140,15 +154,28 @@ class DjTransition:
             await self.player.send_filter_state("transitionNow")
 
     async def configure(self, enabled, duration, requester, reply):
-        async with self.player._play_lock:
-            if self.enabled == enabled and self.duration == duration:
-                await self.player.send_filter_state("transition", requester, reply=reply)
-                return
-            await self.cancel(notify=False)
-            self.enabled, self.duration = enabled, duration
-            self.attempted_playback = None
-            self.auto_targets.clear()
-            self.schedule()
+        # Serialize DJ edits without holding up playback or a TrackEnd during database I/O.
+        async with self._settings_lock:
+            if self.enabled != enabled or self.duration != duration:
+                preference = {"enabled": enabled, "duration": duration}
+                guild_id = self.player.guild.id
+                try:
+                    async with asyncio.timeout(3):
+                        changed = await MongoDBHandler.update_settings(guild_id, {"$set": {"dj_transition": preference}})
+                        if not changed:
+                            # modified_count is also zero for a duplicate write.
+                            saved = await MongoDBHandler.get_settings(guild_id, force_refresh=True)
+                            if saved.get("dj_transition") != preference:
+                                raise TransitionSaveError()
+                except (ConnectionError, TimeoutError) as error:
+                    raise TransitionSaveError() from error
+                async with self.player._play_lock:
+                    await self.cancel(notify=False)
+                    self.player.settings["dj_transition"] = preference
+                    self.enabled, self.duration = enabled, duration
+                    self.attempted_playback = None
+                    self.auto_targets.clear()
+                    self.schedule()
             await self.player.send_filter_state("transition", requester, reply=reply)
 
     async def start(self, requester, reply, *, playback_id):
@@ -261,11 +288,7 @@ class DjTransition:
                     if self.crossfade:
                         self.auto_targets.append(target)
                     return True
-            try:
-                async with asyncio.timeout(min(delay, 30)):
-                    await self.wake.wait()
-            except TimeoutError:
-                pass
+            await self._wait_for_wake(min(delay, 30))
 
     async def _ramp(self, duration, *, fade_in):
         clock = asyncio.get_running_loop().time
@@ -278,11 +301,34 @@ class DjTransition:
                         return False
                 elif self._candidate() is not self.target:
                     return False
+                self.wake.clear()
                 progress = min(1.0, (clock() - start) / duration)
                 await self._set_volume(progress if fade_in else 1.0 - progress)
                 if progress == 1:
                     return True
-            await asyncio.sleep(min(interval, max(0, duration - (clock() - start))))
+            delay = min(interval, max(0, duration - (clock() - start)))
+            if fade_in:
+                await asyncio.sleep(delay)
+            else:
+                await self._wait_for_wake(delay)
+
+    async def _wait_for_wake(self, delay):
+        try:
+            async with asyncio.timeout(delay):
+                await self.wake.wait()
+        except TimeoutError:
+            pass
+
+    async def _wait_for_legacy_end(self):
+        # A fade can reach zero before Lavalink reports its natural end. A
+        # queue edit during that window still has to restore the current track.
+        async with asyncio.timeout(HANDOFF_TIMEOUT):
+            while True:
+                async with self.player._play_lock:
+                    if self._candidate() is not self.target:
+                        return
+                    self.wake.clear()
+                await self.wake.wait()
 
     async def _announced_ramp(self, duration, *, fade_in):
         # Share the audio clock with the graph without holding the playback lock for IPC.
@@ -317,6 +363,7 @@ class DjTransition:
                 encoded = await playback_id(remote[0], target)
             while True:
                 async with player._play_lock:
+                    self.wake.clear()
                     if not self._same_session(remote) or player._playback_id != remote[2]:
                         return
                     if self._candidate() is not target:
@@ -385,7 +432,7 @@ class DjTransition:
                             next_clock = now + CROSSFADE_CLOCK_INTERVAL
                     elif phase != "preparing" or self.phase != "preparing":
                         raise ValueError("Invalid Lavalink crossfade phase")
-                await asyncio.sleep(CROSSFADE_POLL_INTERVAL)
+                await self._wait_for_wake(CROSSFADE_POLL_INTERVAL)
             await player._publish_track_update(target, transition_completed=True)
         finally:
             if notice:
@@ -414,6 +461,9 @@ class DjTransition:
                         self.phase = "handoff"
                         async with asyncio.timeout(2):
                             await player._stop_locked("transition", origin="user")
+                else:
+                    await self._wait_for_legacy_end()
+                    return
             if phase == "in":
                 await self._announced_ramp(self.half_duration, fade_in=True)
             else:

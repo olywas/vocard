@@ -2,14 +2,14 @@ const AUDIO_REPORT_URL = "/api/audio-report"
 const AUDIO_HISTORY_MS = 60 * 60 * 1000
 const AUDIO_LIVE_GAP_MS = 1500
 const AUDIO_LIVE_STALE_MS = 2500
-// RATES, ENGINE and SENDER in audio_live.py are collected by the audio engine.
+// Align engine measurements with the Java window, including Koe counters from the pacer record.
 const AUDIO_ENGINE_FIELDS = new Set([
     "opus_fps", "opus_bps", "source_bps", "encode_fps", "encode_ms", "passthrough_fps",
     "buffer_ms", "frame_misses", "max_gap_ms", "peak_opus_encode_ms", "active_players", "voice_players", "interval_ms",
     "koe_poll_ticks", "koe_queue_full_ticks", "koe_transport_blocked_ticks", "koe_dave_blocked_ticks",
     "koe_udp_packets_queued", "koe_udp_queue_rejected", "koe_poll_gap_ms", "koe_poll_to_provide_ms",
     "koe_provide_ms", "koe_write_ms", "koe_ready_to_queue_ms", "koe_ready_to_next_poll_ms",
-    "koe_queue_remaining_min", "koe_queue_remaining_max"
+    "koe_queue_remaining_min", "koe_queue_remaining_max", "koe_deferred_misses", "koe_silence_frames"
 ])
 const AUDIO_EVENT_MS_FIELDS = {
     AUDIO_UDP_GAP: "gap_ms",

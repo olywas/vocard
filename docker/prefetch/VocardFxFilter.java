@@ -89,17 +89,18 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
         this.untilNextUpdate = timescaleStep;
     }
 
-    private void initialize(Map<List<FixedEffect>, FixedChain> chains) {
+    private void initialize(Map<List<FixedEffect>, FixedChain> chains, boolean keepNativeTimescale) {
         rampFrames = Math.max(from.speed() == to.timescale().speed() ? 0 : speedFrames,
             Math.max(from.pitch() == to.timescale().pitch() ? 0 : pitchFrames,
                 from.rate() == to.timescale().rate() ? 0 : rateFrames));
-        if (timescale == null && linked == null && from.equals(Timescale.IDENTITY) && to.timescale().equals(Timescale.IDENTITY)) {
+        if (!keepNativeTimescale && timescale == null && linked == null &&
+            from.equals(Timescale.IDENTITY) && to.timescale().equals(Timescale.IDENTITY)) {
             beforeTimescale = new FixedCrossfade(fromMix, to.fixed(), durationFrames, format, downstream, chains);
         } else {
             // Lavalink applies karaoke after timescale and the other fixed effects before it.
             afterTimescale = new FixedCrossfade(selectStages(fromMix, true), selectEffects(to.fixed(), true),
                 durationFrames, format, downstream, chains);
-            if (useLinkedRate()) {
+            if (!keepNativeTimescale && useLinkedRate()) {
                 if (linked == null) linked = new VocardVarispeed(format.channelCount);
                 linked.route(afterTimescale);
             } else {
@@ -109,11 +110,27 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
                 }
                 timescaleSink.target = afterTimescale;
             }
-            applyTimescale();
+            applyTimescale(true);
             flushInput = new float[format.channelCount][1];
             beforeTimescale = new FixedCrossfade(selectStages(fromMix, false), selectEffects(to.fixed(), false),
                 durationFrames, format, linked != null ? linked : timescale, chains);
         }
+    }
+
+    void resumeAfterSeek(VocardFxFilter prior) {
+        if (prior.beforeTimescale == null) return;
+        // The same transition keeps its PCM progress. Its delay lines and converters start empty.
+        from = prior.from;
+        fromMix = prior.fromMix;
+        durationFrames = prior.durationFrames;
+        speedFrames = prior.speedFrames;
+        pitchFrames = prior.pitchFrames;
+        rateFrames = prior.rateFrames;
+        untilNextUpdate = prior.untilNextUpdate;
+        elapsed = prior.elapsed;
+        initialize(new LinkedHashMap<>(), prior.timescale != null);
+        beforeTimescale.advanceTo(prior.beforeTimescale.elapsed);
+        if (afterTimescale != null) afterTimescale.advanceTo(prior.afterTimescale.elapsed);
     }
 
     void continueAfter(VocardFxFilter prior) {
@@ -160,7 +177,7 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
             prior.afterTimescale.takeChains(chains);
         }
         try {
-            initialize(chains);
+            initialize(chains, false);
         } finally {
             chains.values().forEach(FixedChain::close);
         }
@@ -203,7 +220,7 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
     @Override
     public void process(float[][] input, int offset, int length) throws InterruptedException {
         if (beforeTimescale == null) {
-            initialize(new LinkedHashMap<>());
+            initialize(new LinkedHashMap<>(), false);
         }
         double outputFramesPerInputFrame = outputFramesPerInputFrame();
         if (timescale != null || linked != null) {
@@ -221,7 +238,7 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
                 length -= block;
                 untilNextUpdate -= block;
                 if (untilNextUpdate == 0 || elapsed >= deadline) {
-                    applyTimescale();
+                    applyTimescale(false);
                     outputFramesPerInputFrame = outputFramesPerInputFrame();
                     untilNextUpdate = timescaleStep;
                 }
@@ -239,12 +256,12 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
         return 1 / playbackRate();
     }
 
-    private void applyTimescale() {
+    private void applyTimescale(boolean initial) {
         double speed = interpolate(from.speed(), to.timescale().speed(), blend(speedFrames));
         double pitch = interpolate(from.pitch(), to.timescale().pitch(), blend(pitchFrames));
         double rate = interpolate(from.rate(), to.timescale().rate(), blend(rateFrames));
         if (linked != null) {
-            linked.setSpeed(speed, elapsed == 0 || elapsed >= rampFrames ? 0 : timescaleStep);
+            linked.setSpeed(speed, initial || elapsed >= rampFrames ? 0 : timescaleStep);
             return;
         }
         if (timescale.getSpeed() != speed) {
@@ -421,15 +438,9 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
                 }
                 downstream.process(target.output, target.offset, block);
                 target.output = null;
-                elapsed = block == remaining ? durationFrames : elapsed + block * outputFramesPerInputFrame;
+                advanceTo(block == remaining ? durationFrames : elapsed + block * outputFramesPerInputFrame);
                 offset += block;
                 length -= block;
-                if (elapsed >= durationFrames) {
-                    closeSources();
-                    sources = null;
-                    scratch = null;
-                    sourceMix = null;
-                }
             }
 
             while (length > 0) {
@@ -439,6 +450,16 @@ final class VocardFxFilter implements FloatPcmAudioFilter {
                 target.output = null;
                 offset += block;
                 length -= block;
+            }
+        }
+
+        void advanceTo(double frame) {
+            elapsed = frame;
+            if (elapsed >= durationFrames) {
+                closeSources();
+                sources = null;
+                scratch = null;
+                sourceMix = null;
             }
         }
 

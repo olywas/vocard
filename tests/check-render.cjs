@@ -46,7 +46,7 @@ for (const ready of [true, false]) {
 test("the playback bar keeps one radio title, artist and station with the heart and no disclosure", () => {
     const controller = fs.readFileSync("src/dashboard/templates/controller.html", "utf8")
     const left = controller.match(/id="control-info">([\s\S]*?)<div class="center important">/)[1]
-    assert.doesNotMatch(left, /<details\b|<summary\b|expand_less/)
+    assert.doesNotMatch(left, /<details\b|<summary\b|expand_less|controller-track-actions/)
     for (const id of ["controller-title", "controller-description", "controller-station", "like-btn"]) {
         assert.equal(Array.from(left.matchAll(new RegExp(`id="${id}"`, "g"))).length, 1, id)
     }
@@ -68,13 +68,14 @@ const localeTexts = {
     ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
     repeatModes: { off: "Off" },
     removeTrack: "Removed {0} from the queue.",
+    copyLink: "Link copied to clipboard",
     queueRemoveChanged: "The queue changed before the track could be removed.",
     context: { queueTrackActions: "Track actions", removeFromQueue: "Remove from queue" },
     trackActions: {
         youtube: "Open on YouTube", spotify: "Open on Spotify", radioSearch: "Search on YouTube",
         youtubeMusic: "Open on YouTube Music", soundcloud: "Open on SoundCloud", mp3: "Open MP3 file",
         provider: "Open track on {0}",
-        copySong: "Copy artist and title", songCopied: "Artist and title copied", copyFailed: "Copy failed. Try again.",
+        copyFailed: "Copy failed. Try again.",
     },
     radio: { metadataFailed: "Radio song information unavailable. Playback continues. Retrying automatically." },
 }
@@ -107,7 +108,7 @@ const api = vm.runInNewContext(source + `
         copyableTrackUrl: typeof copyableTrackUrl === "function" ? copyableTrackUrl : null,
         receiveRadioMetadata: methods.radioMetadata,
         updateTrackDetails: Player.prototype.updateTrackDetails, removeTrackUpdate: methods.removeTrack, errorMessage: methods.errorMsg,
-        queueTrackMenuActions: typeof queueTrackMenuActions === "function" ? queueTrackMenuActions : null,
+        queueMenuItems,
         removeQueuedTrack: typeof removeQueuedTrack === "function" ? removeQueuedTrack : null })`, context)
 
 const youtubeSong = {
@@ -126,25 +127,18 @@ test("selectable playlist rows expose a stable Spotify ID alongside the encoded 
     assert.doesNotMatch(api.buildTrackRowHtml(1, spotifySong), /data-spotify-track-id/)
 })
 
-test("search, history and queue open the canonical provider address independently of playback", () => {
-    for (const [song, href] of [
-        [youtubeSong, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
-        [{ ...youtubeSong, source: "youtube_music" }, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
-        [spotifySong, "https://open.spotify.com/track/3n3Ppam7vgaVa1iaRUc9Lp"],
-    ]) {
+test("search results, recently played cards and queue history leave dedicated track actions out", () => {
+    for (const song of [youtubeSong, spotifySong, { ...track, source: "soundcloud" }]) {
         for (const html of [api.searchTrackRow(song), api.buildTrackCardHtml(song), api.buildQueueTrackHtml(song)]) {
-            assert.ok(html.includes(`href="${href}"`), html)
-            assert.match(html, /target="_blank" rel="noopener noreferrer"/)
-            assert.doesNotMatch(html, /example\.test\/redirect|\?si=/)
-            assert.match(html, /data-copy-song="O&#39;Connor &amp; Sons – R&amp;B &lt;Live&gt; &quot;Remix&quot;"/)
+            assert.match(html, /R&amp;B &lt;Live&gt; &quot;Remix&quot;/)
+            assert.doesNotMatch(html, /<a\b|track-actions|data-copy-song|open_in_new|content_copy/)
         }
-        const searchMarkup = api.searchTrackRow(song)
-        assert.match(searchMarkup, /<button[^>]+search-track-select[\s\S]*<\/button>[\s\S]*<a\b/,
-            "the original link and search selection must have separate keyboard controls")
+        assert.match(api.searchTrackRow(song), /<button[^>]+search-track-select/)
+        assert.match(api.buildQueueTrackHtml(song), /more_horiz/)
     }
 })
 
-test("upcoming tracks put link and copy in the menu beside an accessible trash button", () => {
+test("upcoming tracks keep their accessible trash button and regular menu actions", () => {
     const html = api.buildQueueTrackHtml(youtubeSong, { upcoming: true, canRemove: true })
     assert.doesNotMatch(html, /href=|track-actions|data-copy-song/)
     assert.match(html, /<button[^>]+queue-track-more[^>]+aria-label="Track actions · R&amp;B/)
@@ -152,21 +146,8 @@ test("upcoming tracks put link and copy in the menu beside an accessible trash b
     assert.ok(html.includes(">delete_outline</span>"))
     assert.match(api.buildQueueTrackHtml(youtubeSong, { upcoming: true }), /queue-track-remove[^>]+ disabled/)
     assert.doesNotMatch(api.buildQueueTrackHtml(youtubeSong), /queue-track-remove/)
-    assert.match(api.buildQueueTrackHtml(youtubeSong), /track-source-link/)
-})
-
-test("upcoming menu exposes the canonical link and exact copy action only when available", () => {
-    assert.ok(api.queueTrackMenuActions)
-    let actions = api.queueTrackMenuActions(youtubeSong)
-    assert.ok(actions.openTrack.includes('href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer"'))
-    assert.match(actions.openTrack, /Open on YouTube/)
-    assert.match(actions.copySong, /data-copy-song="O&#39;Connor &amp; Sons – R&amp;B &lt;Live&gt; &quot;Remix&quot;"/)
-    actions = api.queueTrackMenuActions({ source: "http", isStream: true, title: "Radio", uri: "https://example.test/stream?secret=1" })
-    assert.equal(actions.openTrack, "")
-    assert.equal(actions.copySong, "")
-    actions = api.queueTrackMenuActions({ ...track, source: "unknown" })
-    assert.equal(actions.openTrack, "")
-    assert.ok(actions.copySong)
+    assert.deepEqual(Array.from(api.queueMenuItems), ["copyLink", "skipTo", "moveTop", "moveEnd",
+        "removeTrack", "getRecommendation", "getLyrics", "playlistAddTrack"])
 })
 
 test("removing an upcoming duplicate uses its current position and blocks a second request before confirmation", () => {
@@ -294,17 +275,18 @@ test("clipboard confirms completed writes and reports rejected or unavailable ac
         writes.push(value)
         return new Promise(resolve => { finishWrite = resolve })
     } } }
-    assert.ok(api.copyTrackText, "clipboard handling is shared by track actions and the context menu")
-    const pending = api.copyTrackText(player, "Artist – Song", localeTexts.trackActions.songCopied)
+    assert.ok(api.copyTrackText)
+    const link = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    const pending = api.copyTrackText(player, link, localeTexts.copyLink)
     assert.deepEqual(notices, [])
-    assert.deepEqual(writes, ["Artist – Song"])
+    assert.deepEqual(writes, [link])
     finishWrite()
     await pending
-    assert.deepEqual(notices.shift(), ["success", "Artist and title copied"])
+    assert.deepEqual(notices.shift(), ["success", "Link copied to clipboard"])
     context.navigator.clipboard.writeText = () => Promise.reject(new Error("denied"))
-    await api.copyTrackText(player, "Artist – Song", localeTexts.trackActions.songCopied)
+    await api.copyTrackText(player, link, localeTexts.copyLink)
     context.navigator = {}
-    await api.copyTrackText(player, "Artist – Song", localeTexts.trackActions.songCopied)
+    await api.copyTrackText(player, link, localeTexts.copyLink)
     assert.equal(notices.length, 2)
     for (const [type, message] of notices) {
         assert.equal(type, "error")
@@ -337,31 +319,30 @@ function trackDetailsSelectors() {
     }
 }
 
-test("the playback bar exposes one recognizable link to the current track's original provider", () => {
+test("the playback bar links the title itself to the original provider", () => {
     const soundCloud = { ...track, source: "soundcloud", uri: "https://m.soundcloud.com/artist/song?utm_source=share#t=12" }
     const cases = [
-        [youtubeSong, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube", "youtube"],
-        [{ ...youtubeSong, source: "youtube_music" }, "https://music.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube Music", "youtube"],
-        [{ ...youtubeSong, uri: "https://music.youtube.com/watch?v=dQw4w9WgXcQ" }, "https://music.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube Music", "youtube"],
-        [spotifySong, "https://open.spotify.com/track/3n3Ppam7vgaVa1iaRUc9Lp", "Spotify", "spotify"],
-        [soundCloud, "https://soundcloud.com/artist/song", "SoundCloud", "soundcloud"],
+        [youtubeSong, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube"],
+        [{ ...youtubeSong, source: "youtube_music" }, "https://music.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube Music"],
+        [{ ...youtubeSong, uri: "https://music.youtube.com/watch?v=dQw4w9WgXcQ" }, "https://music.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube Music"],
+        [spotifySong, "https://open.spotify.com/track/3n3Ppam7vgaVa1iaRUc9Lp", "Spotify"],
+        [soundCloud, "https://soundcloud.com/artist/song", "SoundCloud"],
     ]
     const oldQuery = context.$
     const selector = trackDetailsSelectors()
     context.$ = selector
     try {
         const player = Object.create(api.Player.prototype)
-        for (const [currentTrack, href, provider, icon] of cases) {
+        for (const [currentTrack, href, provider] of cases) {
             player.currentTrack = currentTrack
             api.updateTrackDetails.call(player)
             assert.equal(selector("#controller-title").content, 'R&B <Live> "Remix"')
             assert.equal(selector("#controller-title").title, 'R&B <Live> "Remix"')
-            assert.doesNotMatch(selector("#controller-title").markup, /<a\b/)
-            const action = selector("#controller-track-actions").markup
+            assert.equal(selector("#controller-track-actions").markup, "")
+            const action = selector("#controller-title").markup
             assert.deepEqual(Array.from(action.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g), match => match[1]), [href])
-            assert.ok(action.includes(`aria-label="Open on ${provider}"`), action)
-            assert.ok(action.includes(`fa-${icon}" aria-hidden="true"`), action)
-            assert.ok(action.includes(`>${provider}</span>`), action)
+            assert.ok(action.includes(` · Open on ${provider}"`), action)
+            assert.match(action, />R&amp;B &lt;Live&gt; &quot;Remix&quot;<\/a>/)
             assert.match(action, /target="_blank" rel="noopener noreferrer"/)
             assert.doesNotMatch(action, /data-copy-song|<button/)
         }
@@ -461,10 +442,10 @@ test("the playback bar links a finite MP3 file on a public HTTPS host", () => {
         for (const source of [{ source: "mp3" }, { source: "http", isStream: false }]) {
             player.currentTrack = { ...track, ...source, uri }
             api.updateTrackDetails.call(player)
-            const action = selector("#controller-track-actions").markup
+            const action = selector("#controller-title").markup
             assert.deepEqual(Array.from(action.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g), match => match[1]), [uri])
-            assert.match(action, /aria-label="Open MP3 file"/)
-            assert.match(action, />MP3<\/span>/)
+            assert.match(action, / · Open MP3 file"/)
+            assert.match(action, />R&amp;B &lt;Live&gt; &quot;Remix&quot;<\/a>/)
         }
     } finally {
         context.$ = oldQuery
@@ -486,11 +467,10 @@ test("the playback bar links individual public Bandcamp, Vimeo and Niconico trac
         for (const [source, uri, canonical, provider] of cases) {
             player.currentTrack = { ...track, source, uri }
             api.updateTrackDetails.call(player)
-            const action = selector("#controller-track-actions").markup
+            const action = selector("#controller-title").markup
             assert.deepEqual(Array.from(action.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g), match => match[1]), [canonical])
-            assert.ok(action.includes(`aria-label="Open track on ${provider}"`), action)
-            assert.ok(action.includes(`>${provider}</span>`), action)
-            assert.doesNotMatch(selector("#controller-title").markup, /<a\b/)
+            assert.ok(action.includes(` · Open track on ${provider}"`), action)
+            assert.match(action, />R&amp;B &lt;Live&gt; &quot;Remix&quot;<\/a>/)
         }
     } finally {
         context.$ = oldQuery
@@ -538,7 +518,7 @@ test("the playback bar clears the link when the new track lacks a safe direct ad
         ]) {
             player.currentTrack = spotifySong
             api.updateTrackDetails.call(player)
-            assert.match(selector("#controller-track-actions").markup, /<a\b[^>]*open\.spotify\.com/)
+            assert.match(selector("#controller-title").markup, /<a\b[^>]*open\.spotify\.com/)
             player.currentTrack = currentTrack
             api.updateTrackDetails.call(player)
             assert.equal(selector("#controller-track-actions").markup, "")
@@ -585,7 +565,8 @@ test("live radio metadata updates both player views without reloading and expose
         assert.equal(selector("#controller-track-actions").markup, "")
         assert.equal(selector("#now-playing-track-actions").markup, "")
         assert.doesNotMatch(selector("#radio-recent-list").markup, /Song &lt;live&gt;/)
-        assert.match(selector("#radio-recent-list").markup, /data-copy-song="The A &amp; B – Previous"/)
+        assert.match(selector("#radio-recent-list").markup, /youtube\.com\/results\?search_query=The\+A\+%26\+B\+Previous[^>]*>Previous<\/a>/)
+        assert.doesNotMatch(selector("#radio-recent-list").markup, /data-copy-song|content_copy|track-actions/)
         assert.doesNotMatch(selector("#radio-recent-list").markup, /Invalid|data-id=|data-play-on-click|example\.test/)
         receive({ playbackId: "older", radioNow: null, radioRecent: [] })
         receive({ guildId: "123456789012345680", radioNow: null, radioRecent: [] })
@@ -632,7 +613,7 @@ test("live radio metadata updates both player views without reloading and expose
         assert.equal(selector("#radio-recent-section").hidden, true)
         assert.match(selector("#now-playing-title").markup, /open\.spotify\.com\/track\/3n3Ppam7vgaVa1iaRUc9Lp/)
         assert.equal(selector("#now-playing-track-actions").markup, "")
-        assert.match(selector("#controller-track-actions").markup, /open\.spotify\.com\/track\/3n3Ppam7vgaVa1iaRUc9Lp/)
+        assert.match(selector("#controller-title").markup, /open\.spotify\.com\/track\/3n3Ppam7vgaVa1iaRUc9Lp/)
 
         player.currentTrack = radio
         const longHistory = Array.from({ length: 14 }, (_, index) => ({ ...radioNow, title: `Title ${index + 1}` }))

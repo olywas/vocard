@@ -102,13 +102,12 @@ function dashboard(t, spotifyIdsByTrack = new Map()) {
         input.dispatchEvent(new Event("input"))
     }
     const enter = () => input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }))
-    const activateResult = ({ trackAction = false } = {}) => {
+    const activateResult = () => {
         const event = new Event("click", { cancelable: true })
         Object.defineProperty(event, "target", {
-            value: { closest: selector => selector === ".track-actions" ? trackAction || null : rows[0] },
+            value: { closest: selector => selector === ".track-row" ? rows[0] : null },
         })
         elements["search-result-tracks"].dispatchEvent(event)
-        return event
     }
     const document = Object.assign(new EventTarget(), {
             getElementById: id => {
@@ -132,7 +131,6 @@ function dashboard(t, spotifyIdsByTrack = new Map()) {
         performance: { now: () => Date.now() },
         localeTexts: {
             ipcRateLimited: "Too many requests in the dashboard. Try again in a few seconds.",
-            trackActions: { youtube: "Open on YouTube", copySong: "Copy artist and title" },
             search: { results: "Results", loading: "Searching", empty: "No tracks", sourceError: "{0}: {1}",
                 queueUnconfirmed: "Check the queue before retrying.", queueBusy: "Wait for the current track.",
                 errors: { SEARCH_TIMEOUT: "Retry" } },
@@ -189,14 +187,11 @@ function dashboard(t, spotifyIdsByTrack = new Map()) {
     }
 }
 
-test("an action next to a search result leaves the search and queue alone", t => {
+test("the search result selects its track for the queue", t => {
     const { activateResult, requests, query, enter, result, searchValue } = dashboard(t)
     query("Artist and title")
     enter()
     result({ tracks: ["Result one"] })
-    const activation = activateResult({ trackAction: true })
-    assert.equal(activation.defaultPrevented, false, "the external link keeps native navigation")
-    assert.equal(requests.filter(request => request.op === "addTracks").length, 0)
     assert.equal(searchValue(), "Artist and title")
     activateResult()
     const queueRequest = requests.find(request => request.op === "addTracks")

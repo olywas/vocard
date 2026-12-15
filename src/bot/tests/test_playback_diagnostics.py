@@ -11,7 +11,7 @@ from audio_report import AudioReportHandler, read_report
 from cogs.basic import Basic
 from cogs.listeners import Listeners
 from voicelink import LangHandler, NodePool, Player, Track
-from voicelink.enums import LoopType
+from voicelink.enums import LoopType, RequestMethod
 from voicelink.ipc.methods import skipTo, updatePause
 
 
@@ -80,6 +80,21 @@ class PlaybackDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                          ('finished', 18_000, 60_000, True))
         self.assertNotIn('private-', json.dumps([start, failure, finish]))
         self.assertNotIn('123456789012345678', json.dumps([start, failure, finish]))
+
+    async def test_track_controls_report_effect_exit_and_seek_under_the_same_playback(self):
+        self.player._dj_transition.enabled = True
+        self.player._dj_transition.duration = 9.57
+        await self.player.play(self.track())
+        effect = {"durationMs": 2850, "from": {"timescale": {"rate": 1.25}}, "to": {}}
+        await self.player.send(RequestMethod.PATCH, data={"filters": {"pluginFilters": {"vocardFx": effect}}})
+        await self.player.seek(19_000)
+        start, reset, seek = await self.events("AUDIO_PLAYBACK_START", "AUDIO_CONTROL")
+        self.assertEqual((start["transition_enabled"], start["transition_ms"]), (True, 9570))
+        self.assertEqual((reset["filters"], reset["duration_ms"]), (0, 2850))
+        self.assertEqual(seek["position_ms"], 19_000)
+        self.assertEqual(reset["playback"], start["playback"])
+        self.assertEqual(seek["playback"], start["playback"])
+        self.assertNotIn("private-", json.dumps([start, reset, seek]))
 
     async def test_requested_end_time_is_used_to_evaluate_finish(self):
         await self.player.play(self.track(), end=15_000)

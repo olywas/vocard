@@ -131,36 +131,34 @@ const DIRECT_TRACK_PROVIDERS = new Map([
     ["niconico", "Niconico"],
 ]);
 
-function controllerTrackLinkHtml(track) {
+function controllerTrackLink(track) {
     const original = originalTrackLink(track);
     if (original?.source === "spotify") {
-        return trackLinkHtml({ ...original, name: "Spotify", icon: "fa-brands fa-spotify" });
+        return original;
     }
     if (original) {
         const uri = httpsTrackUrl(track.uri);
         const music = original.source !== "youtube" || (
             uri?.hostname === "music.youtube.com" && uri.pathname === "/watch" && uri.searchParams.get("v") === track.identifier
         );
-        return trackLinkHtml({
+        return {
             href: music ? `https://music.youtube.com/watch?v=${track.identifier}` : original.href,
             label: music ? localeTexts.trackActions.youtubeMusic : original.label,
-            name: music ? "YouTube Music" : "YouTube",
-            icon: "fa-brands fa-youtube",
-        });
+        };
     }
     if (track?.source === "soundcloud") {
         const href = copyableTrackUrl(track);
-        if (!href || [...new URL(track.uri).searchParams.keys()].some(key => !/^(?:utm_[a-z_]+|in|ref|referrer|si)$/i.test(key))) return "";
-        return trackLinkHtml({ href, label: localeTexts.trackActions.soundcloud, name: "SoundCloud", icon: "fa-brands fa-soundcloud" });
+        if (!href || [...new URL(track.uri).searchParams.keys()].some(key => !/^(?:utm_[a-z_]+|in|ref|referrer|si)$/i.test(key))) return null;
+        return { href, label: localeTexts.trackActions.soundcloud };
     }
     const provider = DIRECT_TRACK_PROVIDERS.get(track?.source);
     if (provider && !track.isStream) {
         const href = copyableTrackUrl(track);
-        if (!href || [...new URL(track.uri).searchParams.keys()].some(key => !/^(?:utm_[a-z_]+|from|share|ref|referrer|autoplay)$/i.test(key))) return "";
-        return trackLinkHtml({ href, label: formatString(localeTexts.trackActions.provider, provider), name: provider });
+        if (!href || [...new URL(track.uri).searchParams.keys()].some(key => !/^(?:utm_[a-z_]+|from|share|ref|referrer|autoplay)$/i.test(key))) return null;
+        return { href, label: formatString(localeTexts.trackActions.provider, provider) };
     }
     const href = directMp3Url(track);
-    return href ? trackLinkHtml({ href, label: localeTexts.trackActions.mp3, name: "MP3", icon: "fa-solid fa-music" }) : "";
+    return href ? { href, label: localeTexts.trackActions.mp3 } : null;
 }
 
 function radioSongLink(song) {
@@ -169,34 +167,11 @@ function radioSongLink(song) {
     return { href: url.href, label: localeTexts.trackActions.radioSearch };
 }
 
-function trackLinkHtml(link, text = "") {
-    if (!link) return "";
+function trackTitleHtml(text, link) {
+    const title = escapeHtml(text);
+    if (!title || !link) return title;
     const label = escapeHtml(link.label);
-    if (text) {
-        return `<a class="track-source-link track-title-link" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${escapeHtml(text)} · ${label}">${escapeHtml(text)}</a>`;
-    }
-    const icon = link.icon
-        ? `<i class="${escapeHtml(link.icon)}" aria-hidden="true"></i>`
-        : '<i class="material-symbols-outlined" aria-hidden="true">open_in_new</i>';
-    const name = link.name ? `<span class="track-source-name">${escapeHtml(link.name)}</span>` : "";
-    return `<a class="track-source-link track-action" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">${icon}${name}</a>`;
-}
-
-function trackSongText(track, radioSong) {
-    const httpStream = track?.source === "http" && track.isStream;
-    const artist = radioSong?.artist ?? (httpStream ? "" : track?.author);
-    const title = radioSong?.title ?? track?.title;
-    return artist?.trim() && title?.trim() ? `${artist.trim()} – ${title.trim()}` : "";
-}
-
-function trackActionsHtml(track, radioSong, { includeLink = true } = {}) {
-    const name = trackSongText(track, radioSong);
-    const link = includeLink ? trackLinkHtml(originalTrackLink(track)) : "";
-    const label = name ? escapeHtml(localeTexts.trackActions.copySong) : "";
-    const copy = name ? `<button type="button" class="track-copy-song track-action" data-copy-song="${escapeHtml(name)}" title="${label}" aria-label="${label}">
-        <i class="material-symbols-outlined" aria-hidden="true">content_copy</i>
-    </button>` : "";
-    return link || copy ? `<div class="track-actions">${link}${copy}</div>` : "";
+    return `<a class="track-title-link" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${title} · ${label}">${title}</a>`;
 }
 
 async function copyTrackText(player, value, success) {

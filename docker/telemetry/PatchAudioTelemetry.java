@@ -11,7 +11,7 @@ import org.springframework.asm.Label;
 import org.springframework.asm.MethodVisitor;
 import org.springframework.asm.Opcodes;
 
-/** Adds telemetry at the call sites in the pinned Lavalink 4.3.0 / Lavaplayer 2.2.7 jars. */
+/** Patches call sites in the pinned Lavalink 4.3.0 / Lavaplayer 2.2.7 jars. */
 public final class PatchAudioTelemetry implements Opcodes {
     private static final String LP = "com/sedmelluq/discord/lavaplayer/";
     private static final String PLAYER = "lavalink/server/player/LavalinkPlayer";
@@ -20,6 +20,8 @@ public final class PatchAudioTelemetry implements Opcodes {
     private static final String MUTABLE_FRAME = LP + "track/playback/MutableAudioFrame";
     private static final String FRAME = LP + "track/playback/AudioFrame";
     private static final String BUFFER = LP + "track/playback/AudioFrameBuffer";
+    private static final String LOCAL_EXECUTOR = LP + "track/playback/LocalAudioTrackExecutor";
+    private static final String SEEKABLE_DRAIN = "vocardWaitOnEnd";
     private static final String ENCODER_LIB = LP + "natives/opus/OpusEncoderLibrary";
     private static final String PERSISTENT = LP + "tools/io/PersistentHttpStream";
     private static final String RESPONSE = "org/apache/http/client/methods/CloseableHttpResponse";
@@ -78,6 +80,9 @@ public final class PatchAudioTelemetry implements Opcodes {
             patch(lavaplayer, "", LP + "container/common/OpusPacketRouter", output, List.of(
                 new Hook("passThrough", "(" + BYTE_BUFFER + ")V", BUFFER, "consume", consume,
                     "passThrough", receiver(BUFFER, consume))));
+            patch(lavaplayer, "", LOCAL_EXECUTOR, output, List.of(
+                new Hook("executeProcessingLoop", "(L" + LOCAL_EXECUTOR + "$ReadExecutor;L" + LOCAL_EXECUTOR +
+                    "$SeekExecutor;Z)V", LOCAL_EXECUTOR, "waitOnEnd", "()V", LOCAL_EXECUTOR, SEEKABLE_DRAIN, "()V")));
             patch(lavaplayer, "", PERSISTENT, output, List.of(
                 new Hook("createContentInputStream", "(Lorg/apache/http/HttpResponse;)" + STREAM,
                     "org/apache/http/HttpEntity", "getContent", stream, "openSource",
@@ -94,14 +99,18 @@ public final class PatchAudioTelemetry implements Opcodes {
             patch(core, "", FRAME_POLLER, output, List.of(
                 new Hook("poll", "()V", FRAME_POLLER, "pollAndSend", "()Z", FRAME_POLLER, OBSERVE_POLL, "()Z"),
                 new Hook("start", "()V", FRAME_POLLER, "scheduleNext", "()V", FRAME_POLLER, FIRST_POLL, "()V")));
+            String send = "(L" + NETTY_BUFFER + ";II)V";
             patch(core, "", OPUS_POLLER, output, List.of(
+                Hook.observe("pollSingleFrame", "()Z", "moe/kyokobot/koe/media/AudioFrameProvider",
+                    "canProvide", "()Z", "deferSilence", "(ZZ)Z"),
+                Hook.observe("sendSilenceFrame", "()Z", OPUS_POLLER, "sendFramePayload", send,
+                    "observeSilenceFrame", "()V"),
                 Hook.observe("pollSingleFrame", "()Z", OPUS_POLLER, "canSendFrame", "()Z",
                     "observeKoeTransportReady", "(Z)Z"),
                 Hook.observe("pollSingleFrame", "()Z", OPUS_POLLER, "isE2EEReady", "()Z",
                     "observeKoeDaveReady", "(Z)Z")));
             String pool = "L" + UDP_POOL + ";";
             String next = "()L" + UDP_WRAPPER + ";";
-            String send = "(L" + NETTY_BUFFER + ";II)V";
             patch(udpqueue, "", UDP_POLLER, output, List.of(
                 new Hook("sendFramePayload", send, UDP_POOL, "getNextWrapper", next,
                     "vocard/udp/VocardSender", "replace", "(" + pool + "L" + UDP_WRAPPER + ";)L" + UDP_WRAPPER + ";"),
@@ -137,6 +146,8 @@ public final class PatchAudioTelemetry implements Opcodes {
                     for (String action : List.of("start", "stop", "close")) {
                         senderLifecycle(this, action);
                     }
+                } else if (type.equals(LOCAL_EXECUTOR)) {
+                    wrapWaitOnEnd(this);
                 }
                 super.visitEnd();
             }
@@ -175,6 +186,22 @@ public final class PatchAudioTelemetry implements Opcodes {
                             if (hook.observeResult) {
                                 super.visitMethodInsn(opcode, owner, call, desc, iface);
                             }
+                            if (hook.target.equals("deferSilence")) {
+                                // Keep canProvide's result for Koe. On a buffered miss,
+                                // break this tick before changing lastProvide or silenceCounter.
+                                var proceed = new Label();
+                                super.visitInsn(DUP);
+                                super.visitVarInsn(ALOAD, 0);
+                                super.visitFieldInsn(GETFIELD, OPUS_POLLER, "lastProvide", "Z");
+                                super.visitMethodInsn(INVOKESTATIC, hook.targetOwner, hook.target, hook.targetDescriptor, false);
+                                super.visitJumpInsn(IFEQ, proceed);
+                                super.visitInsn(POP);
+                                super.visitInsn(ICONST_0);
+                                super.visitInsn(IRETURN);
+                                super.visitLabel(proceed);
+                                super.visitFrame(F_SAME1, 0, null, 1, new Object[] {INTEGER});
+                                return;
+                            }
                             if (hook.target.equals("replace")) {
                                 super.visitVarInsn(ALOAD, 0);
                                 super.visitFieldInsn(GETFIELD, UDP_POLLER, "manager", "L" + UDP_WRAPPER + ";");
@@ -191,7 +218,8 @@ public final class PatchAudioTelemetry implements Opcodes {
                                 super.visitVarInsn(ALOAD, 0);
                                 super.visitFieldInsn(GETFIELD, PERSISTENT, "currentContent", STREAM);
                             }
-                            int replacement = hook.targetOwner.equals(FRAME_POLLER) ? INVOKESPECIAL : INVOKESTATIC;
+                            int replacement = hook.targetOwner.equals(FRAME_POLLER) || hook.targetOwner.equals(LOCAL_EXECUTOR)
+                                ? INVOKESPECIAL : INVOKESTATIC;
                             super.visitMethodInsn(replacement, hook.targetOwner, hook.target, hook.targetDescriptor, false);
                             return;
                         }
@@ -209,6 +237,51 @@ public final class PatchAudioTelemetry implements Opcodes {
         Path destination = output.resolve(path);
         Files.createDirectories(destination.getParent());
         Files.write(destination, writer.toByteArray());
+    }
+
+    private static void wrapWaitOnEnd(ClassVisitor writer) {
+        String interrupted = "java/lang/InterruptedException";
+        String atomicLong = "java/util/concurrent/atomic/AtomicLong";
+        var method = writer.visitMethod(ACC_PRIVATE | ACC_SYNTHETIC, SEEKABLE_DRAIN, "()V", null,
+            new String[] {interrupted});
+        var start = new Label();
+        var wait = new Label();
+        var end = new Label();
+        var failed = new Label();
+        method.visitCode();
+        method.visitTryCatchBlock(start, end, failed, null);
+        setSeekInterruptible(method, true);
+        method.visitLabel(start);
+        // A seek may have been queued just before the decoder entered the interruptible wait.
+        method.visitVarInsn(ALOAD, 0);
+        method.visitFieldInsn(GETFIELD, LOCAL_EXECUTOR, "queuedSeek", "L" + atomicLong + ";");
+        method.visitMethodInsn(INVOKEVIRTUAL, atomicLong, "get", "()J", false);
+        method.visitLdcInsn(-1L);
+        method.visitInsn(LCMP);
+        method.visitJumpInsn(IFEQ, wait);
+        method.visitTypeInsn(NEW, interrupted);
+        method.visitInsn(DUP);
+        method.visitMethodInsn(INVOKESPECIAL, interrupted, "<init>", "()V", false);
+        method.visitInsn(ATHROW);
+        method.visitLabel(wait);
+        method.visitFrame(F_SAME, 0, null, 0, null);
+        method.visitVarInsn(ALOAD, 0);
+        method.visitMethodInsn(INVOKEVIRTUAL, LOCAL_EXECUTOR, "waitOnEnd", "()V", false);
+        method.visitLabel(end);
+        setSeekInterruptible(method, false);
+        method.visitInsn(RETURN);
+        method.visitLabel(failed);
+        method.visitFrame(F_SAME1, 0, null, 1, new Object[] {"java/lang/Throwable"});
+        setSeekInterruptible(method, false);
+        method.visitInsn(ATHROW);
+        method.visitMaxs(0, 0);
+        method.visitEnd();
+    }
+
+    private static void setSeekInterruptible(MethodVisitor method, boolean enabled) {
+        method.visitVarInsn(ALOAD, 0);
+        method.visitInsn(enabled ? ICONST_1 : ICONST_0);
+        method.visitMethodInsn(INVOKESPECIAL, LOCAL_EXECUTOR, "setInterruptibleForSeek", "(Z)V", false);
     }
 
     private static void senderLifecycle(ClassVisitor writer, String action) {

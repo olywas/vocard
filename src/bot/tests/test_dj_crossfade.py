@@ -429,6 +429,50 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for(self.preparing)
         self.assertEqual(self.commands[0][2]['durationMs'], 4000)
 
+    async def test_last_track_finishes_without_a_transition_on_an_empty_queue(self):
+        await self.enable_node(duration_ms=1000)
+        first, _ = await self.start_queue(position=59_550, with_next=False)
+        await self.change(type='transition', enabled=True, duration=1)
+        for native in (True, False):
+            with self.subTest(native=native):
+                self.node._crossfade_enabled = native
+                await self.player._update_state({'state': {'position': 59_900, 'connected': True, 'ping': 15}})
+                await asyncio.sleep(.2)
+                self.assertIs(self.player.current, first)
+                self.assertFalse((await self.state())['transition']['active'])
+                self.assertEqual(self.commands, [])
+                self.assertEqual(len(self.patches), 1)
+        with patch.object(self.player, '_schedule_inactive_cleanup_timer') as idle:
+            await self.end_track('finished')
+            await asyncio.gather(*self.pending)
+            idle.assert_called_once()
+            self.assertIsNone(self.player.current)
+
+    async def test_legacy_auto_fade_restores_volume_when_queue_is_cleared_after_ramp(self):
+        await self.enable_node(duration_ms=1000)
+        self.node._crossfade_enabled = False
+        first, _ = await self.start_queue(position=59_550)
+        await self.change(type='transition', enabled=True, duration=1)
+        async with asyncio.timeout(1):
+            while self.patches[-1] != {'volume': 0}:
+                await asyncio.sleep(.005)
+
+        await self.player.clear_queue('queue')
+
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + .5
+        while self.patches[-1] != {'volume': 80} and clock() < deadline:
+            await asyncio.sleep(.005)
+        self.assertEqual(self.patches[-1], {'volume': 80})
+        self.assertIs(self.player.current, first)
+        self.assertFalse((await self.state())['transition']['active'])
+        self.assertTrue(self.player.queue.is_empty)
+        with patch.object(self.player, '_schedule_inactive_cleanup_timer') as idle:
+            await self.end_track('finished')
+            await asyncio.gather(*self.pending)
+            idle.assert_called_once()
+            self.assertIsNone(self.player.current)
+
     async def test_auto_prepares_one_second_early_and_waits_for_the_latest_playhead(self):
         await self.enable_node(duration_ms=4000)
         first, _ = await self.start_queue(position=55_200)
@@ -442,6 +486,24 @@ class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.state())['transition']['phase'], 'mix')
         self.assertIs(self.player.current, first)
         self.assertFalse(self.cancelled.is_set())
+
+    async def test_auto_removing_the_successor_during_mix_finishes_the_current_track(self):
+        await self.enable_node(duration_ms=1000)
+        first, _ = await self.start_queue(position=59_200)
+        await self.change(type='transition', enabled=True, duration=1)
+        await self.wait_for(self.mixing)
+
+        await self.player.remove_track(1)
+        self.complete.set()
+        await self.wait_for(self.cancelled)
+        self.assertIs(self.player.current, first)
+        self.assertTrue(self.player.queue.is_empty)
+        self.assertEqual(len(self.patches), 1)
+        with patch.object(self.player, '_schedule_inactive_cleanup_timer') as idle:
+            await self.end_track('finished')
+            await asyncio.gather(*self.pending)
+            idle.assert_called_once()
+            self.assertIsNone(self.player.current)
 
     async def test_auto_prepares_new_head_once_after_earlier_head_changes(self):
         await self.enable_node(duration_ms=4000)

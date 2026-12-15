@@ -163,51 +163,14 @@ body {
 	color: var(--text-muted);
 }
 
-.track-actions {
-	display: flex;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: 0.125rem;
-}
-
-.track-action {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 0.25rem;
-	min-width: 1.75rem;
-	min-height: 1.75rem;
-	border: 0;
-	border-radius: 0.25rem;
-	background: transparent;
-	color: var(--text);
-	font-size: 0.75rem;
-	cursor: pointer;
-	text-align: left;
-
-	i.material-symbols-outlined {
-		font-size: 1.125rem;
-		font-style: normal;
-		color: inherit;
-	}
-
-	&:hover {
-		background-color: var(--bg-light);
-	}
-}
-
 .track-title-link {
 	text-decoration: underline;
 	text-underline-offset: 0.16em;
 }
 
-.track-action:focus-visible, .track-title-link:focus-visible, .search-track-select:focus-visible {
+.track-title-link:focus-visible, .search-track-select:focus-visible {
 	outline: 0.125rem solid var(--text);
 	outline-offset: -0.125rem;
-}
-
-#controller-track-actions:empty {
-	display: none;
 }
 
 /* Main Grid */

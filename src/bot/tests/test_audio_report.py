@@ -29,6 +29,20 @@ class AudioReportTests(unittest.TestCase):
     def read(self):
         return [json.loads(line) for line in audio_report.read_report(self.directory)]
 
+    def test_source_recovery_records_outcome_and_position_without_url(self):
+        handler = self.handler()
+        for outcome in ("resumed", "failed"):
+            handler.handle(self.record(
+                'AUDIO_SOURCE_RECOVERY component=player source=youtube position_ms=%s expected_end_ms=%s outcome=%s error=%s',
+                166884, 178166, outcome, 'https://private.test',
+            ))
+        handler.close()
+        events = self.read()
+        self.assertEqual([e["outcome"] for e in events], ["resumed", "failed"])
+        for event in events:
+            self.assertEqual(event["position_ms"], 166884)
+            self.assertNotIn("error", event)
+
     def compact_paths(self):
         self.directory.mkdir(mode=0o700)
         jvm = self.directory.with_name('jvm')
@@ -60,7 +74,7 @@ class AudioReportTests(unittest.TestCase):
             self.assertEqual([row['discord_ping_ms'] for row in self.read()], [47, 47])
             [sample] = audio_live.read_samples(self.directory, now_ms=timestamp)
             self.assertEqual(sample['bot_ping_ms'], 14)
-            for name in ('events.jsonl', 'samples-v4.bin'):
+            for name in ('events.jsonl', audio_live.RING):
                 self.assertEqual(stat.S_IMODE((self.directory / name).stat().st_mode), 0o700)
 
     def test_compact_failed_permission_change_leaves_no_new_report(self):

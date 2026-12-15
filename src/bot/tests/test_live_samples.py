@@ -107,6 +107,27 @@ class LiveSamples(unittest.TestCase):
                          {"pacer_active": 0, "pacer_fallbacks": 0})
         self.assertFalse(metrics.keys() & invalid.keys())
 
+    def test_koe_misses_deferred_and_silence_packets_are_separate_from_v4_counts(self):
+        self.audio.mkdir(mode=0o700)
+        old = Struct("<QQ16s19d25fHHHB")
+        previous = self.audio / "samples-v4.bin"
+        previous.touch(mode=0o600)
+        with previous.open("r+b") as f:
+            f.seek(old.size * (self.start // 1000 % 3600))
+            f.write(old.pack(self.start, self.start, b"1.4.2", *([-1] * 44), 50, 0, 0, 1))
+        metrics = {"koe_deferred_misses": 2, "koe_silence_frames": 5, "pacer_sent": 50}
+        (self.jvm / "live.json").write_text(json.dumps({
+            "schema": 1, "sampled_at_ms": self.start + 1000, "interval_ms": 1000, **metrics}))
+        self.write(self.start + 1000, playing=True)
+        self.write(self.start + 2000, playing=False)
+        before, current, repeated = audio_live.read_samples(self.audio, now_ms=self.start + 2000)
+        self.assertEqual(before["pacer_sent"], 50)
+        self.assertNotIn("koe_silence_frames", before)
+        self.assertEqual({key: current.get(key) for key in metrics}, metrics)
+        self.assertIs(current["playing"], True)
+        self.assertIs(repeated["playing"], False)
+        self.assertFalse(metrics.keys() & repeated.keys())
+
     def test_new_ring_preserves_old_samples_and_replaces_overlapping_seconds(self):
         self.audio.mkdir(mode=0o700)
         old = Struct("<QQ16s19d25f")

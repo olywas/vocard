@@ -268,7 +268,6 @@ function buildTrackCardHtml(track) {
             <p class="title">${escapeHtml(track.title)}</p>
             <p class="description">${escapeHtml(track.author)}</p>
         </div>
-        ${track.playOnClick ? "" : trackActionsHtml(track)}
     </div>`
 }
 
@@ -295,7 +294,7 @@ function buildQueueTrackHtml(track, { upcoming = false, canRemove = false } = {}
         <button type="button" class="queue-track-more" aria-label="${moreLabel}" title="${moreLabel}" aria-expanded="false">
             <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
         </button>
-    </div>` : `${trackActionsHtml(track)}<span class="material-symbols-outlined clickable">more_horiz</span>`
+    </div>` : '<span class="material-symbols-outlined clickable">more_horiz</span>'
     return `<div class="track" data-id="${escapeHtml(track.trackId)}">
         <div class="left">
             <div class="thumbnail">
@@ -311,7 +310,7 @@ function buildQueueTrackHtml(track, { upcoming = false, canRemove = false } = {}
     </div>`
 }
 
-const queueMenuItems = ["openTrack", "copySong", "copyLink", "skipTo", "moveTop", "moveEnd",
+const queueMenuItems = ["copyLink", "skipTo", "moveTop", "moveEnd",
     "removeTrack", "getRecommendation", "getLyrics", "playlistAddTrack"]
 const pendingQueueRemoval = new WeakMap()
 
@@ -342,21 +341,6 @@ function removeQueuedTrack(player, row) {
         }
     }, 2500)
     return true
-}
-
-function queueTrackMenuActions(track) {
-    const link = originalTrackLink(track)
-    const song = trackSongText(track)
-    return {
-        openTrack: link ? `<a class="row track-source-link" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer">
-            <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
-            ${escapeHtml(link.label)}
-        </a>` : "",
-        copySong: song ? `<button type="button" class="row" id="context-copy-song" data-copy-song="${escapeHtml(song)}">
-            <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
-            ${escapeHtml(localeTexts.trackActions.copySong)}
-        </button>` : "",
-    }
 }
 
 function buildLyricHtml(pageId, data) {
@@ -845,9 +829,7 @@ $(document).ready(function () {
     $(document).on("click", function (e) {
         const $target = $(e.target)
         if ($target.closest(".queue-menu-playlists summary").length) return
-        if ($target.closest(".track-actions, .track-source-link").length) {
-            const copy = e.target.closest("[data-copy-song]")
-            if (copy) copyTrackText(player, copy.dataset.copySong, localeTexts.trackActions.songCopied)
+        if ($target.closest(".track-title-link").length) {
             removeContextMenu()
             return
         }
@@ -1516,8 +1498,6 @@ $(document).ready(function () {
                 return
             case "context-remove-track":
                 return removeQueuedTrack(player, options.queueRow)
-            case "context-copy-song":
-                return copyTrackText(player, this.dataset.copySong, localeTexts.trackActions.songCopied)
             case "context-move-top":
                 op = {
                     op: "moveTrack",
@@ -1668,7 +1648,7 @@ $(document).ready(function () {
 
     $(document).on("contextmenu", function (e) {
         const $target = $(e.target)
-        if ($target.closest(".track-actions, .track-source-link").length) return
+        if ($target.closest(".track-title-link").length) return
         let options = {}
         let menuItems = []
 
@@ -1739,12 +1719,7 @@ $(document).ready(function () {
         const queueBusy = queueMenu && options.queueRow.parentElement.matches('[aria-busy="true"]')
         const canChangeQueue = player.isDJ && !queueBusy
         const action = (icon, text, id, blocked, alert) => createActionElement(icon, text, id, blocked, alert, queueMenu)
-        let track
-        if (queueMenu) {
-            try { track = decode(options.selectedTrackId) } catch { track = null }
-        }
         const buttonActions = {
-            ...(queueMenu ? queueTrackMenuActions(track) : {}),
             playNow: action("play_arrow", localeTexts.context.playNow, "context-play-now"),
             playNext: action("redo", localeTexts.context.playNext, "context-play-next"),
             addToQueue: action("add_notes", localeTexts.context.addToQueue, "context-play-add-to-queue"),
