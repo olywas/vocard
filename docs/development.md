@@ -35,6 +35,8 @@ Dashboard i nginx uruchamiają się przez `nice -n 5`. Procesy głosowe zachowuj
 
 Powtarzane odczyty polecanych na stronie głównej dla tej samej ścieżki i węzła korzystają z jednego zadania. Pamięć do 64 odpowiedzi po maksymalnie 32 KiB przechowuje tylko identyfikatory utworów przez 120 s. Puste wyniki i błędy są ponawiane przy kolejnym żądaniu.
 
+Po zminimalizowaniu okna na ponad 30 sekund i przywróceniu widoku sprawdź, czy panel zachował ten sam WebSocket i wybranego bota. Przy faktycznym zerwaniu połączenia w tle panel powinien podłączyć się jeden raz po przywróceniu karty. Otwórz też drugą kartę. Pierwsza po kodzie 4001 czeka na ponowną aktywację. Testy `node tests/check-session.cjs` obejmują te przypadki i wygaśnięcie sesji.
+
 ## Playlisty i limity
 
 Test w `tests/check-room.py` zastępuje odpowiedzi HTTP Spotify. Wysyła podgląd przekraczający 128 KiB, a potem przez dwa gniazda sprawdza izolację, zapis w MongoDB, zmianę listy, odświeżenie na żądanie, automat i dodawanie zaznaczonych utworów. W środowisku testowym bez sekretów nie sprawdzisz uprawnień rzeczywistej aplikacji Spotify.

@@ -40,31 +40,98 @@ const run = async (reason, status, type, expect, codeOverride, activateByFocus =
     }
 }
 
-const returnToTab = async () => {
-    let hideTimer
+const tabLifecycle = () => {
     const player = socketPlayer()
+    const timeouts = new Map(), intervals = new Map(), warnings = []
+    const listeners = {}
+    let opened = 0
     const context = {
-        WebSocket: class { close() {} },
-        document: { addEventListener() {}, visibilityState: "visible" },
-        window: { addEventListener() {} },
-        updateWarningBar() {}, clearTimeout() {},
-        setTimeout(callback, delay) {
-            assert.equal(delay, 30_000)
-            hideTimer = callback
+        WebSocket: class {
+            static OPEN = 1
+            static CLOSED = 3
+            constructor() { opened++; this.readyState = 0 }
+            open() { this.readyState = 1; this.onopen() }
+            close() { this.readyState = 3 }
         },
+        document: {
+            visibilityState: "visible",
+            addEventListener(event, fn) { listeners[event] = fn },
+            removeEventListener(event) { delete listeners[event] },
+        },
+        window: {
+            addEventListener(event, fn) { listeners[event] = fn },
+            removeEventListener(event) { delete listeners[event] },
+        },
+        updateWarningBar(value) { warnings.push(value) },
+        setTimeout(fn, delay) { timeouts.set(fn, delay); return fn },
+        clearTimeout(fn) { timeouts.delete(fn) },
+        setInterval(fn, delay) { intervals.set(fn, delay); return fn },
+        clearInterval(fn) { intervals.delete(fn) },
     }
     const Socket = vm.runInNewContext(code + "\nSocket", context)
     const s = new Socket(player, "wss://panel.example.org/ws_user")
+    const visibility = (value) => {
+        context.document.visibilityState = value
+        listeners.visibilitychange()
+    }
+    const tick = () => {
+        for (const fn of Array.from(timeouts.keys())) {
+            timeouts.delete(fn)
+            fn()
+        }
+    }
     s.connect()
-    const originalSocket = s.socket
-    context.document.visibilityState = "hidden"
-    s.handleVisibilityChange()
-    hideTimer()
-    context.document.visibilityState = "visible"
-    s.handleVisibilityChange()
-    assert.notEqual(s.socket, originalSocket)
+    const original = s.socket
+    original.open()
+    return { player, s, original, visibility, tick, intervals, timeouts, warnings, opened: () => opened }
+}
+
+const returnToTab = async () => {
+    const { player, s, original, visibility, tick, intervals, warnings, opened } = tabLifecycle()
+    for (let i = 0; i < 3; i++) {
+        visibility("hidden")
+        tick()
+        assert.equal(s.socket === original, true, "hiding the panel must keep the original socket")
+        assert.equal(player.selectedBot?.id, "test-bot")
+        visibility("visible")
+        assert.equal(opened(), 1)
+        assert.equal(intervals.size, 1)
+        assert.deepEqual(warnings, [false])
+    }
+    visibility("hidden")
+    original.close()
+    await original.onclose({ code: 1006 })
     assert.equal(player.selectedBot, null)
-    await originalSocket.onclose({ code: 1000 })
+    assert.equal(intervals.size, 0)
+    tick()
+    assert.equal(opened(), 1)
+    visibility("visible")
+    visibility("visible")
+    assert.equal(opened(), 2)
+    s.socket.open()
+    assert.deepEqual(warnings, [false, true, false])
+    assert.equal(intervals.size, 1)
+    s.cleanup()
+    assert.equal(intervals.size, 0)
+}
+
+const pendingRetry = async () => {
+    const { s, original, visibility, tick, opened, timeouts } = tabLifecycle()
+    original.close()
+    await original.onclose({ code: 1011 })
+    assert.deepEqual([...timeouts.values()], [2000])
+    visibility("hidden")
+    tick()
+    assert.equal(opened(), 1, "a hidden tab must not take over a second tab's connection")
+    visibility("visible")
+    assert.equal(opened(), 2)
+    const retry = s.socket
+    retry.close()
+    await retry.onclose({ code: 1011 })
+    assert.equal(timeouts.size, 1)
+    s.cleanup()
+    tick()
+    assert.equal(opened(), 2, "cleanup must cancel the last outstanding retry")
 }
 
 ;(async () => {
@@ -75,5 +142,6 @@ const returnToTab = async () => {
     await run("Dashboard connection replaced",0,"",false,4001)
     await run("Dashboard connection replaced",0,"",false,4001,true)
     await returnToTab()
-    console.log("WebSocket - 7 testów wygasania i wznawiania OK")
+    await pendingRetry()
+    console.log("WebSocket - 8 testów wygasania i wznawiania OK")
 })()

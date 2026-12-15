@@ -7,11 +7,10 @@ class Socket {
         this.socket = null;
         this.heartbeatInterval = null;
         this.heartbeatMessage = { op: "heartbeat" };
-        this.DISCONNECT_DELAY = 30000; // Delay before disconnecting (in milliseconds)
         this.RECONNECT_BASE_DELAY = 2000; // Initial delay for reconnect attempts (2 seconds)
         this.RECONNECT_MAX_DELAY = 30000; // Maximum delay for reconnect attempts (30 seconds)
         this.reconnectAttempts = 0; // Track the number of reconnect attempts
-        this.disconnectTimeout = null;
+        this.reconnectTimeout = null;
         this.waitingForActivation = false;
 
         // Binding methods
@@ -23,10 +22,13 @@ class Socket {
 
     // Initialize the socket connection
     connect() {
+        this.cancelReconnect();
         this.waitingForActivation = false;
-        this.socket = new WebSocket(this.url);
+        const current = new WebSocket(this.url);
+        this.socket = current;
 
-        this.socket.onopen = () => {
+        current.onopen = () => {
+            if (current !== this.socket) return;
             console.log("Connected to server!");
             updateWarningBar(false); // Custom function to update UI (assumed to exist)
             this.startHeartbeat();
@@ -34,7 +36,6 @@ class Socket {
             this.reconnectAttempts = 0; // Reset reconnect attempts on successful connection
         };
 
-        const current = this.socket;
         current.onclose = async (event) => {
             if (current !== this.socket) return;
             console.log("Disconnected from server!");
@@ -83,7 +84,17 @@ class Socket {
             );
             this.reconnectAttempts += 1;
             console.log(`Reconnecting in ${delay}ms...`);
-            setTimeout(() => this.reconnect(), delay);
+            this.reconnectTimeout = setTimeout(() => {
+                this.reconnectTimeout = null;
+                if (document.visibilityState === "visible") this.reconnect();
+            }, delay);
+        }
+    }
+
+    cancelReconnect() {
+        if (this.reconnectTimeout !== null) {
+            clearTimeout(this.reconnectTimeout);
+            this.reconnectTimeout = null;
         }
     }
 
@@ -104,6 +115,7 @@ class Socket {
 
     // Disconnect the socket
     disconnect() {
+        this.cancelReconnect();
         if (this.socket) {
             console.log("Disconnecting WebSocket...");
             this.stopHeartbeat();
@@ -137,20 +149,15 @@ class Socket {
         }
     }
 
-    // Handle tab visibility changes
+    // Keep a healthy socket and the player state when minimized. A hidden tab
+    // must not reconnect in the background and evict another active tab.
     handleVisibilityChange() {
-        if (document.visibilityState === "hidden") {
-            this.disconnectTimeout = setTimeout(() => {
-                this.disconnect();
-            }, this.DISCONNECT_DELAY);
-        } else if (document.visibilityState === "visible") {
-            clearTimeout(this.disconnectTimeout); // Cancel disconnect if user returns
-            if (this.waitingForActivation) {
-                this.resumeReplacedConnection();
-            } else {
-                this.reconnect();
-            }
+        if (document.visibilityState !== "visible") {
+            this.cancelReconnect();
+            return;
         }
+        if (this.waitingForActivation) this.resumeReplacedConnection();
+        else this.reconnect();
     }
 
     // Add a message listener to handle incoming WebSocket messages
@@ -192,7 +199,6 @@ class Socket {
     cleanup() {
         this.disconnect();
         this.cleanupVisibilityListener();
-        clearTimeout(this.disconnectTimeout);
         this.stopHeartbeat();
     }
 }

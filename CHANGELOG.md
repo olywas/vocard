@@ -1,5 +1,17 @@
 # Release notes / Zmiany w tym forku
 
+## 1.3.2 · 2026-12-15
+
+### English
+
+- Minimizing the browser or switching tabs keeps the dashboard connected. The old 30-second timer reset the player view and reloaded the queue when you returned.
+- If the connection drops in the background, the dashboard retries on return. A pending retry in a hidden tab can no longer displace the active tab. Session expiry and Discord membership checks still apply.
+
+### Polski
+
+- Po zminimalizowaniu okna lub zmianie karty panel utrzymuje połączenie. Usunęliśmy licznik, który po 30 sekundach zerował widok odtwarzacza i wymuszał ponowne pobranie kolejki przy powrocie.
+- Po utracie połączenia w tle panel wznawia je po powrocie. Ukryta karta nie przejmuje już połączenia aktywnej karty przez zaplanowaną wcześniej próbę. Nadal obowiązują termin ważności sesji i kontrola członkostwa na Discordzie.
+
 ## 1.3.1 · 2026-12-15
 
 ### English
