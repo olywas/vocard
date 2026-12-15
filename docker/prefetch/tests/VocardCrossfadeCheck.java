@@ -53,6 +53,7 @@ public final class VocardCrossfadeCheck {
     private static final int SAMPLES = 960;
     private static final int FIRST = 400;
     private static final int SECOND = 1_000;
+    private static final int RECOVERY_FRAMES = 4;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HttpServletRequest LOCAL = stub(HttpServletRequest.class,
         method -> method.equals("getRemoteAddr") ? "127.0.0.1" : null);
@@ -436,8 +437,8 @@ public final class VocardCrossfadeCheck {
                 "A did not stay at approximately 56% gain during a gap in B: " + held);
             CountDownLatch resumed = test.source.released("gap-b");
             test.source.open("gap-b").countDown();
-            require(resumed.await(2, TimeUnit.SECONDS), "B did not resume after releasing the fixture");
-            for (int i = 0; i < 4; i++) {
+            require(resumed.await(2, TimeUnit.SECONDS), "B did not buffer the recovery frames");
+            for (int i = 0; i < RECOVERY_FRAMES; i++) {
                 test.provide();
                 decoder.accept(test.frame.getData());
             }
@@ -695,7 +696,9 @@ public final class VocardCrossfadeCheck {
                                 executor.getAudioBuffer().consume(new ImmutableAudioFrame(sequence * 20L,
                                     data[sequence], 100, DISCORD_OPUS));
                             }
-                            if (sequence == stallAt) {
+                            // The test consumes four frames without a real-time clock. Signal only
+                            // after all four are queued, even if the producer is preempted after one.
+                            if ("gap-b".equals(info.identifier) && sequence == stallAt + RECOVERY_FRAMES - 1) {
                                 released(info.identifier).countDown();
                             }
                             sequence++;
