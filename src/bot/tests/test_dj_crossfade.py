@@ -1,12 +1,90 @@
 import asyncio
+import json
+import logging
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import audio_report
 import test_dj_audio
-from voicelink import MongoDBHandler
+from voicelink import MongoDBHandler, Node
+from voicelink.dj_transition import DjTransition
 from voicelink.enums import RequestMethod
 from voicelink.exceptions import NodeException
+
+
+class CrossfadeDiagnosticTests(unittest.IsolatedAsyncioTestCase):
+    route = 'vocard/sessions/test/players/2/crossfade'
+    uuid = '34754afe-53bb-4227-b667-e79f07c27fd3'
+    reference = '34754afe53bb4227b667e79f07c27fd3'
+
+    async def failed_request(self, route, status, reference, code):
+        response = SimpleNamespace(status=status, headers={
+            'X-Vocard-Incident': reference, 'X-Vocard-Error': code,
+        }, json=AsyncMock(side_effect=AssertionError('The response body must stay private')))
+        request = MagicMock()
+        request.return_value.__aenter__.return_value = response
+        node = Node.__new__(Node)
+        node._rest_uri = 'http://localhost:2333'
+        node._available = True
+        node._password = 'test'
+        node._session = SimpleNamespace(request=request)
+        with self.assertRaises(NodeException) as failure:
+            await node.send(RequestMethod.GET, route)
+        return failure.exception
+
+    async def test_crossfade_response_reference_and_code_reach_the_download(self):
+        directory = Path(self.enterContext(TemporaryDirectory())) / 'diagnostics'
+        logger = logging.Logger('vocard.test.crossfade')
+        handler = audio_report.AudioReportHandler(directory)
+        self.addCleanup(handler.close)
+        logger.addHandler(handler)
+        player = SimpleNamespace(_logger=logger, _playback_id=self.reference,
+                                 is_ipc_connected=True, send_ws=AsyncMock())
+        transition = DjTransition(player)
+        cases = [
+            ('preparing', self.uuid, 'CROSSFADE_PREPARATION_TIMEOUT'),
+            ('mix', self.reference, 'CROSSFADE_OUTPUT_TIMEOUT'),
+        ]
+        for phase, reference, code in cases:
+            failure = await self.failed_request(f'{self.route}?playbackId={self.reference}', 409, reference, code)
+            await transition._report(phase, failure)
+        handler.close()
+
+        rows = [json.loads(line) for line in audio_report.read_report(directory)]
+        self.assertEqual(len(rows), len(cases))
+        for row, (phase, _, code) in zip(rows, cases):
+            self.assertEqual(row['event'], 'DJ_TRANSITION_FAILED')
+            self.assertEqual(row.get('id'), self.reference)
+            self.assertEqual(row.get('stage'), phase)
+            self.assertEqual(row.get('engine_code'), code)
+            self.assertEqual(row['error'], 'NodeException')
+            self.assertEqual(row['status'], 409)
+        self.assertEqual([call.args[0]['msgArgs'] for call in player.send_ws.await_args_list],
+                         [[self.reference], [self.reference]])
+
+    async def test_only_crossfade_accepts_known_error_codes_and_formatted_uuids(self):
+        code = 'CROSSFADE_OUTPUT_FAILED'
+        scratch = self.route.removesuffix('crossfade') + 'scratch'
+        cases = [
+            (self.route, 409, self.uuid, 'CROSSFADE_PRIVATE_VALUE', self.reference, None),
+            (self.route, 409, self.uuid.replace('-', '', 1) + '-', code, None, code),
+            (self.route, 409, '34754afe-53bb-1227-b667-e79f07c27fd3', code, None, code),
+            (self.route, 409, '34754afe-53bb-4227-7667-e79f07c27fd3', code, None, code),
+            ('sessions/test/players/2/crossfade', 409, self.reference, code, None, None),
+            (self.route + '/other', 409, self.reference, code, None, None),
+            (scratch, 503, self.uuid, code, None, None),
+            (scratch, 503, self.reference, code, self.reference, None),
+            (scratch, 409, self.reference, code, None, None),
+        ]
+        for route, status, reference, header, want_reference, want_code in cases:
+            with self.subTest(route=route, status=status, reference=reference, header=header):
+                failure = await self.failed_request(route, status, reference, header)
+                self.assertEqual(failure.reference, want_reference)
+                self.assertEqual(getattr(failure, 'engine_code', None), want_code)
+                self.assertEqual(str(failure), 'Getting errors from Lavalink REST api')
 
 
 class DjCrossfadeTests(unittest.IsolatedAsyncioTestCase):

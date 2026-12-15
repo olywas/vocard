@@ -52,6 +52,13 @@ test("the playback bar keeps one radio title, artist and station with the heart 
     }
 })
 
+test("the queue's Now Playing card has no extra action row below the track details", () => {
+    const queue = fs.readFileSync("src/dashboard/templates/queue.html", "utf8")
+    const nowPlaying = queue.match(/id="now-playing-section"([\s\S]*?)<section[^>]*id="radio-recent-section"/)[1]
+    assert.match(nowPlaying, />more_horiz<\/span>/)
+    assert.doesNotMatch(nowPlaying, /id="now-playing-track-actions"/)
+})
+
 const source = ["utils", "spotify-import", "search", "library", "action", "objects", "transformer", "websocket"].map(name =>
     fs.readFileSync(`src/dashboard/assets/js/${name}.js`, "utf8")
 ).join("\n")
@@ -576,7 +583,7 @@ test("live radio metadata updates both player views without reloading and expose
         assert.equal(selector("#now-playing-station").content, "Jazz station")
         assert.match(selector("#now-playing-title").markup, /youtube\.com\/results\?search_query=The\+A\+%26\+B\+Song\+%3Clive%3E/)
         assert.equal(selector("#controller-track-actions").markup, "")
-        assert.match(selector("#now-playing-track-actions").markup, /data-copy-song="The A &amp; B – Song &lt;live&gt;"/)
+        assert.equal(selector("#now-playing-track-actions").markup, "")
         assert.doesNotMatch(selector("#radio-recent-list").markup, /Song &lt;live&gt;/)
         assert.match(selector("#radio-recent-list").markup, /data-copy-song="The A &amp; B – Previous"/)
         assert.doesNotMatch(selector("#radio-recent-list").markup, /Invalid|data-id=|data-play-on-click|example\.test/)
@@ -623,6 +630,8 @@ test("live radio metadata updates both player views without reloading and expose
         trackUpdate({ playbackId: "spotify-1", trackId: spotifySong.trackId, radioNow: null })
         api.updateTrackDetails.call(player)
         assert.equal(selector("#radio-recent-section").hidden, true)
+        assert.match(selector("#now-playing-title").markup, /open\.spotify\.com\/track\/3n3Ppam7vgaVa1iaRUc9Lp/)
+        assert.equal(selector("#now-playing-track-actions").markup, "")
         assert.match(selector("#controller-track-actions").markup, /open\.spotify\.com\/track\/3n3Ppam7vgaVa1iaRUc9Lp/)
 
         player.currentTrack = radio

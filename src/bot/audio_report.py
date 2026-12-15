@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Thread
-from uuid import NAMESPACE_OID, uuid5
+from uuid import NAMESPACE_OID, UUID, uuid5
 
 REPORT_DIR = Path('/tmp/vocard-audio')
 JVM_DIR = Path('/tmp/vocard-jvm')
@@ -40,6 +40,14 @@ ERRORS = frozenset('''
     NodeNotAvailable OSError RuntimeError ServerConnectionError ServerDisconnectedError
     ServerTimeoutError SocketTimeoutError TimeoutError TypeError UnicodeDecodeError
     ValueError WSServerHandshakeError PermissionError FileNotFoundError
+'''.split())
+# Codes returned by TrackPrefetchPlugin.crossfadeError and its CrossfadeFailure response.
+CROSSFADE_CODES = frozenset('''
+    CROSSFADE_REQUEST_LOCAL_REQUIRED CROSSFADE_REQUEST_INVALID CROSSFADE_PLAYER_UNAVAILABLE
+    CROSSFADE_UNAVAILABLE CROSSFADE_TRACK_INVALID CROSSFADE_PLAYBACK_MISMATCH CROSSFADE_BUSY
+    CROSSFADE_TRACK_TOO_SHORT CROSSFADE_CODEC_UNAVAILABLE CROSSFADE_PLAYBACK_UNAVAILABLE
+    CROSSFADE_PREPARATION_UNAVAILABLE CROSSFADE_PREPARATION_TIMEOUT CROSSFADE_ADOPTION_TIMEOUT
+    CROSSFADE_SOURCE_ENDED CROSSFADE_SOURCE_FAILED CROSSFADE_OUTPUT_FAILED CROSSFADE_OUTPUT_TIMEOUT
 '''.split())
 ENUMS = {
     'action': frozenset('play volume pause seek filter stop skip back force_play disconnect transition'.split()),
@@ -96,9 +104,28 @@ INCIDENT = re.compile(r'[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}')
 TIMESTAMP = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+00:00', re.ASCII)
 
 
+def normalize_incident(value: str) -> str | None:
+    if len(value) not in (32, 36):
+        return None
+    value = value.lower()
+    try:
+        incident = UUID(value)
+    except ValueError:
+        return None
+    if value in (incident.hex, str(incident)) and INCIDENT.fullmatch(incident.hex):
+        return incident.hex
+    return None
+
+
 def _safe_value(key, value, event):
     if event != 'AUDIO_UDP_GAP' and key.startswith('sender_gap_'):
         return None
+    if key == 'engine_code':
+        if event == 'DJ_TRANSITION_FAILED' and type(value) is str and value in CROSSFADE_CODES:
+            return value
+        return None
+    if key == 'stage' and value in ('preparing', 'mix'):
+        return value if event == 'DJ_TRANSITION_FAILED' else None
     if key in INT_FIELDS:
         lower, upper = INT_FIELDS[key]
         if type(value) is int and lower <= value <= upper:

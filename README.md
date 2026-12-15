@@ -15,7 +15,7 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 
 W dolnym pasku kliknij nazwę lub ikonę źródła, żeby otworzyć bieżący utwór w nowej karcie. Pasek pokazuje jeden link do YouTube, YouTube Music, Spotify, SoundCloud, Bandcamp, Vimeo lub Niconico. Jeśli źródło dostarczy bezpośredni adres HTTPS pliku MP3, pasek może też otworzyć ten plik. Wyszukiwarka nadal przyjmuje wyłącznie dozwolone źródła. Przy radiu i utworach bez takiego adresu link znika. Na telefonie widoczna jest sama ikona.
 
-W sekcji **Kolejka → Teraz gra** możesz skopiować tekst „Wykonawca – Tytuł”. Kliknięcie tytułu otwiera utwór na YouTube lub w Spotify. W wynikach wyszukiwania i ostatnio granych utworach służy do tego ikona odnośnika.
+W sekcji **Kolejka → Teraz gra** kliknij podlinkowany tytuł, żeby otworzyć utwór u źródła. Gdy stacja radiowa podaje tytuł i wykonawcę, kliknięcie tytułu wyszukuje piosenkę w YouTube. W wynikach wyszukiwania i ostatnio granych utworach służy do tego ikona odnośnika.
 
 W sekcji **Dalej w kolejce** otwórz menu **⋯**, żeby skopiować dane piosenki lub skorzystać z linku do źródła, jeśli jest dostępny. Osoby z uprawnieniami DJ-a mogą kliknąć kosz obok menu, by usunąć jedną pozycję. Jeśli w międzyczasie pod tym numerem jest już inny utwór, panel odświeży kolejkę. Sprawdź ją przed ponownym kliknięciem.
 

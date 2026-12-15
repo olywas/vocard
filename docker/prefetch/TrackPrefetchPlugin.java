@@ -200,6 +200,7 @@ public class TrackPrefetchPlugin {
 
     private static ResponseEntity<?> crossfadeError(int status, String code, String incident) {
         return ResponseEntity.status(status).header("X-Vocard-Incident", incident)
+            .header("X-Vocard-Error", code)
             .body(Map.of("code", code, "incidentId", incident));
     }
 
@@ -630,7 +631,8 @@ public class TrackPrefetchPlugin {
                     return crossfadeFailure.response();
                 }
                 current.tempo = tempo;
-                if (current.warming || !current.isReady()) {
+                // B can buffer during a seek. Only start the mix once A's position is current.
+                if (current.warming || waitingForSeek(current.outgoingExecutor) || !current.isReady()) {
                     return current.response();
                 }
                 if (crossfadeOutput != null) {
@@ -652,7 +654,7 @@ public class TrackPrefetchPlugin {
                     if (crossfade != current) {
                         return crossfadeStatus(current.playbackId);
                     }
-                    if (!leadIn.catchUp(history, warm)) {
+                    if (waitingForSeek(current.outgoingExecutor) || !leadIn.catchUp(history, warm)) {
                         return current.response();
                     }
                     crossfadeOutput = warm;
@@ -703,7 +705,7 @@ public class TrackPrefetchPlugin {
             }
             if (!(observed instanceof InternalAudioTrack outgoing) ||
                 !(outgoing.getActiveExecutor() instanceof LocalAudioTrackExecutor local) ||
-                !outgoing.isSeekable() || outgoing.getInfo().isStream || isPaused() || isSeeking(local) ||
+                !outgoing.isSeekable() || outgoing.getInfo().isStream || isPaused() ||
                 !DISCORD_OPUS.equals(manager.getConfiguration().getOutputFormat())) {
                 return crossfadeError(409, "CROSSFADE_PLAYBACK_UNAVAILABLE");
             }
@@ -915,7 +917,8 @@ public class TrackPrefetchPlugin {
         public synchronized boolean provide(MutableAudioFrame targetFrame) {
             Crossfade current = crossfade;
             if (current != null) {
-                if (getPlayingTrack() != current.outgoing || isPaused() || isSeeking(current.outgoingExecutor) ||
+                if (getPlayingTrack() != current.outgoing || isPaused() ||
+                    (current.started && waitingForSeek(current.outgoingExecutor)) ||
                     !current.playbackId.equals(playbackId(current.outgoing.getUserData()))) {
                     discardCrossfade(true);
                     closeCrossfadeOutput();
@@ -1112,6 +1115,11 @@ public class TrackPrefetchPlugin {
         private boolean canScratch(AudioTrack track) {
             return track.isSeekable() && !track.getInfo().isStream && !isPaused() && getVolume() > 0 &&
                 playbackId(track.getUserData()) != null;
+        }
+
+        private boolean waitingForSeek(LocalAudioTrackExecutor executor) {
+            return isSeeking(executor) ||
+                (executor.getAudioBuffer() instanceof VocardLiveBuffer live && live.awaitingSeekFrame());
         }
 
         private boolean isSeeking(LocalAudioTrackExecutor executor) {

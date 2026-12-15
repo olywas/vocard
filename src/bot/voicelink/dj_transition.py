@@ -434,12 +434,19 @@ class DjTransition:
                     await self.cancel()
 
     async def _report(self, phase, error):
-        reference = getattr(error, "reference", None) or uuid4().hex
+        from audio_report import CROSSFADE_CODES, INCIDENT
+
+        reference = getattr(error, "reference", None)
+        if not isinstance(reference, str) or not INCIDENT.fullmatch(reference):
+            reference = uuid4().hex
         player = self.player
-        player._logger.warning(
-            "DJ_TRANSITION_FAILED id=%s version=%s component=player stage=%s playback=%s error=%s status=%s",
-            reference, RELEASE, phase, player._playback_id, type(error).__name__, getattr(error, "status", None),
-        )
+        message = "DJ_TRANSITION_FAILED id=%s version=%s component=player stage=%s playback=%s error=%s status=%s"
+        fields = (reference, RELEASE, phase, player._playback_id, type(error).__name__, getattr(error, "status", None))
+        engine_code = getattr(error, "engine_code", None)
+        if isinstance(engine_code, str) and engine_code in CROSSFADE_CODES:
+            message += " engine_code=%s"
+            fields += (engine_code,)
+        player._logger.warning(message, *fields)
         if player.is_ipc_connected:
             await player.send_ws({"op": "errorMsg", "level": "error", "msg": TRANSITION_FAILED.format(reference),
                                   "msgId": TRANSITION_FAILED, "msgArgs": [reference]})

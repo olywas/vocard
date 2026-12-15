@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 import aiohttp
 import logging
@@ -67,6 +68,7 @@ NODE_MAX_RETRY_DELAY_SECONDS = 10
 AUDIO_STATS_LOG_INTERVAL_SECONDS = 55
 AUDIO_PING_MAX_AGE_MS = 30_000
 AUDIO_FRAME_DEFICIT_THRESHOLD = 5  # 100 ms total in a minute, not necessarily consecutive.
+CROSSFADE_ROUTE = re.compile(r"vocard/sessions/[^/]+/players/[0-9]+/crossfade")
 
 
 def sync_cadence(node: "Node") -> None:
@@ -389,14 +391,20 @@ class Node:
             json=data
         ) as resp:
             if resp.status >= 300:
-                reference = None
-                if ((resp.status == 503 and query.endswith("/scratch"))
-                        or query.partition("?")[0].endswith("/crossfade")):
+                reference = engine_code = None
+                if CROSSFADE_ROUTE.fullmatch(query.partition("?")[0]):
+                    from audio_report import CROSSFADE_CODES, normalize_incident
+                    reference = normalize_incident(resp.headers.get("X-Vocard-Incident", ""))
+                    header = resp.headers.get("X-Vocard-Error", "")
+                    if header in CROSSFADE_CODES:
+                        engine_code = header
+                elif resp.status == 503 and query.endswith("/scratch"):
                     from audio_report import INCIDENT
                     header = resp.headers.get("X-Vocard-Incident", "")
                     if INCIDENT.fullmatch(header):
                         reference = header
-                raise NodeException("Getting errors from Lavalink REST api", status=resp.status, reference=reference)
+                raise NodeException("Getting errors from Lavalink REST api", status=resp.status,
+                                    reference=reference, engine_code=engine_code)
 
             if resp.status in (202, 204):
                 return {}

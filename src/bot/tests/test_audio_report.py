@@ -49,6 +49,18 @@ class AudioReportTests(unittest.TestCase):
         self.assertEqual(event["error"], "TimeoutError")
         self.assertNotIn("track", event)
 
+    def test_only_crossfade_diagnostics_keep_known_engine_error_codes(self):
+        handler = self.handler()
+        handler.handle(self.record('DJ_TRANSITION_FAILED stage=mix engine_code=%s', 'CROSSFADE_SOURCE_ENDED'))
+        handler.handle(self.record('DJ_TRANSITION_FAILED stage=mix engine_code=%s', 'CROSSFADE_PRIVATE_VALUE'))
+        handler.handle(self.record('AUDIO_CONTROL stage=mix engine_code=%s', 'CROSSFADE_SOURCE_ENDED'))
+        handler.close()
+        valid, unknown_code, unrelated_event = self.read()
+        self.assertEqual(valid.get('engine_code'), 'CROSSFADE_SOURCE_ENDED')
+        self.assertNotIn('engine_code', unknown_code)
+        self.assertNotIn('engine_code', unrelated_event)
+        self.assertNotIn('stage', unrelated_event)
+
     def test_only_safe_fields_from_known_audio_events_are_preserved(self):
         handler = self.handler()
         incident = '34754afe53bb4227b667e79f07c27fd3'

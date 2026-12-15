@@ -2,6 +2,7 @@ package vocard.prefetch;
 
 import com.github.natanbc.lavadsp.timescale.TimescalePcmAudioFilter;
 import com.sedmelluq.discord.lavaplayer.filter.PcmFilterFactory;
+import com.sedmelluq.discord.lavaplayer.natives.opus.OpusDecoder;
 import com.sedmelluq.discord.lavaplayer.player.AudioConfiguration;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayerOptions;
 import com.sedmelluq.discord.lavaplayer.track.playback.AudioFrame;
@@ -9,6 +10,7 @@ import com.sedmelluq.discord.lavaplayer.track.playback.AudioFrameBuffer;
 import com.sedmelluq.discord.lavaplayer.track.playback.ImmutableAudioFrame;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.ShortBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -17,6 +19,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongFunction;
 import kotlinx.serialization.json.Json;
 
 import static com.sedmelluq.discord.lavaplayer.format.StandardAudioDataFormats.DISCORD_OPUS;
@@ -29,6 +32,7 @@ public final class VocardLiveCheck {
     public static void main(String[] args) throws Exception {
         var failures = new ArrayList<String>();
         check(failures, "dry audio and seek", VocardLiveCheck::checkSeek);
+        check(failures, "loud audio after seek", VocardLiveCheck::checkLoudSeek);
         check(failures, "seek during the DSP tail", VocardLiveCheck::checkSeekDuringTail);
         for (var effect : Effect.values()) {
             check(failures, effect + " short tail", () -> checkDuration(effect, 0.8, 5));
@@ -104,6 +108,78 @@ public final class VocardLiveCheck {
             }
             require(afterSeek == 8, "Natural end lost frames after the seek: " + afterSeek);
         }
+    }
+
+    private static void checkLoudSeek() throws Exception {
+        int samples = DISCORD_PCM_S16_LE.chunkSampleCount;
+        int rate = DISCORD_PCM_S16_LE.sampleRate;
+        long seekTime = 29_600;
+        var packet = ByteBuffer.allocateDirect(4096);
+        var pcm = ByteBuffer.allocateDirect(DISCORD_PCM_S16_LE.totalSampleCount() * Short.BYTES)
+            .order(ByteOrder.nativeOrder()).asShortBuffer();
+        var config = new AudioConfiguration();
+        config.setOpusEncodingQuality(10);
+        int mostRailSamples = 0;
+        double minimumRms = Double.POSITIVE_INFINITY;
+        for (int playedFrames : new int[]{34, 41}) {
+            var decoder = new OpusDecoder(rate, 2);
+            try (var fixture = new Fixture(null, 1500, config)) {
+                fixture.feed(0, 55, false, VocardLiveCheck::loudTone);
+                fixture.awaitSource();
+                int seekFrames = 8;
+                long deadline = deadline();
+                for (int i = 0; i < playedFrames; i++) {
+                    decodeOpus(decoder, packet, pcm, fixture.next(deadline));
+                }
+
+                fixture.buffer.setClearOnInsert();
+                fixture.feed(seekTime, seekFrames, false, VocardLiveCheck::loudTone);
+                fixture.awaitSource();
+                int railSamples = 0;
+                double lowestRms = Double.POSITIVE_INFINITY;
+                for (int i = 0; i < seekFrames; i++) {
+                    var frame = fixture.next(deadline);
+                    require(frame.getTimecode() == seekTime + i * FRAME_MS, "Loud seek skipped or repeated audio");
+                    decodeOpus(decoder, packet, pcm, frame);
+                    double squares = 0;
+                    for (int sample = 0; sample < samples; sample++) {
+                        int value = pcm.get(sample * 2);
+                        if (Math.abs(value) >= Short.MAX_VALUE - 7) railSamples++;
+                        squares += (double) value * value;
+                    }
+                    lowestRms = Math.min(lowestRms, Math.sqrt(squares / samples));
+                }
+                // Permit a few isolated peaks: the regression sustained clipping across multiple frames.
+                System.out.printf(Locale.ROOT, "Loud 400 Hz seek after %d frames: rail samples %d, min RMS %.0f%n",
+                    playedFrames, railSamples, lowestRms);
+                mostRailSamples = Math.max(mostRailSamples, railSamples);
+                minimumRms = Math.min(minimumRms, lowestRms);
+            } finally {
+                decoder.close();
+            }
+        }
+        require(mostRailSamples <= 6 && minimumRms >= 6_000, "Loud seek clipped or dropped the signal");
+    }
+
+    private static void decodeOpus(OpusDecoder decoder, ByteBuffer packet, ShortBuffer pcm, AudioFrame frame) {
+        checkOpus(frame);
+        packet.clear().put(frame.getData()).flip();
+        require(decoder.decode(packet, pcm) == DISCORD_PCM_S16_LE.chunkSampleCount,
+            "Expected 20 ms of decoded audio");
+    }
+
+
+    private static byte[] loudTone(long timecode) {
+        int rate = DISCORD_PCM_S16_LE.sampleRate;
+        var data = ByteBuffer.allocate(DISCORD_PCM_S16_LE.totalSampleCount() * Short.BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN);
+        for (int sample = 0; sample < DISCORD_PCM_S16_LE.chunkSampleCount; sample++) {
+            double time = timecode / 1000.0 + sample / (double) rate;
+            double amplitude = 0.72 + 0.17 * Math.cos(2 * Math.PI * 11 * time);
+            short value = (short) (Short.MAX_VALUE * amplitude * Math.sin(2 * Math.PI * 400 * time));
+            data.putShort(value).putShort((short) Math.round(value * 0.55));
+        }
+        return data.array();
     }
 
     private static void checkSeekDuringTail() throws Exception {
@@ -231,18 +307,27 @@ public final class VocardLiveCheck {
         private Thread feeder;
 
         Fixture(PcmFilterFactory factory) {
+            this(factory, 500, new AudioConfiguration());
+        }
+
+        Fixture(PcmFilterFactory factory, int bufferDuration, AudioConfiguration config) {
             var controls = new AudioPlayerOptions();
             controls.filterFactory.set(factory);
-            var config = VocardLiveBuffer.configuration(new AudioConfiguration(), controls);
-            buffer = config.getFrameBufferFactory().create(500, DISCORD_PCM_S16_LE, stopping);
+            var live = VocardLiveBuffer.configuration(config, controls);
+            buffer = live.getFrameBufferFactory().create(bufferDuration, DISCORD_PCM_S16_LE, stopping);
         }
 
         void feed(long startTime, int frames, boolean end) {
-            require(feeder == null || !feeder.isAlive(), "The previous PCM producer is still running");
             byte[] data = tone();
+            feed(startTime, frames, end, timecode -> data);
+        }
+
+        void feed(long startTime, int frames, boolean end, LongFunction<byte[]> samples) {
+            require(feeder == null || !feeder.isAlive(), "The previous PCM producer is still running");
             source = new FutureTask<>(() -> {
                 for (int i = 0; i < frames; i++) {
-                    buffer.consume(new ImmutableAudioFrame(startTime + i * FRAME_MS, data, 100, DISCORD_PCM_S16_LE));
+                    long timecode = startTime + i * FRAME_MS;
+                    buffer.consume(new ImmutableAudioFrame(timecode, samples.apply(timecode), 100, DISCORD_PCM_S16_LE));
                 }
                 if (end) buffer.setTerminateOnEmpty();
                 return null;

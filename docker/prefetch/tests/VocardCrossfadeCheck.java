@@ -15,6 +15,8 @@ import com.sedmelluq.discord.lavaplayer.track.AudioReference;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrackEndReason;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrackInfo;
+import com.sedmelluq.discord.lavaplayer.track.AudioTrackState;
+import com.sedmelluq.discord.lavaplayer.track.InternalAudioTrack;
 import com.sedmelluq.discord.lavaplayer.track.BaseAudioTrack;
 import com.sedmelluq.discord.lavaplayer.track.playback.ImmutableAudioFrame;
 import com.sedmelluq.discord.lavaplayer.track.playback.LocalAudioTrackExecutor;
@@ -86,6 +88,9 @@ public final class VocardCrossfadeCheck {
         }
         try (var test = new Harness(source)) {
             shortenToOutgoing(test);
+        }
+        try (var test = new Harness(source)) {
+            waitForSeekBeforeMixing(test);
         }
         System.out.println("Crossfade Opus signal, 10 ms control, continuity, end and cancellation checks passed.");
     }
@@ -325,7 +330,14 @@ public final class VocardCrossfadeCheck {
 
     private static void validationAndCancellation(Harness test) throws Exception {
         AudioTrack outgoing = test.start("a");
-        require(test.post("b", 1000, "B", LOCAL).getStatusCode().value() == 409, "Rejected neither stale nor foreign ID");
+        var mismatch = test.post("b", 1000, "B", LOCAL);
+        require(mismatch.getStatusCode().value() == 409, "Rejected neither stale nor foreign ID");
+        String incident = mismatch.getHeaders().getFirst("X-Vocard-Incident");
+        String engineCode = mismatch.getHeaders().getFirst("X-Vocard-Error");
+        require("CROSSFADE_PLAYBACK_MISMATCH".equals(engineCode) && incident != null &&
+            incident.replace("-", "").matches("[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}") &&
+            Map.of("code", engineCode, "incidentId", incident).equals(mismatch.getBody()),
+            "The HTTP 409 did not carry a matching engine code and incident in its headers and body");
         require(test.post("b", 1001, "A", LOCAL).getStatusCode().value() == 400, "Accepted sub-10 ms step");
         require(test.post("b", 1000, "A", EXTERNAL).getStatusCode().value() == 403, "Accepted external access");
         require(test.post("short-b", 1000, "A", LOCAL).getStatusCode().value() == 409, "Accepted a clip too short to adopt");
@@ -461,6 +473,63 @@ public final class VocardCrossfadeCheck {
             }
             require(decoder.level(FIRST) > 10500 && decoder.level(SECOND) < 500,
                 "The outgoing track did not recover to full level after the timeout");
+        }
+    }
+
+    private static void waitForSeekBeforeMixing(Harness test) throws Exception {
+        String outgoingId = "seek-a";
+        String incomingId = "seek-b";
+        String retryId = "seek-retry-b";
+        test.manager.setUseSeekGhosting(true);
+        AudioTrack outgoing = test.start(outgoingId);
+        outgoing.setPosition(5_300);
+        try {
+            require(test.source.released(outgoingId).await(2, TimeUnit.SECONDS),
+                "A did not enter its asynchronous seek");
+            var executor = (LocalAudioTrackExecutor) ((InternalAudioTrack) outgoing).getActiveExecutor();
+            require(executor.getState() == AudioTrackState.SEEKING && executor.getAudioBuffer().hasClearOnInsert(),
+                "Seek and retained pre-seek audio were not active");
+            require(phase(test.post(incomingId, 2_000, "A", LOCAL)).equals("preparing"),
+                "Crossfade did not prepare while seeking");
+            require(test.source.released(incomingId).await(2, TimeUnit.SECONDS), "B did not preroll");
+            test.player.provide(test.frame);
+            require(phase(test.status()).equals("preparing") &&
+                phase(test.post(incomingId, 2_000, "A", LOCAL)).equals("preparing"),
+                "Crossfade started with old A audio or was discarded by the audio thread");
+
+            require(test.delete("A").getStatusCode().value() == 204, "The pending crossfade did not cancel");
+            require(test.status().getStatusCode().value() == 409 && test.player.getPlayingTrack() == outgoing,
+                "Cancellation did not clear the pending mix or replaced A");
+
+            require(phase(test.post(retryId, 2_000, "A", LOCAL)).equals("preparing"),
+                "The canceled preparation could not be restarted");
+            require(test.source.released(retryId).await(2, TimeUnit.SECONDS), "The restarted B did not preroll");
+            test.source.open(outgoingId).countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (executor.getState() == AudioTrackState.SEEKING || executor.getAudioBuffer().hasClearOnInsert()) {
+                require(System.nanoTime() < deadline, "A did not decode new audio");
+                Thread.sleep(2);
+            }
+            require(outgoing.getPosition() < 5_300, "The fixture consumed post-seek audio before the audio poll");
+            require(phase(test.post(retryId, 2_000, "A", LOCAL)).equals("preparing"),
+                "Crossfade used A's stale position before the first post-seek audio poll");
+            do {
+                test.provide();
+                require(System.nanoTime() < deadline, "A did not provide post-seek audio");
+            } while (test.frame.getTimecode() < 5_300);
+
+            ResponseEntity<?> active;
+            do {
+                active = test.post(retryId, 2_000, "A", LOCAL);
+                require(System.nanoTime() < deadline, "Crossfade did not start after new audio");
+                if (phase(active).equals("preparing")) Thread.sleep(5);
+            } while (phase(active).equals("preparing"));
+            long shortened = number(active, "phaseDurationMs");
+            require(phase(active).equals("mix") && shortened == outgoing.getDuration() - test.frame.getTimecode(),
+                "The mix did not shorten to A's actual remaining duration: " + shortened);
+            System.out.printf("Crossfade prepared during seek, canceled, and restarted for %d ms.%n", shortened);
+        } finally {
+            test.source.open(outgoingId).countDown();
         }
     }
 
@@ -630,8 +699,17 @@ public final class VocardCrossfadeCheck {
                                 released(info.identifier).countDown();
                             }
                             sequence++;
+                            if (sequence == 53 && info.identifier.startsWith("seek-") && info.identifier.endsWith("-b")) {
+                                released(info.identifier).countDown();
+                            }
                         }
-                    }, seek -> sequence = (int) (seek / 20));
+                    }, seek -> {
+                        if ("seek-a".equals(info.identifier)) {
+                            released(info.identifier).countDown();
+                            open(info.identifier).await();
+                        }
+                        sequence = (int) (seek / 20);
+                    });
                 }
             };
         }

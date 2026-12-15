@@ -38,14 +38,20 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
     private int limit = STARTUP_FRAMES;
     private long firstPacketAt;
     private static final int RAMP_SAMPLES = 48 * 60;
+    private static final int SEEK_RAMP_SAMPLES = DISCORD_OPUS.sampleRate * 2 / 1000;
     private final AudioProcessingContext context;
     private final ArrayDeque<AudioFrame> ready = new ArrayDeque<>();
+    // The receiver keeps its decoder across seeks. Keep the matching encoder
+    // on the render thread for the lifetime of this track, even when filters reset.
+    private AudioChunkEncoder encoder;
     private FinalPcmAudioFilter output;
     private UserProvidedAudioFilters filters;
     private long expected = -1;
     private boolean closed;
     private Thread renderer;
     private int generation;
+    // The source can refill before the player consumes its first new packet.
+    private volatile boolean awaitingSeekFrame;
     private int rendering;
     private double sourcePosition;
     private final AudioPlayerOptions snapshot = new AudioPlayerOptions();
@@ -84,6 +90,7 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
             if (closed) throw new InterruptedException("DSP released");
             if (clearOnInsert) {
                 clear();
+                awaitingSeekFrame = true;
                 clearOnInsert = false;
             }
             if (renderer == null && !DISCORD_OPUS.equals(frame.getFormat())) {
@@ -126,10 +133,18 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
         }
     }
 
+    boolean awaitingSeekFrame() {
+        return awaitingSeekFrame;
+    }
+
     @Override public AudioFrame provide() {
         synchronized (synchronizer) {
             if (closed) return TerminatorAudioFrame.INSTANCE;
-            if (renderer == null) return super.provide();
+            if (renderer == null) {
+                var frame = super.provide();
+                if (awaitingSeekFrame && frame != null && !frame.isTerminator()) awaitingSeekFrame = false;
+                return frame;
+            }
             if (ready.isEmpty()) return null;
             if (limit == STARTUP_FRAMES) {
                 // Short clips and slow live streams must not wait for a full burst indefinitely.
@@ -142,6 +157,8 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
             if (frame.isTerminator()) {
                 if (clearOnInsert) return null;
                 terminated = true;
+            } else if (awaitingSeekFrame) {
+                awaitingSeekFrame = false;
             }
             return frame;
         }
@@ -218,7 +235,11 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
             try {
                 closePipeline();
             } finally {
-                close();
+                try {
+                    if (encoder != null) encoder.close();
+                } finally {
+                    close();
+                }
             }
         }
     }
@@ -237,7 +258,9 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
         if (reset || filters == null || Math.abs(time - expected) > 2) {
             closePipeline();
             sourcePosition = time;
-            output = new FinalPcmAudioFilter(context, List.of(new Output()));
+            boolean resumeAfterSeek = reset && encoder != null;
+            if (encoder == null) encoder = DISCORD_OPUS.createEncoder(context.configuration);
+            output = new FinalPcmAudioFilter(context, List.of(new Output(resumeAfterSeek)));
             output.seekPerformed(time, time);
         }
         PcmFilterFactory requested = context.playerOptions.filterFactory.get();
@@ -277,11 +300,17 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
     }
 
     private final class Output implements AudioPostProcessor {
-        private final AudioChunkEncoder encoder = DISCORD_OPUS.createEncoder(context.configuration);
         private int volume = context.playerOptions.volumeLevel.get();
         private double gain = multiplier(volume);
         private double target = gain;
         private int remaining;
+
+        Output(boolean resumeAfterSeek) {
+            if (resumeAfterSeek) {
+                gain = 0;
+                remaining = SEEK_RAMP_SAMPLES;
+            }
+        }
 
         @Override public void process(long time, ShortBuffer pcm) throws InterruptedException {
             int requested = context.playerOptions.volumeLevel.get();
@@ -306,7 +335,9 @@ final class VocardLiveBuffer extends AllocatingAudioFrameBuffer {
             return (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(sample * gain)));
         }
 
-        @Override public void close() { encoder.close(); }
+        @Override public void close() {
+            // The filter chain owns this processor, the renderer owns the encoder.
+        }
     }
 
     // Same curve as Lavaplayer's PcmVolumeProcessor, with unity at 100.

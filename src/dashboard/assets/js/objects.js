@@ -1645,11 +1645,6 @@ class Player {
             this.controllerTrackLinkMarkup = controllerMarkup;
             $("#controller-track-actions").html(controllerMarkup);
         }
-        const trackMarkup = trackActionsHtml(currentTrack, song, { includeLink: false });
-        if (trackMarkup !== this.trackActionMarkup) {
-            this.trackActionMarkup = trackMarkup;
-            $("#now-playing-track-actions").html(trackMarkup);
-        }
 
         const recent = station && !this.isPaused && this.isPlaying() ? this.radioRecent : null;
         if (this.renderedRadioRecent === recent && this.renderedRadioSong === song) return;

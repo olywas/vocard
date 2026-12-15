@@ -6,11 +6,17 @@
 
 - Minimizing the browser or switching tabs keeps the dashboard connected. The old 30-second timer reset the player view and reloaded the queue when you returned.
 - If the connection drops in the background, the dashboard retries on return. A pending retry in a hidden tab can no longer displace the active tab. Session expiry and Discord membership checks still apply.
+- Seeking near the end of a track can now prepare the next track immediately. The crossfade starts from the first confirmed playback position after the seek and fits the time left. Audio reports include the stage and engine error code when available.
+- Removed the extra copy button below the artist in Now Playing. The title still links to the source.
+- Kept the Opus encoder running across seeks and eased in the first 2 ms of audio to reduce clicks on loud passages.
 
 ### Polski
 
 - Po zminimalizowaniu okna lub zmianie karty panel utrzymuje połączenie. Usunęliśmy licznik, który po 30 sekundach zerował widok odtwarzacza i wymuszał ponowne pobranie kolejki przy powrocie.
 - Po utracie połączenia w tle panel wznawia je po powrocie. Ukryta karta nie przejmuje już połączenia aktywnej karty przez zaplanowaną wcześniej próbę. Nadal obowiązują termin ważności sesji i kontrola członkostwa na Discordzie.
+- Podczas przewijania do końcówki utworu bot może już przygotowywać kolejny. Miks czeka na potwierdzenie nowej pozycji i trwa najwyżej tyle, ile pozostało do końca utworu. Raport audio zapisuje etap i dostępny kod błędu silnika.
+- Usunęliśmy przycisk kopiowania spod wykonawcy w sekcji „Teraz gra”. Tytuł nadal prowadzi do źródła.
+- Po przewinięciu zachowujemy stan kodera Opus i łagodnie wprowadzamy pierwsze 2 ms dźwięku, żeby ograniczyć trzaski w głośnych fragmentach.
 
 ## 1.3.1 · 2026-12-15
 
