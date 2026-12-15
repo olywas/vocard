@@ -1,6 +1,6 @@
 # Budowanie i wydawanie
 
-Kod bota znajduje się w `src/bot`, a panelu w `src/dashboard`. Zmiany wprowadzaj w źródłach JS, SCSS i katalogach tłumaczeń. Nginx i konfiguracja usług są w `docker/`. Katalog `deploy/docker/` zawiera [jeden plik Compose](../deploy/docker/compose.truenas.latest.yaml) i [wzór prywatnych ustawień](../deploy/docker/vocard.env.example). Aplikacja działa na Linux/amd64. MongoDB wymaga procesora z AVX.
+Kod bota znajduje się w `src/bot`, a panelu w `src/dashboard`. Zmiany wprowadzaj w źródłach JS, SCSS i katalogach tłumaczeń. Nginx i konfiguracja usług są w `docker/`. Katalog `deploy/docker/` zawiera [wariant pojedynczy](../deploy/docker/compose.truenas.latest.yaml), [wariant rozdzielony](../deploy/docker/compose.truenas.split.yaml) i [wzór prywatnych ustawień](../deploy/docker/vocard.env.example). Aplikacja działa na Linux/amd64. MongoDB wymaga procesora z AVX.
 
 ## Tytuły w radiu
 
@@ -23,9 +23,14 @@ node tests/check-session.cjs
 node --test tests/check-search-load.cjs
 docker build --platform linux/amd64 -t vocard:latest .
 sh tests/verify.sh vocard:latest
+node tests/smoke-split.cjs vocard:latest
 ```
 
-Ostatni test uruchamia kontener i wolumen jednorazowy. Używa rzeczywistych usług i wyszukiwania. Odpowiedzi Discorda, użytkowników na kanale i start dźwięku symuluje za pomocą skryptów zamontowanych wyłącznie na czas testu. Wymaga dostępu do GHCR, repozytoriów pluginów i YouTube. Nie używa prywatnych kont.
+Test `verify.sh` uruchamia kontener i wolumen jednorazowy. Używa rzeczywistych usług i wyszukiwania. Odpowiedzi Discorda, użytkowników na kanale i start dźwięku symuluje za pomocą skryptów zamontowanych wyłącznie na czas testu. Wymaga dostępu do GHCR, repozytoriów pluginów i YouTube. Nie używa prywatnych kont.
+
+Test `smoke-split.cjs` uruchamia osobny projekt Compose na lokalnym Dockerze. Na podstawie szablonu wystawia panel tylko w sieci testu. Sprawdza dwie sesje, odczyt raportu i strumień SSE, kolejkę z autorami oraz identyfikatory i czasy uruchomienia procesów audio podczas zatrzymania i ponownego startu web. Po restarcie loguje oba konta testowe ponownie. Zastępuje Discorda i rozruch utworu danymi testowymi. Wymaga dostępu do zależności startowych.
+
+Wariant `VOCARD_ROLE=audio` publikuje dwa klucze w pliku `/run/vocard-link/web.json` przez atomową podmianę. Rola `web` sprawdza właściciela i prawa, czeka do 120 s i odświeża procesy po zmianie kluczy. Raporty i klucze montuje tylko do odczytu. Do kontroli IPC służy wyłącznie wewnętrzny adres `ws://vocard-web:8002/ws_bot`. Jeden proces wysyłający obsługuje do 32 oczekujących komunikatów w kolejności. Pełna kolejka lub blokada zapisu na 3 s wymusza ponowne połączenie i odtworzenie stanu. Połączenie ma 2 s na zamknięcie. Domyślna rola `all` zachowuje adres lokalny. [Wagi CPU Dockera](https://docs.docker.com/engine/containers/resource_constraints/) 1024 dla audio i 256 dla web działają przy konkurencji o czas procesora. Nie rezerwują rdzeni.
 
 Po wdrożeniu sprawdź zewnętrzne HTTPS, OAuth, odmowę dla osoby spoza serwera, wspólną kolejkę i słyszalny dźwięk na dwóch kontach. Sprawdź również logowanie po odtworzeniu kontenera i kopię zapasową.
 

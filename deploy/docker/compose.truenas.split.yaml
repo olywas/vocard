@@ -7,7 +7,7 @@ services:
       VOCARD_DOMAIN: ''
       VOCARD_GUILD_ID: ''
       VOCARD_ROLE: web
-    image: ghcr.io/olywas/vocard:1.4.0-beta.1
+    image: ghcr.io/olywas/vocard:latest
     ports:
       - 192.168.1.50:47825:8080
     pull_policy: always
@@ -29,7 +29,7 @@ services:
       VOCARD_RADIO_URLS: ''
       VOCARD_ROLE: audio
       VOCARD_TOKEN: ''
-    image: ghcr.io/olywas/vocard:1.4.0-beta.1
+    image: ghcr.io/olywas/vocard:latest
     pull_policy: always
     restart: unless-stopped
     stop_grace_period: 45s

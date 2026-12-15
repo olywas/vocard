@@ -66,7 +66,7 @@ for (const target of sharedPaths) {
 }
 assert.deepEqual(Object.keys(split.volumes).sort(), web.volumes.map(vol => vol.source).sort())
 for (const service of [web, sound]) {
-    assert.equal(service.image, "ghcr.io/olywas/vocard:1.4.0-beta.1")
+    assert.equal(service.image, app.image)
     assert.equal(service.user, app.user)
     assert.equal(service.pull_policy, app.pull_policy)
     assert.equal(service.restart, app.restart)

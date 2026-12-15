@@ -2,7 +2,7 @@
 
 Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkownicy logują się własnym kontem Discord, wyszukują muzykę i dodają ją do kolejki na kanale głosowym. Dźwięk słychać na Discordzie.
 
-**[YAML dla TrueNAS](deploy/docker/compose.truenas.latest.yaml)** · [Wzór vocard.env](deploy/docker/vocard.env.example) · [Co zmieniono](CHANGELOG.md) · [Budowanie i testy](docs/development.md) · [Licencje](NOTICE.md)
+**[TrueNAS · dwa kontenery](deploy/docker/compose.truenas.split.yaml)** · [Jeden kontener](deploy/docker/compose.truenas.latest.yaml) · [Wzór vocard.env](deploy/docker/vocard.env.example) · [Co zmieniono](CHANGELOG.md) · [Budowanie i testy](docs/development.md) · [Licencje](NOTICE.md)
 
 | Źródło | Jak korzystać |
 |---|---|
@@ -21,7 +21,28 @@ W sekcji **Dalej w kolejce** otwórz menu **⋯**, żeby skopiować dane piosenk
 
 Jeśli stacja podaje dane utworu, na dolnym pasku i w sekcji **Teraz gra** zobaczysz tytuł i wykonawcę. Kliknij tytuł, żeby wyszukać piosenkę na YouTube. Podczas słuchania radia sekcja **Ostatnio w radiu** pod bieżącym utworem pokazuje wcześniejsze piosenki ze wspólnej historii sesji. Historia mieści do 12 wpisów. Podczas audycji lub przy braku danych nadawcy zobaczysz nazwę stacji. Dotyczy to też TOK FM i Radia Plus Warszawa.
 
-## Instalacja na TrueNAS
+## TrueNAS z osobnym panelem i audio
+
+Od wersji 1.4.0 [szablon dwóch usług](deploy/docker/compose.truenas.split.yaml) uruchamia ten sam obraz `latest` dwukrotnie. Zwykła aktualizacja obrazu zachowuje dotychczasową liczbę usług.
+
+| Usługa | Podaj w konfiguracji | Co obsługuje |
+|---|---|---|
+| `vocard-web` | `VOCARD_DOMAIN`, `VOCARD_CLIENT_ID`, `VOCARD_GUILD_ID`, `VOCARD_CLIENT_SECRET` | Panel, OAuth, nginx i publiczny port panelu |
+| `vocard-audio` | Te same trzy pierwsze wartości, `VOCARD_TOKEN` i opcjonalnie Spotify oraz radio | Baza, bot, Lavalink, cipher, wysyłka do Discorda i raporty |
+
+### Przejście z jednej usługi na dwie
+
+1. Zachowaj **prywatną kopię** działającego YAML, ustawień i adresu obrazu. Pobierz potrzebny raport audio. Zatrzymaj aplikację, po czym wykonaj migawkę całego katalogu danych razem z ukrytym `.runtime-secrets.json`. Migracja przerywa bieżące odtwarzanie.
+2. Edytuj tę samą aplikację w TrueNAS Apps. Wstaw [nowy szablon](deploy/docker/compose.truenas.split.yaml). Podmień przykładowy adres LAN i port na dotychczasowe. Zachowaj port wewnętrzny 8080, domenę HTTPS i ścieżkę OAuth `/callback`. Zastąp `/mnt/POOL/vocard` dotychczasową ścieżką danych **tylko przy audio**. Uruchamiaj jedną instancję bazy na tym katalogu.
+3. Uzupełnij pola zgodnie z tabelą. Jeśli używasz `vocard.env`, zachowaj jego kopię poza katalogiem danych. W kopii roboczej dla audio pozostaw tylko pola wspólne i audio. Przenieś `VOCARD_CLIENT_SECRET` do ustawień web. Web nie czyta `/config/vocard.env`. Nie udostępniaj wypełnionego YAML.
+4. Pozostaw nazwy usług, trzy wolumeny, UID i GID 568. Do reverse proxy prowadzi tylko port WWW. Port 8002 jest przeznaczony wyłącznie dla bota w prywatnej sieci Compose. Nie publikuj go na hoście. Nie podłączaj do tej sieci obcych usług.
+5. Uruchom aplikację. W **Workloads** sprawdź obie usługi, zaloguj się i sprawdź kolejkę, playlisty, raport i odsłuch. Po restarcie samego web może być potrzebne ponowne logowanie Discord. Bot ponawia połączenie z panelem co 10 s. Restart całej aplikacji zatrzymuje również audio.
+
+**Powrót do jednej usługi.** Zatrzymaj obie usługi. Przywróć poprzedni YAML i prywatne ustawienia dla jednej usługi, zachowując ten sam katalog danych. Do powrotu do konkretnej wersji użyj zapisanego obrazu z jego identyfikatorem. Sam tag `latest` wskazuje bieżące wydanie. Jeśli potrzebujesz odzyskać dane, zachowaj aktualną kopię i przywróć razem bazę i odpowiadający jej plik kluczy z jednej migawki. Nie usuwaj wolumenów podczas zmiany układu.
+
+**Diagnostyka.** `RUNTIME_LINK_TIMEOUT` oznacza, że w ciągu 120 s panel nie odczytał kluczy. Sprawdź najpierw logi audio, nazwy wolumenów i właściciela katalogu. Przy `RUNTIME_LINK_PERMISSIONS` sprawdź UID 568, tryb 0700 katalogu i 0600 pliku. Zapisz identyfikator `reference` z logu usługi. Przy `IPC_SEND_QUEUE_FULL` lub `IPC_SEND_TIMEOUT` panel nadrabia stan po ponownym połączeniu. Sprawdź kolejkę przed ponowieniem ostatniego polecenia. Wykresy CPU, sieci i pamięci w panelu dotyczą kontenera audio. Obciążenie web sprawdzisz osobno w statystykach kontenerów.
+
+## Instalacja na TrueNAS z jednym kontenerem
 
 Potrzebujesz TrueNAS z Dockerem i Apps, procesora x86-64 z AVX, domeny HTTPS i reverse proxy z obsługą WebSocket. Aplikacja używa **jednego kontenera** `ghcr.io/olywas/vocard:latest` uruchamianego jako UID i GID `568`. Na NAS wystarczy krótki YAML oraz prywatny katalog danych. Klucze możesz przechowywać w osobnym pliku.
 
@@ -134,7 +155,7 @@ Panel nie ma formularza do wprowadzania danych Discorda, kluczy Spotify ani list
 - [Katalog stacji](src/bot/voicelink/stations.json) zawiera między innymi RMF FM, Radio ZET, ESKĘ, VOX FM, TOK FM, Radio 357 i Radio Nowy Świat. Panel pobiera loga z [MyRadioOnline](https://myradioonline.pl/) i [Radio France](https://charte.radiofrance.fr/fip.php). Jeśli logo się nie załaduje, zobaczysz domyślną okładkę. Stacje mogą zmieniać adresy lub ograniczać dostęp regionalnie.
 - Opcjonalne `VOCARD_RADIO_URLS` **zastępuje** listę domyślną. Podaj zaufane pełne adresy oddzielone przecinkiem. W zakładce widać stacje z katalogu, których adres jest na Twojej liście. Inny dopuszczony adres wklej do wyszukiwarki. Używaj publicznych strumieni bez prywatnych tokenów.
 
-Po edycji `vocard.env` uruchom aplikację ponownie. Nie udostępniaj jej katalogu przez WWW. Ogranicz ruch kontenera do sieci administracyjnej i usług LAN. Wszystkie procesy pracują w jednym kontenerze pod tym samym użytkownikiem. Współdzielą zasoby i uprawnienia do katalogu danych.
+Po edycji `vocard.env` uruchom aplikację ponownie. Nie udostępniaj jej katalogu przez WWW. Ogranicz ruch kontenera do sieci administracyjnej i usług LAN. W wariancie pojedynczym wszystkie procesy współdzielą zasoby i uprawnienia do katalogu danych.
 
 ## Dźwięk i krótkie przerwy
 

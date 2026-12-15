@@ -1,9 +1,12 @@
 # Release notes / Zmiany w tym forku
 
-## 1.3.2 · 2026-12-15
+## 1.4.0 · 2026-12-15
 
 ### English
 
+- An optional two-service TrueNAS template runs the dashboard separately from the bot and audio engine. The dashboard can restart while the bot keeps playing. The existing single-service setup stays available.
+- Only the audio service opens the database and owns the settings directory. The web service reads the shared session keys and audio reports through read-only volumes.
+- The bot sends updates to the dashboard through a bounded queue. If web stops reading, the bot can continue playback and reconnect. A dashboard restart requires a fresh web session.
 - Minimizing the browser or switching tabs keeps the dashboard connected. The old 30-second timer reset the player view and reloaded the queue when you returned.
 - If the connection drops in the background, the dashboard retries on return. A pending retry in a hidden tab can no longer displace the active tab. Session expiry and Discord membership checks still apply.
 - Seeking near the end of a track can now prepare the next track immediately. The crossfade starts from the first confirmed playback position after the seek and fits the time left. Audio reports include the stage and engine error code when available.
@@ -12,6 +15,9 @@
 
 ### Polski
 
+- Opcjonalny szablon dla TrueNAS oddziela panel od bota i silnika audio. Panel można zrestartować podczas odtwarzania muzyki. Nadal można korzystać z jednej usługi.
+- Tylko usługa audio otwiera bazę i zarządza katalogiem ustawień. Panel odczytuje współdzielone klucze sesji i raporty z wolumenów tylko do odczytu.
+- Bot wysyła aktualizacje panelu przez kolejkę o ograniczonej pojemności. Jeśli panel przestanie odbierać dane, bot może kontynuować odtwarzanie i ponowić połączenie. Restart panelu wymaga odnowienia sesji WWW.
 - Po zminimalizowaniu okna lub zmianie karty panel utrzymuje połączenie. Usunęliśmy licznik, który po 30 sekundach zerował widok odtwarzacza i wymuszał ponowne pobranie kolejki przy powrocie.
 - Po utracie połączenia w tle panel wznawia je po powrocie. Ukryta karta nie przejmuje już połączenia aktywnej karty przez zaplanowaną wcześniej próbę. Nadal obowiązują termin ważności sesji i kontrola członkostwa na Discordzie.
 - Podczas przewijania do końcówki utworu bot może już przygotowywać kolejny. Miks czeka na potwierdzenie nowej pozycji i trwa najwyżej tyle, ile pozostało do końca utworu. Raport audio zapisuje etap i dostępny kod błędu silnika.

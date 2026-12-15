@@ -47,6 +47,8 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
       - name: Test the image with synthetic credentials
         run: sh tests/verify.sh vocard:check
+      - name: Test split services and dashboard restart
+        run: node tests/smoke-split.cjs vocard:check
       - name: Publish the tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:

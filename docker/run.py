@@ -28,7 +28,7 @@ ROLE_SECRETS = {
     "audio": ("VOCARD_TOKEN",),
     "web": ("VOCARD_CLIENT_SECRET",),
 }
-RELEASE = "1.4.0-beta.1"
+RELEASE = "1.4.0"
 SPOTIFY = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
 RADIO = "VOCARD_RADIO_URLS"
 STATIONS_FILE = Path(__file__).resolve().parents[1] / "bot" / "voicelink" / "stations.json"
