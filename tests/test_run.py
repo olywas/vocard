@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import json
 import os
 import signal
 import stat
@@ -117,6 +118,153 @@ class RuntimeTest(unittest.TestCase):
                 for owner, value in (("bot", "discord-test-token"), ("dashboard", "oauth-test-secret")):
                     if name != owner:
                         self.assertNotIn(value, child_env.values())
+
+    def test_web_reads_environment_without_consulting_audio_config(self):
+        (self.config / "vocard.env").write_bytes(b"\xff")
+        environ = PUBLIC | {"VOCARD_ROLE": "web", "SPOTIFY_CLIENT_ID": "unused"}
+        values = self.runtime.load_settings(self.config, environ)
+        self.assertNotIn("VOCARD_TOKEN", values)
+        self.assertNotIn("SPOTIFY_CLIENT_ID", values)
+        self.assertNotIn("VOCARD_RADIO_URLS", values)
+        self.assertEqual(values["VOCARD_CLIENT_SECRET"], "oauth-test-secret")
+        del environ["VOCARD_CLIENT_SECRET"]
+        with self.assertRaises(self.runtime.RuntimeFailure) as result:
+            self.runtime.load_settings(self.config, environ)
+        self.assertEqual(result.exception.code, "RUNTIME_CONFIG_REQUIRED")
+        self.assertIn("VOCARD_CLIENT_SECRET", str(result.exception))
+        self.assertNotIn("/config", str(result.exception))
+
+    def test_audio_uses_private_config_without_oauth_credentials(self):
+        (self.config / "vocard.env").write_text("VOCARD_TOKEN=token-from-file\n", encoding="utf-8")
+        environ = PUBLIC | {"VOCARD_ROLE": "audio", "VOCARD_TOKEN": ""}
+        values = self.runtime.load_settings(self.config, environ)
+        self.assertNotIn("VOCARD_CLIENT_SECRET", values)
+        self.assertEqual(values["VOCARD_TOKEN"], "token-from-file")
+        self.assertIn("icecast.radiofrance.fr/fip-midfi.mp3", values["VOCARD_RADIO_URLS"])
+
+    def test_refuses_an_unknown_role(self):
+        with self.assertRaises(self.runtime.RuntimeFailure) as result:
+            self.runtime.load_settings(self.config, PUBLIC | {"VOCARD_ROLE": "unrecognized"})
+        self.assertEqual(result.exception.code, "RUNTIME_ROLE_INVALID")
+        self.assertNotIn("unrecognized", str(result.exception))
+
+    def test_audio_health_needs_local_services_only(self):
+        passwords = self.runtime.load_secrets(self.config, create=True)
+        with (patch.dict(os.environ, {"VOCARD_ROLE": "audio"}),
+              patch.object(self.runtime, "CONFIG", self.config),
+              patch.object(self.runtime, "mongo_ready", side_effect=lambda password: password == passwords["mongo_app"]),
+              patch.object(self.runtime, "tcp_ready", side_effect=lambda port: port == 8001),
+              patch.object(self.runtime, "http_ready", side_effect=lambda port, path, headers=None:
+                           (port, path, headers) == (2333, "/version", {"Authorization": passwords["audio"]}))):
+            self.assertEqual(self.runtime.main(["health"]), 0)
+
+    def test_web_health_needs_dashboard_nginx_and_bot_link_without_mongo(self):
+        def ready(port, path, headers=None):
+            return (port, path) in ((8000, "/health"), (8080, "/health"), (8000, "/internal/ready"))
+
+        with (patch.dict(os.environ, {"VOCARD_ROLE": "web"}),
+              patch.object(self.runtime, "CONFIG", self.config / "absent"),
+              patch.object(self.runtime, "http_ready", side_effect=ready)):
+            self.assertEqual(self.runtime.main(["health"]), 0)
+
+    def test_audio_replaces_shared_credentials_after_lock_without_starting_web(self):
+        link_directory = self.config / "link"
+        link_directory.mkdir(mode=0o700)
+        link = link_directory / "web.json"
+        old = {"ipc": "a" * 64, "session": "b" * 64}
+        link.write_text(json.dumps(old), encoding="utf-8")
+        link.chmod(0o600)
+        environ = PUBLIC | {"VOCARD_ROLE": "audio"}
+        del environ["VOCARD_CLIENT_SECRET"]
+        started = {}
+
+        def start(name, _args, *, env, cwd="/tmp"):
+            started[name] = env
+            return Mock(pid=len(started))
+
+        with (patch.dict(os.environ, environ, clear=True),
+              patch.multiple(self.runtime, CONFIG=self.config, WEB_LINK=link),
+              patch.object(self.runtime, "Supervisor") as supervisor_class,
+              patch.object(self.runtime, "initialize_mongo"),
+              patch.object(self.runtime, "lavalink_pause_logging", return_value=[]),
+              redirect_stderr(io.StringIO()) as output):
+            supervisor = supervisor_class.return_value
+            supervisor.start.side_effect = start
+            supervisor.check.side_effect = self.runtime.StopRequested
+            with self.runtime.lock_config(self.config):
+                self.assertEqual(self.runtime.main([]), 1)
+                self.assertIn("RUNTIME_CONFIG_IN_USE", output.getvalue())
+                self.assertEqual(json.loads(link.read_bytes()), old)
+            with link.open("rb") as descriptor:
+                self.assertEqual(self.runtime.main([]), 0)
+                self.assertEqual(json.load(descriptor), old)
+
+        passwords = self.runtime.load_secrets(self.config)
+        self.assertEqual(json.loads(link.read_bytes()), {"ipc": passwords["ipc"], "session": passwords["session"]})
+        self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o600)
+        self.assertEqual(list(started), ["mongo", "cipher_install", "cipher", "lavalink", "bot"])
+        self.assertEqual(started["bot"]["VOCARD_IPC_HOST"], "vocard-web")
+        self.assertEqual(started["bot"]["VOCARD_IPC_PORT"], "8002")
+        self.assertNotIn("VOCARD_DASHBOARD_PID", started["bot"])
+
+    def test_web_waits_for_keys_then_restarts_its_children_on_rotation(self):
+        link = self.config / "web.json"
+        template = self.config / "nginx-ipc.conf"
+        template.write_text("# internal IPC configuration\n", encoding="utf-8")
+        include = self.config / "nginx" / "nginx-ipc.conf"
+        environ = PUBLIC | {"VOCARD_ROLE": "web"}
+        del environ["VOCARD_TOKEN"]
+        started = []
+        clock = 0
+
+        def start(name, _args, *, env, cwd="/tmp"):
+            started.append((name, env))
+
+        def publish(ipc, session):
+            pending = link.with_suffix(".pending")
+            pending.write_text(json.dumps({"ipc": ipc * 64, "session": session * 64}), encoding="utf-8")
+            pending.chmod(0o600)
+            pending.replace(link)
+
+        def sleep(seconds):
+            nonlocal clock
+            clock += seconds
+            if not link.exists():
+                self.assertEqual(started, [])
+                publish("a", "b")
+            elif len(started) == 2:
+                publish("c", "d")
+            elif len(started) == 4:
+                raise self.runtime.StopRequested
+
+        with (patch.dict(os.environ, environ, clear=True),
+              patch.multiple(self.runtime, CONFIG=self.config / "absent", WEB_LINK=link,
+                             NGINX_IPC_TEMPLATE=template, NGINX_IPC_INCLUDE=include),
+              patch.object(self.runtime, "Supervisor") as supervisor_class,
+              patch.object(self.runtime.time, "monotonic", side_effect=lambda: clock),
+              patch.object(self.runtime.time, "sleep", side_effect=sleep)):
+            supervisor = supervisor_class.return_value
+            supervisor.start.side_effect = start
+            self.assertEqual(self.runtime.main([]), 0)
+            self.assertEqual(supervisor.close.call_count, 2)
+
+        self.assertEqual([name for name, _ in started], ["dashboard", "nginx", "dashboard", "nginx"])
+        self.assertEqual(started[0][1]["PASSWORD"], "a" * 64)
+        self.assertEqual(started[2][1]["PASSWORD"], "c" * 64)
+        self.assertEqual(started[2][1]["SECRET_KEY"], "d" * 64)
+        self.assertEqual(include.read_bytes(), template.read_bytes())
+
+    def test_web_refuses_shared_credentials_with_public_permissions(self):
+        link = self.config / "web.json"
+        link.write_text(json.dumps({"ipc": "a" * 64, "session": "b" * 64}), encoding="utf-8")
+        link.chmod(0o644)
+        with (patch.dict(os.environ, PUBLIC | {"VOCARD_ROLE": "web"}, clear=True),
+              patch.multiple(self.runtime, CONFIG=self.config / "absent", WEB_LINK=link),
+              redirect_stderr(io.StringIO()) as output):
+            self.assertEqual(self.runtime.main([]), 1)
+        self.assertIn("RUNTIME_LINK_PERMISSIONS", output.getvalue())
+        self.assertNotIn("a" * 64, output.getvalue())
+
 
     def test_credentials_keep_identity_and_restrict_access(self):
         with self.runtime.lock_config(self.config):

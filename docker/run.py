@@ -1,5 +1,6 @@
 """Container startup, process supervision and local readiness for Vocard."""
 
+import errno
 import fcntl
 import http.client
 import json
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -21,7 +22,13 @@ from urllib.parse import urlsplit
 
 CONFIG = Path("/config")
 LOOPBACK = "127.0.0.1"
-REQUIRED = ("VOCARD_DOMAIN", "VOCARD_CLIENT_ID", "VOCARD_GUILD_ID", "VOCARD_TOKEN", "VOCARD_CLIENT_SECRET")
+COMMON_SETTINGS = ("VOCARD_DOMAIN", "VOCARD_CLIENT_ID", "VOCARD_GUILD_ID")
+ROLE_SECRETS = {
+    "all": ("VOCARD_TOKEN", "VOCARD_CLIENT_SECRET"),
+    "audio": ("VOCARD_TOKEN",),
+    "web": ("VOCARD_CLIENT_SECRET",),
+}
+RELEASE = "1.4.0-beta.1"
 SPOTIFY = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
 RADIO = "VOCARD_RADIO_URLS"
 STATIONS_FILE = Path(__file__).resolve().parents[1] / "bot" / "voicelink" / "stations.json"
@@ -29,6 +36,11 @@ if not STATIONS_FILE.is_file():  # Source checkout
     STATIONS_FILE = Path(__file__).resolve().parents[1] / "src" / "bot" / "voicelink" / "stations.json"
 DEFAULT_RADIO = ",".join(station["url"] for station in json.loads(STATIONS_FILE.read_text("utf-8")))
 SECRET_NAMES = ("mongo_admin", "mongo_app", "audio", "ipc", "session")
+WEB_SECRET_NAMES = ("ipc", "session")
+WEB_LINK = Path("/run/vocard-link/web.json")
+WEB_LINK_POLL_SECONDS = 2
+NGINX_IPC_TEMPLATE = Path("/etc/nginx/vocard-ipc/nginx-ipc.conf")
+NGINX_IPC_INCLUDE = Path("/tmp/vocard-nginx/nginx-ipc.conf")
 CIPHER_PATH = "/tmp/yt-server"
 LAVALINK_PAUSE_LOG = Path("/tmp/vocard-jvm/pauses.log")
 SHUTDOWN_GRACE_SECONDS = 30
@@ -51,30 +63,45 @@ def report_failure(error):
         code, detail = error.code, str(error)
     else:
         code, detail = "RUNTIME_UNEXPECTED", f"Unexpected {type(error).__name__}. Check the image and configuration."
-    print(f"{timestamp} vocard runtime {code} reference={incident} {detail}", file=sys.stderr, flush=True)
+    print(f"{timestamp} vocard runtime {code} reference={incident} release={RELEASE} {detail}", file=sys.stderr, flush=True)
 
 
-def load_settings(config, environ):
+def runtime_role(environ):
+    role = (environ.get("VOCARD_ROLE") or "all").strip()
+    if role not in ROLE_SECRETS:
+        raise RuntimeFailure("RUNTIME_ROLE_INVALID", "Set VOCARD_ROLE to all, audio or web.")
+    return role
+
+
+def read_config_settings(config):
     from dotenv import dotenv_values
 
     try:
         with (config / "vocard.env").open(encoding="utf-8-sig") as stream:
-            file_values = dotenv_values(stream=stream, interpolate=False)
+            return dotenv_values(stream=stream, interpolate=False)
     except FileNotFoundError:
-        file_values = {}
+        return {}
     except (OSError, UnicodeError) as error:
         raise RuntimeFailure("RUNTIME_CONFIG_READ", "Check access and encoding of /config/vocard.env.") from error
 
-    values = {}
-    for key in (*REQUIRED, *SPOTIFY, RADIO):
+
+def load_settings(config, environ):
+    role = runtime_role(environ)
+    required = COMMON_SETTINGS + ROLE_SECRETS[role]
+    optional = () if role == "web" else (*SPOTIFY, RADIO)
+    file_values = {} if role == "web" else read_config_settings(config)
+
+    values = {"VOCARD_ROLE": role}
+    for key in (*required, *optional):
         value = environ.get(key) or ""
         if not value.strip():
             value = file_values.get(key) or ""
         values[key] = value if value.strip() else ""
 
-    if missing := [key for key in REQUIRED if not values[key]]:
-        raise RuntimeFailure("RUNTIME_CONFIG_REQUIRED", f"Set {', '.join(missing)} in the app or /config/vocard.env.")
-    if bool(values[SPOTIFY[0]]) != bool(values[SPOTIFY[1]]):
+    if missing := [key for key in required if not values[key]]:
+        location = "in the app" if role == "web" else "in the app or /config/vocard.env"
+        raise RuntimeFailure("RUNTIME_CONFIG_REQUIRED", f"Set {', '.join(missing)} {location}.")
+    if bool(values.get(SPOTIFY[0])) != bool(values.get(SPOTIFY[1])):
         raise RuntimeFailure("RUNTIME_CONFIG_SPOTIFY_PAIR", "Set both Spotify fields or leave both empty.")
 
     invalid = []
@@ -88,15 +115,17 @@ def load_settings(config, environ):
         value = values[key]
         if not re.fullmatch(r"[1-9][0-9]{16,19}", value) or int(value) >= 2**64:
             invalid.append(key)
-    for key in ("VOCARD_TOKEN", "VOCARD_CLIENT_SECRET", *SPOTIFY):
-        if len(values[key]) > 4096 or any(not 33 <= ord(char) <= 126 for char in values[key]):
+    for key in (*ROLE_SECRETS[role], *SPOTIFY):
+        value = values.get(key, "")
+        if len(value) > 4096 or any(not 33 <= ord(char) <= 126 for char in value):
             invalid.append(key)
-    radio_urls = [url.strip() for url in (values[RADIO] or DEFAULT_RADIO).split(",")]
-    if not all(valid_radio_url(url) for url in radio_urls):
-        invalid.append(RADIO)
+    if role != "web":
+        radio_urls = [url.strip() for url in (values[RADIO] or DEFAULT_RADIO).split(",")]
+        if not all(valid_radio_url(url) for url in radio_urls):
+            invalid.append(RADIO)
+        values[RADIO] = ",".join(radio_urls)
     if invalid:
         raise RuntimeFailure("RUNTIME_CONFIG_INVALID", f"Check the documented format of {', '.join(invalid)}.")
-    values[RADIO] = ",".join(radio_urls)
     return values
 
 
@@ -167,23 +196,89 @@ def load_secrets(config, *, create=False):
     except ValueError:
         values = None
 
-    if (not isinstance(values, dict) or set(values) != set(SECRET_NAMES)
-            or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in values.values())):
+    if not valid_secrets(values, SECRET_NAMES):
         raise RuntimeFailure("RUNTIME_SECRETS_INVALID", "Restore /config/.runtime-secrets.json from its matching backup.")
     return values
 
 
+def valid_secrets(values, names):
+    return (isinstance(values, dict) and set(values) == set(names)
+            and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in values.values()))
+
+
+def require_link_directory():
+    info = WEB_LINK.parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise RuntimeFailure("RUNTIME_LINK_PERMISSIONS",
+                             "Use a /run/vocard-link directory owned by UID 568 with mode 0700.")
+
+
+def require_link_file(descriptor):
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise RuntimeFailure("RUNTIME_LINK_PERMISSIONS",
+                             "Use a regular /run/vocard-link/web.json file owned by UID 568 with mode 0600.")
+
+
+def publish_web_link(passwords):
+    pending = None
+    try:
+        require_link_directory()
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=WEB_LINK.parent, delete=False) as file:
+            pending = Path(file.name)
+            require_link_file(file.fileno())
+            json.dump({name: passwords[name] for name in WEB_SECRET_NAMES}, file)
+            file.flush()
+            os.fsync(file.fileno())
+        pending.replace(WEB_LINK)
+        pending = None
+        directory = os.open(WEB_LINK.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError as error:
+        raise RuntimeFailure("RUNTIME_LINK_PUBLISH", "Give UID 568 write access to the audio /run/vocard-link mount.") from error
+    finally:
+        if pending is not None:
+            try:
+                pending.unlink(missing_ok=True)
+            except OSError:
+                report_failure(RuntimeFailure("RUNTIME_LINK_CLEANUP", "Check write access in /run/vocard-link and remove its temporary file."))
+
+
+def read_web_link():
+    try:
+        require_link_directory()
+        descriptor = os.open(WEB_LINK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as file:
+            require_link_file(file.fileno())
+            content = file.read(4097)
+        values = json.loads(content) if len(content) <= 4096 else None
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno in (errno.EACCES, errno.EPERM, errno.ELOOP):
+            raise RuntimeFailure("RUNTIME_LINK_PERMISSIONS",
+                                 "Check ownership, permissions and the regular file at /run/vocard-link/web.json.") from error
+        raise RuntimeFailure("RUNTIME_LINK_READ", "Check the shared /run/vocard-link mount in web.") from error
+    except (ValueError, RecursionError):
+        values = None
+
+    if not valid_secrets(values, WEB_SECRET_NAMES):
+        raise RuntimeFailure("RUNTIME_LINK_INVALID", "Check the shared volume and restart audio to republish web.json.")
+    return values
+
+
 def child_environments(values, passwords):
+    role = values["VOCARD_ROLE"]
     common = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
     common.update(HOME="/tmp", TMPDIR="/tmp")
-    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": "1.3.2"}
-    spotify = {key: values[key] for key in SPOTIFY}
+    python = common | {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "VOCARD_RELEASE": RELEASE}
     discord_ids = {"CLIENT_ID": values["VOCARD_CLIENT_ID"], "VOCARD_GUILD_ID": values["VOCARD_GUILD_ID"]}
-    return {
-        "mongo": common,
-        "cipher": common | {"HOST": LOOPBACK, "PORT": "8001", "XDG_CACHE_HOME": "/tmp/.cache"},
-        "lavalink": common | {"LAVALINK_SERVER_PASSWORD": passwords["audio"], "VOCARD_RELEASE": python["VOCARD_RELEASE"]} | spotify,
-        "dashboard": python | discord_ids | {
+    env = {}
+    if role != "audio":
+        env["dashboard"] = python | discord_ids | {
             "HOST": LOOPBACK,
             "PORT": "8000",
             "PYTHONPATH": "/opt/dashboard-deps",
@@ -191,8 +286,14 @@ def child_environments(values, passwords):
             "SECRET_KEY": passwords["session"],
             "PASSWORD": passwords["ipc"],
             "REDIRECT_URL": f"https://{values['VOCARD_DOMAIN']}/callback",
-        },
-        "bot": python | discord_ids | spotify | {
+        }
+        env["nginx"] = common
+    if role != "web":
+        spotify = {key: values[key] for key in SPOTIFY}
+        env["mongo"] = common
+        env["cipher"] = common | {"HOST": LOOPBACK, "PORT": "8001", "XDG_CACHE_HOME": "/tmp/.cache"}
+        env["lavalink"] = common | {"LAVALINK_SERVER_PASSWORD": passwords["audio"], "VOCARD_RELEASE": RELEASE} | spotify
+        env["bot"] = python | discord_ids | spotify | {
             "PYTHONPATH": "/opt/bot-deps",
             "TOKEN": values["VOCARD_TOKEN"],
             "VOCARD_DOMAIN": values["VOCARD_DOMAIN"],
@@ -202,9 +303,10 @@ def child_environments(values, passwords):
             "HAS_SPOTIFY_ID": "1" if values[SPOTIFY[0]] else "",
             "HAS_SPOTIFY_SECRET": "1" if values[SPOTIFY[1]] else "",
             "MONGODB_URL": f"mongodb://vocard:{passwords['mongo_app']}@{LOOPBACK}:27017/vocard?authSource=vocard",
-        },
-        "nginx": common,
-    }
+        }
+        if role == "audio":
+            env["bot"].update(VOCARD_IPC_HOST="vocard-web", VOCARD_IPC_PORT="8002")
+    return env
 
 
 class Supervisor:
@@ -355,16 +457,22 @@ def lavalink_ready(password):
     return http_ready(2333, "/version", {"Authorization": password})
 
 
-def health():
-    passwords = load_secrets(CONFIG)
-    for name, probe in (
-        ("mongo", lambda: mongo_ready(passwords["mongo_app"])),
-        ("cipher", lambda: tcp_ready(8001)),
-        ("lavalink", lambda: lavalink_ready(passwords["audio"])),
-        ("dashboard", lambda: http_ready(8000, "/health")),
-        ("nginx", lambda: http_ready(8080, "/health")),
-        ("bot_ipc", lambda: http_ready(8000, "/internal/ready")),
-    ):
+def health(role="all"):
+    probes = []
+    if role != "web":
+        passwords = load_secrets(CONFIG)
+        probes.extend((
+            ("mongo", lambda: mongo_ready(passwords["mongo_app"])),
+            ("cipher", lambda: tcp_ready(8001)),
+            ("lavalink", lambda: lavalink_ready(passwords["audio"])),
+        ))
+    if role != "audio":
+        probes.extend((
+            ("dashboard", lambda: http_ready(8000, "/health")),
+            ("nginx", lambda: http_ready(8080, "/health")),
+            ("bot_ipc", lambda: http_ready(8000, "/internal/ready")),
+        ))
+    for name, probe in probes:
         if not probe():
             raise RuntimeFailure(f"RUNTIME_HEALTH_{name.upper()}", f"{name} is not ready. Check the container logs.")
 
@@ -397,8 +505,70 @@ def lavalink_pause_logging():
     return ["-Xlog:async", f"-Xlog:gc=info,safepoint=info:file={path}:utctime,tags:filecount=1,filesize=512K"]
 
 
+def prepare_nginx(role):
+    try:
+        if role == "web":
+            NGINX_IPC_INCLUDE.parent.mkdir(mode=0o700, exist_ok=True)
+            NGINX_IPC_INCLUDE.write_bytes(NGINX_IPC_TEMPLATE.read_bytes())
+        else:
+            NGINX_IPC_INCLUDE.unlink(missing_ok=True)
+    except OSError as error:
+        raise RuntimeFailure("RUNTIME_NGINX_IPC_CONFIG",
+                             "Check the image and write access to /tmp/vocard-nginx.") from error
+
+
+def start_dashboard(supervisor, env):
+    dashboard = supervisor.start("dashboard", [sys.executable, "main.py"], env=env, cwd="/opt/dashboard")
+    supervisor.wait_ready("dashboard", lambda: http_ready(8000, "/health"), 60)
+    return dashboard
+
+
+def start_nginx(supervisor, env):
+    supervisor.start("nginx", ["nginx", "-g", "daemon off;"], env=env)
+    supervisor.wait_ready("nginx", lambda: http_ready(8080, "/health"), 20)
+
+
+def wait_web_link(supervisor):
+    supervisor.check()
+    passwords = read_web_link()
+    if passwords is None:
+        print("vocard runtime: waiting for audio to publish /run/vocard-link/web.json", flush=True)
+        while passwords is None:
+            time.sleep(0.25)
+            supervisor.check()
+            passwords = read_web_link()
+    return passwords
+
+
+def serve_web(supervisor, values):
+    passwords = wait_web_link(supervisor)
+    prepare_nginx("web")
+    while True:
+        env = child_environments(values, passwords)
+        start_dashboard(supervisor, env["dashboard"])
+        start_nginx(supervisor, env["nginx"])
+
+        next_check = time.monotonic() + WEB_LINK_POLL_SECONDS
+        while True:
+            supervisor.check()
+            if time.monotonic() >= next_check:
+                replacement = read_web_link()
+                if replacement is not None and replacement != passwords:
+                    print("vocard runtime: shared credentials changed, restarting web services", flush=True)
+                    supervisor.close()
+                    break
+                next_check = time.monotonic() + WEB_LINK_POLL_SECONDS
+            time.sleep(0.25)
+        passwords = wait_web_link(supervisor)
+
+
 def serve(supervisor, values):
+    role = values["VOCARD_ROLE"]
     passwords = load_secrets(CONFIG, create=True)
+    if role == "audio":
+        publish_web_link(passwords)
+    else:
+        prepare_nginx(role)
     db = CONFIG / "db"
     try:
         db.mkdir(mode=0o700, exist_ok=True)
@@ -419,15 +589,16 @@ def serve(supervisor, values):
     supervisor.wait_ready("cipher", lambda: tcp_ready(8001), 60)
     lavalink = supervisor.start("lavalink", ["java", "-Xmx1G", *lavalink_pause_logging(), "-jar", "Lavalink.jar"],
                                env=env["lavalink"], cwd="/opt/Lavalink")
-    dashboard = supervisor.start("dashboard", [sys.executable, "main.py"], env=env["dashboard"], cwd="/opt/dashboard")
-    supervisor.wait_ready("dashboard", lambda: http_ready(8000, "/health"), 60)
-    supervisor.wait_ready("lavalink", lambda: lavalink_ready(passwords["audio"]), 180)
     # Private to this process tree. Sample only our children, without scanning /proc.
     metrics = {"VOCARD_MONGO_PID": str(mongo.pid), "VOCARD_CIPHER_PID": str(cipher.pid),
-               "VOCARD_LAVALINK_PID": str(lavalink.pid), "VOCARD_DASHBOARD_PID": str(dashboard.pid)}
+               "VOCARD_LAVALINK_PID": str(lavalink.pid)}
+    if role == "all":
+        dashboard = start_dashboard(supervisor, env["dashboard"])
+        metrics["VOCARD_DASHBOARD_PID"] = str(dashboard.pid)
+    supervisor.wait_ready("lavalink", lambda: lavalink_ready(passwords["audio"]), 180)
     supervisor.start("bot", [sys.executable, "main.py"], env=env["bot"] | metrics, cwd="/opt/bot")
-    supervisor.start("nginx", ["nginx", "-g", "daemon off;"], env=env["nginx"])
-    supervisor.wait_ready("nginx", lambda: http_ready(8080, "/health"), 20)
+    if role == "all":
+        start_nginx(supervisor, env["nginx"])
     while True:
         supervisor.check()
         time.sleep(0.25)
@@ -436,7 +607,7 @@ def serve(supervisor, values):
 def main(args):
     try:
         if args == ["health"]:
-            health()
+            health(runtime_role(os.environ))
             return 0
         if args == ["install-cipher"]:
             from cipher import install
@@ -452,9 +623,11 @@ def main(args):
         for signum in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, supervisor.request_stop)
         values = load_settings(CONFIG, os.environ)
-        with lock_config(CONFIG):
+        web = values["VOCARD_ROLE"] == "web"
+        with nullcontext() if web else lock_config(CONFIG):
             try:
-                serve(supervisor, values)
+                launch = serve_web if web else serve
+                launch(supervisor, values)
             finally:
                 supervisor.close()
     except StopRequested:

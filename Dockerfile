@@ -93,7 +93,7 @@ COPY --from=patched /opt/Lavalink/libvocard-opus.so /opt/Lavalink/
 COPY --from=patched /opt/Lavalink/vocard-udp /opt/Lavalink/vocard-udp
 COPY --from=opus-build /build/COPYING /usr/share/doc/libvocard-opus/COPYING
 COPY --from=deps /opt /opt
-RUN install -d -o 568 -g 568 -m 0700 /config /opt/Lavalink/plugins \
+RUN install -d -o 568 -g 568 -m 0700 /config /opt/Lavalink/plugins /run/vocard-link /tmp/vocard-audio /tmp/vocard-jvm \
     && java -version && ldd /usr/local/bin/mongod | grep -q libc.so
 COPY --from=soundcloud --chown=568:568 /build/vocard-prefetch.jar /opt/Lavalink/plugins/
 
@@ -106,6 +106,7 @@ FROM base
 WORKDIR /opt/runtime
 COPY docker/application.yml /opt/Lavalink/application.yml
 COPY docker/nginx.conf /etc/nginx/nginx.conf
+COPY docker/nginx-ipc.conf /etc/nginx/vocard-ipc/nginx-ipc.conf
 COPY src/bot /opt/bot/
 COPY docker/bot.config.json /opt/bot/settings.json
 COPY src/dashboard /opt/dashboard/
