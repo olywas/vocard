@@ -39,6 +39,7 @@ SECRET_NAMES = ("mongo_admin", "mongo_app", "audio", "ipc", "session")
 WEB_SECRET_NAMES = ("ipc", "session")
 WEB_LINK = Path("/run/vocard-link/web.json")
 WEB_LINK_POLL_SECONDS = 2
+WEB_LINK_WAIT_SECONDS = 120
 NGINX_IPC_TEMPLATE = Path("/etc/nginx/vocard-ipc/nginx-ipc.conf")
 NGINX_IPC_INCLUDE = Path("/tmp/vocard-nginx/nginx-ipc.conf")
 CIPHER_PATH = "/tmp/yt-server"
@@ -529,15 +530,19 @@ def start_nginx(supervisor, env):
 
 
 def wait_web_link(supervisor):
+    deadline = time.monotonic() + WEB_LINK_WAIT_SECONDS
     supervisor.check()
-    passwords = read_web_link()
-    if passwords is None:
-        print("vocard runtime: waiting for audio to publish /run/vocard-link/web.json", flush=True)
-        while passwords is None:
-            time.sleep(0.25)
-            supervisor.check()
-            passwords = read_web_link()
-    return passwords
+    if (passwords := read_web_link()) is not None:
+        return passwords
+    print("vocard runtime: waiting for audio to publish /run/vocard-link/web.json", flush=True)
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(0.25, remaining))
+        supervisor.check()
+        if (passwords := read_web_link()) is not None:
+            return passwords
+    raise RuntimeFailure("RUNTIME_LINK_TIMEOUT",
+                         f"web.json was unavailable for {WEB_LINK_WAIT_SECONDS} seconds. "
+                         "Check that audio is running and both services share /run/vocard-link.")
 
 
 def serve_web(supervisor, values):
@@ -553,8 +558,11 @@ def serve_web(supervisor, values):
             supervisor.check()
             if time.monotonic() >= next_check:
                 replacement = read_web_link()
-                if replacement is not None and replacement != passwords:
-                    print("vocard runtime: shared credentials changed, restarting web services", flush=True)
+                if replacement != passwords:
+                    if replacement is None:
+                        print("vocard runtime: shared credentials missing, stopping web services", flush=True)
+                    else:
+                        print("vocard runtime: shared credentials changed, restarting web services", flush=True)
                     supervisor.close()
                     break
                 next_check = time.monotonic() + WEB_LINK_POLL_SECONDS

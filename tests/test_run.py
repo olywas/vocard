@@ -254,6 +254,76 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(started[2][1]["SECRET_KEY"], "d" * 64)
         self.assertEqual(include.read_bytes(), template.read_bytes())
 
+    def test_web_exits_after_waiting_120_seconds_for_missing_keys(self):
+        link = self.config / "web.json"
+        clock = 0
+
+        def sleep(seconds):
+            nonlocal clock
+            clock += seconds
+            if clock > 120:
+                raise self.runtime.StopRequested
+
+        with (patch.dict(os.environ, PUBLIC | {"VOCARD_ROLE": "web"}, clear=True),
+              patch.object(self.runtime, "WEB_LINK", link),
+              patch.object(self.runtime.time, "monotonic", side_effect=lambda: clock),
+              patch.object(self.runtime.time, "sleep", side_effect=sleep),
+              redirect_stderr(io.StringIO()) as output):
+            self.assertEqual(self.runtime.main([]), 1)
+        self.assertEqual(clock, 120)
+        self.assertIn("RUNTIME_LINK_TIMEOUT", output.getvalue())
+        self.assertIn("120 seconds", output.getvalue())
+
+    def test_web_keeps_same_keys_then_stops_and_recovers_after_link_disappears(self):
+        link = self.config / "web.json"
+        template = self.config / "nginx-ipc.conf"
+        template.write_text("# internal IPC configuration\n", encoding="utf-8")
+        include = self.config / "nginx" / "nginx-ipc.conf"
+        clock = 0
+        events = []
+        snapshots = {}
+
+        def publish(ipc, session):
+            pending = link.with_suffix(".pending")
+            pending.write_text(json.dumps({"ipc": ipc * 64, "session": session * 64}), encoding="utf-8")
+            pending.chmod(0o600)
+            pending.replace(link)
+
+        def start(name, _args, *, env, cwd="/tmp"):
+            events.append((name, env.get("PASSWORD")))
+
+        def sleep(seconds):
+            nonlocal clock
+            clock += seconds
+            if clock == 0.25:
+                publish("a", "b")
+            elif clock == 2.25:
+                snapshots["same"] = events.copy()
+                link.unlink()
+            elif clock == 4.75:
+                snapshots["missing"] = events.copy()
+                publish("c", "d")
+            elif clock == 7:
+                snapshots["republished"] = events.copy()
+                raise self.runtime.StopRequested
+
+        publish("a", "b")
+        with (patch.dict(os.environ, PUBLIC | {"VOCARD_ROLE": "web"}, clear=True),
+              patch.multiple(self.runtime, WEB_LINK=link, NGINX_IPC_TEMPLATE=template, NGINX_IPC_INCLUDE=include),
+              patch.object(self.runtime, "Supervisor") as supervisor_class,
+              patch.object(self.runtime.time, "monotonic", side_effect=lambda: clock),
+              patch.object(self.runtime.time, "sleep", side_effect=sleep)):
+            supervisor = supervisor_class.return_value
+            supervisor.start.side_effect = start
+            supervisor.close.side_effect = lambda: events.append(("close", None))
+            self.assertEqual(self.runtime.main([]), 0)
+
+        first = [("dashboard", "a" * 64), ("nginx", None)]
+        stopped = first + [("close", None)]
+        self.assertEqual(snapshots["same"], first)
+        self.assertEqual(snapshots["missing"], stopped)
+        self.assertEqual(snapshots["republished"], stopped + [("dashboard", "c" * 64), ("nginx", None)])
+
     def test_web_refuses_shared_credentials_with_public_permissions(self):
         link = self.config / "web.json"
         link.write_text(json.dumps({"ipc": "a" * 64, "session": "b" * 64}), encoding="utf-8")
