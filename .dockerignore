@@ -36,6 +36,11 @@ src/dashboard/static/vendor/
 !docs/development.md
 !docs/runtime-permissions.md
 !README.md
+!README.pl.md
+!docs/setup.md
+!docs/showcase/
+!docs/showcase/*.jpg
+!docs/showcase/crossfade.gif
 !LICENSE
 !NOTICE.md
 !CHANGELOG.md
