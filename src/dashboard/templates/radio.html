@@ -1,0 +1,83 @@
+                <div class="sections" id="radio-page">
+                    <div class="section">
+                        <div class="header radio-header">
+                            <div class="sub-title">
+                                <h2>{{ _('Radio') }}</h2>
+                            </div>
+                            {% if user.can_manage_radio %}
+                            <button type="button" class="radio-button radio-settings-link" aria-haspopup="dialog" aria-controls="radio-import">
+                                <span class="material-symbols-outlined" aria-hidden="true">playlist_add</span>
+                                {{ _('Import stations') }}
+                            </button>
+                            {% endif %}
+                        </div>
+                        <div class="radio-controls">
+                            <div id="radio-filters" role="group" aria-label="{{ _('Filter radio stations') }}">
+                                <button type="button" class="radio-button" data-radio-filter="all" aria-pressed="true" aria-controls="radio-stations">{{ _('All') }}</button>
+                                <button type="button" class="radio-button" data-radio-filter="PL" aria-pressed="false" aria-controls="radio-stations">{{ _('Poland') }}</button>
+                                <button type="button" class="radio-button" data-radio-filter="US" aria-pressed="false" aria-controls="radio-stations">{{ _('USA') }}</button>
+                                <button type="button" class="radio-button" data-radio-filter="international" aria-pressed="false" aria-controls="radio-stations">{{ _('International') }}</button>
+                                <button type="button" class="radio-button" data-radio-filter="custom" aria-pressed="false" aria-controls="radio-stations">{{ _('Custom stations') if language == 'pl' else _('Custom') }}</button>
+                            </div>
+                            <label class="radio-search">
+                                <span class="material-symbols-outlined" aria-hidden="true">search</span>
+                                <input id="radio-search" type="search" maxlength="120" placeholder="{{ _('Search stations') }}" aria-label="{{ _('Search stations by name, genre or country') }}" aria-controls="radio-stations">
+                            </label>
+                        </div>
+                        <div id="radio-status" class="library-status" role="status" hidden></div>
+                        <div id="radio-stations" class="card-container"></div>
+                    </div>
+                    {% include "footer.html" %}
+                </div>
+
+                {% if user.can_manage_radio %}
+                <dialog id="radio-import" class="radio-dialog" aria-labelledby="radio-import-title">
+                    <div class="radio-dialog-content">
+                        <div class="radio-import-header">
+                            <h2 id="radio-import-title">{{ _('Manage radio stations') }}</h2>
+                            <button type="button" id="radio-import-close" class="radio-button" aria-label="{{ _('Close') }}" autofocus>
+                                <span class="material-symbols-outlined" aria-hidden="true">close</span>
+                            </button>
+                        </div>
+                        <p>{{ _('Add direct public MP3 streams over HTTPS. Save changes to update the custom stations for this server.') }}</p>
+                        <p id="radio-import-note" role="status"></p>
+                        <form class="radio-import-form">
+                            <label>
+                                {{ _('Station name') }}
+                                <input type="text" name="name" maxlength="160" required>
+                            </label>
+                            <label>
+                                {{ _('MP3 stream URL') }}
+                                <input type="url" name="url" placeholder="https://" maxlength="512" required>
+                            </label>
+                            <label>
+                                {{ _('Country code (optional)') }}
+                                <input type="text" name="country" maxlength="2" placeholder="PL" autocapitalize="characters" spellcheck="false">
+                            </label>
+                            <label>
+                                {{ _('Genre (optional)') }}
+                                <input type="text" name="genre" maxlength="120">
+                            </label>
+                            <button type="submit" class="radio-button">{{ _('Add station') }}</button>
+                        </form>
+                        <div class="radio-import-batch">
+                            <label class="radio-file">
+                                <span class="radio-button">{{ _('Load radio.json or an M3U playlist') }}</span>
+                                <input id="radio-import-file" type="file" accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl">
+                            </label>
+                            <label>
+                                {{ _('Or paste an M3U playlist') }}
+                                <textarea id="radio-import-paste" rows="3" maxlength="65536" spellcheck="false" placeholder="#EXTM3U"></textarea>
+                            </label>
+                            <button type="button" id="radio-import-add-paste" class="radio-button">{{ _('Add pasted stations') }}</button>
+                        </div>
+                        <p id="radio-import-status" role="status" aria-atomic="true"></p>
+                        <ul id="radio-import-draft" aria-label="{{ _('Custom radio stations') }}" hidden></ul>
+                        <div class="radio-import-export">
+                            <button type="button" id="radio-import-save" class="radio-button" disabled>{{ _('Save radio stations') }}</button>
+                            <button type="button" id="radio-import-reload" class="radio-button" disabled>{{ _('Reload saved stations') }}</button>
+                            <button type="button" id="radio-import-download" class="radio-button" disabled>{{ _('Download radio.json') }}</button>
+                        </div>
+                    </div>
+                </dialog>
+                {% endif %}

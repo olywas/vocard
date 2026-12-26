@@ -7,8 +7,7 @@ from uuid import uuid4
 
 import aiohttp
 
-from .config import Config
-from .radio import STATIONS
+from .radio import station_for_url
 from .radio_metadata import now_playing
 
 
@@ -16,7 +15,6 @@ INTERVAL = 15
 HISTORY_SIZE = 12
 RELEASE = os.getenv("VOCARD_RELEASE", "dev")
 LOG = logging.getLogger("vocard.radio")
-_BY_URL = {row["url"]: row for row in STATIONS.values()}
 
 
 def radio_state(player):
@@ -70,10 +68,10 @@ class RadioDisplay:
         if not track or track.source != "http" or not track.is_stream:
             return
         approval = getattr(track, "_radio_approval", None)
-        station = _BY_URL.get(approval.station_url if approval else track.identifier)
-        if station and station["url"] in Config().radio_urls:
+        station = station_for_url(approval.station_url if approval else track.identifier)
+        if station:
             self.station_id = station["id"]
-            if not player._paused:
+            if not player._paused and not station.get("custom"):
                 self.task = asyncio.create_task(self._run(player, station, player._playback_id))
 
     async def _publish(self, player, playback):

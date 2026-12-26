@@ -21,6 +21,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+import asyncio
 import os
 from update import __version__
 
@@ -35,6 +36,7 @@ from typing import (
 )
 
 from .enums import SearchType
+from .radio_catalogue import IMPORT_FILE, custom_station_id, radio_url_key, read_import
 
 load_dotenv()
 
@@ -80,7 +82,13 @@ class Config:
         if not (guild_id.isascii() and guild_id.isdecimal() and len(guild_id) <= 20 and 0 < int(guild_id) < 1 << 64):
             raise ValueError("BOT_CONFIG_INVALID_GUILD: set VOCARD_GUILD_ID to the Discord server ID.")
         self.guild_id = int(guild_id)
-        self.radio_urls = frozenset(url.strip() for url in os.getenv("VOCARD_RADIO_URLS", "").split(",") if url.strip())
+        self.base_radio_urls = frozenset(
+            url.strip() for url in os.getenv("VOCARD_RADIO_URLS", "").split(",") if url.strip()
+        )
+        self.radio_import_enabled = os.getenv("VOCARD_RADIO_DEFAULTS") == "1"
+        self.radio_import_path = IMPORT_FILE
+        self.radio_import_lock = asyncio.Lock()
+        self.replace_radio_import(*read_import(self.radio_import_path))
 
         self.token: str = settings.get("token") or os.getenv("TOKEN")
         self.client_id: int = int(settings.get("client_id", 0)) or int(os.getenv("CLIENT_ID"))
@@ -120,6 +128,17 @@ class Config:
             self.ipc_client = {**self.ipc_client, "port": int(ipc_port)}
 
         self.initialized = True
+
+    def replace_radio_import(self, stations, revision):
+        managed = {}
+        if self.radio_import_enabled:
+            known = {radio_url_key(url) for url in self.base_radio_urls}
+            managed = {custom_station_id(key): row["url"] for key, row in stations.items() if key not in known}
+        self.named_radio_stations = stations
+        self.radio_import_revision = revision
+        self.managed_radio_urls = frozenset(managed.values())
+        self.radio_routes = managed
+        self.radio_urls = self.base_radio_urls | self.managed_radio_urls
 
     @classmethod
     def get_source_config(cls, source: str, type: str) -> Union[str, None]:

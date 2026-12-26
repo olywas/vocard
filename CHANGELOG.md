@@ -1,5 +1,27 @@
 # Release notes / Zmiany w tym forku
 
+## 1.5.0 · 2026-12-26
+
+### English
+
+- **Radio** now includes 38 stations and channels. Browse 16 from Poland, 15 from the United States and seven from Belgium, France and Germany. Search by station, country or genre.
+- **Server → your server → Manage radio stations** and **Radio → Import stations** open the same editor. The owner or a Discord administrator can add individual public HTTPS MP3 stations, import JSON or M3U lists, remove entries and export a copy.
+- Saving updates connected dashboards without restarting playback. Vocard checks for concurrent edits and stores the list in the audio service's existing `/config/radio.json`. A configured `VOCARD_RADIO_URLS` still takes precedence.
+- **Audio diagnostics** now links to a [public issue form](https://github.com/olywas/vocard/issues/new?template=audio.yml) for reporting playback problems. Share only redacted measurements.
+- The [English guide](https://github.com/olywas/vocard#readme) shows playlist imports, radio and the EQ in motion and explains how the audio engine changed.
+
+Keep the current YAML and storage. Pull `ghcr.io/olywas/vocard:latest` and recreate both services together for a split installation. [Station formats and limits](https://github.com/olywas/vocard/blob/v1.5.0/docs/radio.md)
+
+### Polski
+
+- **Radio** zawiera 38 stacji i kanałów. Jest 16 z Polski, 15 z USA i 7 z Belgii, Francji i Niemiec. Możesz wyszukiwać po nazwie, kraju lub gatunku.
+- Właściciel serwera i administratorzy Discorda mogą dodawać własne stacje w **Serwer → wybrany serwer → Zarządzaj stacjami radiowymi** lub **Radio → Importuj stacje**. Dodasz jeden publiczny strumień MP3 przez HTTPS albo całą listę JSON lub M3U.
+- Zapis odświeża listę w otwartych panelach bez restartu. Bot wykrywa równoczesne zmiany i zapisuje listę w `/config/radio.json`. Ręczna lista `VOCARD_RADIO_URLS` zachowuje pierwszeństwo.
+- Pod wykresami znajdziesz [formularz zgłoszenia problemu z dźwiękiem](https://github.com/olywas/vocard/issues/new?template=audio.yml). Zgłoszenie jest publiczne. Wklej tylko wybrane pomiary po usunięciu prywatnych danych.
+- README pokazuje na animacjach import playlisty Spotify, radio i korektor. Opisuje też zmiany silnika dźwięku.
+
+Zostaw dotychczasowy YAML i katalog danych. Pobierz `ghcr.io/olywas/vocard:latest` i przy układzie z dwoma kontenerami odtwórz oba z tego samego obrazu.
+
 ## 1.4.3 · 2026-12-16
 
 ### English

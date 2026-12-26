@@ -59,7 +59,7 @@ test("the queue's Now Playing card has no extra action row below the track detai
     assert.doesNotMatch(nowPlaying, /id="now-playing-track-actions"/)
 })
 
-const source = ["utils", "spotify-import", "search", "library", "action", "objects", "transformer", "websocket"].map(name =>
+const source = ["utils", "spotify-import", "search", "radio", "library", "action", "objects", "transformer", "websocket"].map(name =>
     fs.readFileSync(`src/dashboard/assets/js/${name}.js`, "utf8")
 ).join("\n")
 const appended = []
@@ -102,7 +102,7 @@ const api = vm.runInNewContext(source + `
         initPlayerState: Player.prototype.init, decode, decodeQueueTrack,
         updateTime: Player.prototype.updateTime, trackUpdate: methods.trackUpdate, updatePause: methods.updatePause,
         initPlayerSnapshot: methods.initPlayer,
-        initBot: methods.initBot, closeBot: methods.closeConnection, Player, Socket,
+        initBot: methods.initBot, closeBot: methods.closeConnection, updateRadioStations: methods.radioStations, Player, Socket,
         selectBot: Player.prototype.updateSelectedBot, DashboardLibrary,
         copyTrackText: typeof copyTrackText === "function" ? copyTrackText : null,
         copyableTrackUrl: typeof copyableTrackUrl === "function" ? copyableTrackUrl : null,
@@ -1056,7 +1056,7 @@ Object.assign(context.document, {
     getElementById: id => ({ "radio-stations": radioList, "radio-status": radioStatus })[id],
     createElement: () => ({}),
 })
-Object.assign(localeTexts.radio, { connecting: "Connecting", empty: "No stations" })
+Object.assign(localeTexts.radio, { connecting: "Connecting", empty: "No stations", noMatches: "No matches" })
 Object.assign(localeTexts.context, { addToQueue: "Add to queue" })
 localeTexts.live = "Live"
 const radioPlayer = Object.assign(Object.create(api.Player.prototype), {
@@ -1065,9 +1065,13 @@ const radioPlayer = Object.assign(Object.create(api.Player.prototype), {
 context.$ = selector => botSelectionElements[selector] ?? { text() {}, prop() {} }
 radioPlayer.library = new api.DashboardLibrary(radioPlayer)
 radioPlayer.library.loadHistory = () => {}
+radioPlayer.library.radioCountryNames = new Intl.DisplayNames(["en"], { type: "region" })
+radioPlayer.updateTrackDetails = () => {}
 const radioStations = [
     { id: "jazz", name: "Jazz & News", genre: "Jazz", logo: "https://example.test/jazz.png", trackId: "radio-encoded-jazz" },
-    { id: "pop", name: "Pop <Radio>", genre: "Pop", logo: "http://example.test/logo.png", trackId: "radio-encoded-pop" },
+    { id: "pop", name: "Pop <Radio>", genre: "Pop", logo: "http://example.test/logo.png", trackId: "radio-encoded-pop", country: "PL" },
+    { id: "soul", name: "Soul Studio", genre: "Soul", logo: "", trackId: "radio-encoded-soul", country: "US", custom: true },
+    { id: "chanson", name: "Chanson Paris", genre: "Chanson", trackId: "radio-encoded-chanson", country: "FR" },
     { id: "broken", name: "No track", genre: "Pop", logo: null },
 ]
 api.initBot(radioPlayer, { ...firstBot, radioStations })
@@ -1077,17 +1081,39 @@ assert.match(radioList.innerHTML, /class="thumbnail"[\s\S]*play_circle/)
 assert.match(radioList.innerHTML, /Jazz &amp; News/)
 assert.match(radioList.innerHTML, /Pop &lt;Radio&gt;/)
 assert.match(radioList.innerHTML, /src="https:\/\/example\.test\/jazz\.png"[^>]+referrerpolicy="no-referrer"/)
-assert.match(radioList.innerHTML, /src="\/static\/img\/notFound\.png"/)
-assert.doesNotMatch(radioList.innerHTML, /http:\/\/example|No track|data-radio-type/)
+assert.match(radioList.innerHTML, /class="radio-cover"[^>]*>PR<\/div>/)
+assert.match(radioList.innerHTML, /class="description">Poland · Pop<\/p>/)
+assert.match(radioList.innerHTML, /aria-description="United States · Soul"/)
+assert.doesNotMatch(radioList.innerHTML, /http:\/\/example|notFound\.png|No track|data-radio-type/)
 assert.equal(radioStatus.hidden, true)
 assert.doesNotMatch(api.buildTrackCardHtml(track), /data-play-on-click/)
 const liveTrack = { ...track, isStream: true, length: Number.MAX_SAFE_INTEGER }
 assert.match(api.buildTrackRowHtml(1, liveTrack), /<p>Live<\/p>/)
 assert.doesNotMatch(api.buildQueueTrackHtml(liveTrack), /\d{6,}:/)
+radioPlayer.library.radioFilter = "US"
+radioPlayer.library.renderRadioStations()
+assert.match(radioList.innerHTML, /Soul Studio/)
+assert.doesNotMatch(radioList.innerHTML, /Jazz &amp; News|Chanson Paris|Pop &lt;Radio&gt;/)
+radioPlayer.library.radioFilter = "international"
+radioPlayer.library.radioSearch = "France chanson"
+radioPlayer.library.renderRadioStations()
+assert.match(radioList.innerHTML, /Chanson Paris/)
+assert.doesNotMatch(radioList.innerHTML, /Jazz &amp; News|Soul Studio|Pop &lt;Radio&gt;/)
+radioPlayer.library.radioSearch = "No station"
+radioPlayer.library.renderRadioStations()
+assert.equal(radioStatus.textContent, "No matches")
 api.closeBot(radioPlayer, {})
 assert.equal(radioList.innerHTML, "")
 assert.equal(radioStatus.textContent, "Connecting")
-api.initBot(radioPlayer, { ...firstBot, radioStations: [] })
+api.initBot(radioPlayer, { ...firstBot, radioStations })
+assert.equal(radioStatus.textContent, "No matches", "reconnect keeps the active search")
+radioPlayer.library.radioFilter = "custom"
+radioPlayer.library.radioSearch = ""
+radioPlayer.library.renderRadioStations()
+assert.match(radioList.innerHTML, /Soul Studio/)
+api.updateRadioStations(radioPlayer, { radioStations: [radioStations[3]] })
+assert.equal(radioStatus.textContent, "No matches", "catalog broadcasts refresh the current view")
+api.updateRadioStations(radioPlayer, { radioStations: [] })
 assert.equal(radioStatus.textContent, "No stations")
 context.$ = previousJQuery
 
@@ -1164,3 +1190,4 @@ require("./check-dj-layout.cjs")
 require("./check-dj-scratch.cjs")
 require("./check-dj-tuning.cjs")
 require("./check-volume.cjs")
+require("./test-radio.cjs")

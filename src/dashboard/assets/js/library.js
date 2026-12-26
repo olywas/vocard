@@ -280,15 +280,19 @@ class DashboardLibrary {
         const list = document.getElementById("radio-stations");
         if (!list) return;
         const stations = bot?.radioStations ?? [];
-        list.innerHTML = stations.map(({ name, genre, logo, trackId }) => {
+        const matches = matchRadioStations(stations, this.radioFilter, this.radioSearch, this.radioCountryNames);
+        list.innerHTML = matches.map(({ name, genre, country, logo, trackId }) => {
             const artworkUrl = webUrl(logo);
             return buildTrackCardHtml({
-                trackId, title: name, author: genre, playOnClick: true,
+                trackId, title: name, playOnClick: true,
+                author: [radioCountryLabel(country, this.radioCountryNames), genre].filter(Boolean).join(" · "),
                 artworkUrl: artworkUrl.startsWith("https:") ? artworkUrl : undefined,
+                fallbackArtwork: radioCover(name),
             });
         }).join("");
-        const message = bot ? localeTexts.radio.empty : localeTexts.radio.connecting;
-        this.status(document.getElementById("radio-status"), stations.length ? "" : message);
+        const labels = localeTexts.radio;
+        const message = !bot ? labels.connecting : !stations.length ? labels.empty : labels.noMatches;
+        this.status(document.getElementById("radio-status"), matches.length ? "" : message);
     }
 
     explore() {

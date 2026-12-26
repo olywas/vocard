@@ -1,0 +1,50 @@
+name: Audio dropout or playback problem
+description: Help diagnose a pause, change in speed, crackle or unexpected stop.
+title: "[Audio] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve playback. Open **Settings → Audio diagnostics** and compare the readings around the interruption.
+        **This issue is public.** Never attach the full JSONL report, credentials, private URLs, server or user IDs, IP addresses, configuration files or audio recordings.
+  - type: input
+    id: version
+    attributes:
+      label: Vocard version and deployment
+      placeholder: "e.g. 1.5.0, split containers on TrueNAS"
+    validations:
+      required: true
+  - type: input
+    id: time
+    attributes:
+      label: When did it happen?
+      description: Include the date, approximate time and time zone. The dashboard uses local time and the report uses UTC.
+      placeholder: "e.g. 2026-12-26 19:42 CET, about 2 seconds"
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Playback source
+      options:
+        - Built-in radio station
+        - Custom radio station
+        - YouTube or YouTube Music
+        - Spotify match
+        - SoundCloud
+        - Other or unknown
+    validations:
+      required: true
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: What did you hear?
+      description: What happened right before it? Was anyone else affected? Mention actions like seeking, a volume change, a fade or opening the dashboard.
+    validations:
+      required: true
+  - type: textarea
+    id: readings
+    attributes:
+      label: Selected measurements or error codes (optional)
+      description: Include only relevant, redacted values. A sender gap alone cannot confirm what reached the listener.
+      placeholder: "Voice ping, gateway ping, longest UDP gap, buffer depth, silence frames, event code and reference"

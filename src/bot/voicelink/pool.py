@@ -57,6 +57,7 @@ from .ratelimit import YTRatelimit, YTToken, STRATEGY
 from .config import Config
 from .audio_sources import remember_radio_track, search_identifier
 from .panel_search import load_error_is_rate_limited
+from .radio import station_for_url, station_track
 
 if TYPE_CHECKING:
     from .player import Player
@@ -573,6 +574,9 @@ class Node:
             search_type = Config().search_platform
 
         query = search_identifier(query, search_type)
+        if query in Config().managed_radio_urls and (station := station_for_url(query)):
+            track_id = station_track(station)
+            return [Track(track_id=track_id, info=Track.decode(track_id), requester=requester)]
 
         response: dict[str, Any] = await self.send(RequestMethod.GET, f"loadtracks?identifier={quote(query)}")
         data = response.get("data")

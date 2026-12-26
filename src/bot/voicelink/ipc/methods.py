@@ -29,6 +29,7 @@ from voicelink.panel_search import empty_artist_reply, panel_search
 from voicelink.poland_chart import PolandChart
 from voicelink.queue import FairQueue
 from voicelink.radio import catalogue
+from voicelink.radio_catalogue import RadioConfigError, read_import, write_import
 from voicelink.radio_display import radio_state
 from voicelink.player import check_voice_permissions
 from voicelink.spotify_playlist import SpotifyImportError, SpotifyPlaylist, load_spotify_playlist, profile_name, spotify_playlist_id
@@ -53,6 +54,7 @@ SPOTIFY_PREVIEW_TTL = 600
 MAX_SPOTIFY_PREVIEWS = 16
 SPOTIFY_SAVED_TRACK_LIMIT = 500
 PLAYLIST_NAME_LENGTH = 20
+RADIO_CONFIG_OPS = frozenset({"getRadioConfig", "setRadioConfig"})
 IPC_LOGGER = logging.getLogger("vocard.ipc_client")
 VOICE_MESSAGES = {
     "noChannel": (
@@ -1037,6 +1039,50 @@ async def updateSettings(bot: commands.Bot, data: Dict) -> None:
 
     await MongoDBHandler.update_settings(guild.id, {"$set": data})
 
+def _radio_config_error(data, code):
+    error = panel_error(data, code, "radio_config")["error"]
+    return {**panel_reply(data), "op": "radioConfig", "error": error}
+
+
+async def _commit_radio_import(config, stations, revision):
+    saved = await asyncio.to_thread(write_import, config.radio_import_path, stations, revision)
+    config.replace_radio_import(*saved)
+
+
+async def radioConfig(guild: Guild, member: Member, data: Dict) -> Dict:
+    if member.id != getattr(guild, "owner_id", None) and not member.guild_permissions.administrator:
+        return _radio_config_error(data, "RADIO_CONFIG_FORBIDDEN")
+
+    config = Config()
+    async with config.radio_import_lock:
+        if data["op"] == "getRadioConfig":
+            config.replace_radio_import(*await asyncio.to_thread(read_import, config.radio_import_path))
+        else:
+            if not config.radio_import_enabled:
+                return _radio_config_error(data, "RADIO_CONFIG_OVERRIDE")
+            revision = data.get("revision")
+            if config.radio_import_revision is None or revision != config.radio_import_revision:
+                return _radio_config_error(data, "RADIO_CONFIG_CONFLICT")
+            commit = asyncio.create_task(_commit_radio_import(config, data.get("stations"), revision))
+            try:
+                await asyncio.shield(commit)
+            except asyncio.CancelledError:
+                # A disconnected dashboard must not leave the saved file and active catalogue out of sync.
+                await commit
+                raise
+            except RadioConfigError as error:
+                return _radio_config_error(data, error.code)
+
+        return {
+            **panel_reply(data), "op": "radioConfig", "error": None,
+            "override": not config.radio_import_enabled,
+            "editable": config.radio_import_enabled and config.radio_import_revision is not None,
+            "revision": config.radio_import_revision,
+            "stations": list(config.named_radio_stations.values()),
+            "radioStations": catalogue(),
+        }
+
+
 METHODS: Dict[str, Union[SystemMethod, PlayerMethod]] = {
     "initBot": SystemMethod(initBot, credit=0),
     "initUser": SystemMethod(initUser, credit=2),
@@ -1044,6 +1090,8 @@ METHODS: Dict[str, Union[SystemMethod, PlayerMethod]] = {
     "updatePlaylist": SystemMethod(updatePlaylist, credit=2),
     "getMutualGuilds": SystemMethod(getMutualGuilds),
     "getSettings": SystemMethod(getSettings),
+    "getRadioConfig": SystemMethod(radioConfig),
+    "setRadioConfig": SystemMethod(radioConfig, credit=2),
     "getLyrics": SystemMethod(getLyrics),
     "updateSettings": SystemMethod(updateSettings),
     "getRecommendation": SystemMethod(getRecommendation, credit=5),
@@ -1533,6 +1581,9 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
     guild_id = Config().guild_id
     callback = data.get("callback")
     discovering = op == "initBot"
+    editing_radio = op in RADIO_CONFIG_OPS
+    if editing_radio and not _valid_panel_request_id(data.get("requestId")):
+        return
     is_artist_lookup = op == "getTracks" and callback == "current-artist"
     is_search = op == "getTracks" and callback == "search-result-tracks"
     spotify_kind = spotify_request_kind(data)
@@ -1549,6 +1600,8 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
         code = "IPC_REQUEST_RATE_LIMITED"
         if spotify_kind:
             return await ipc_client.send(spotify_error(data, code, "credit_limit"))
+        if editing_radio:
+            return await ipc_client.send(_radio_config_error(data, code))
         if is_search:
             return await ipc_client.send(panel_search_limit(data, "credit_limit", ipc_client._logger))
         reply = panel_error(
@@ -1571,6 +1624,8 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
                 await _send_bot_unavailable(ipc_client, user_id, unavailable_code, "guild_missing")
             elif spotify_kind:
                 await ipc_client.send(spotify_error(data, "SPOTIFY_IMPORT_UNAVAILABLE", "guild_missing"))
+            elif editing_radio:
+                await ipc_client.send(_radio_config_error(data, "RADIO_CONFIG_FORBIDDEN"))
             elif needs_guild_feedback:
                 await _send_guild_unavailable(ipc_client, user_id, op, "guild_missing")
             return
@@ -1585,6 +1640,8 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
                 await _send_bot_unavailable(ipc_client, user_id, unavailable_code, reason)
             elif spotify_kind:
                 await ipc_client.send(spotify_error(data, "SPOTIFY_IMPORT_DESTINATION", "member_unavailable"))
+            elif editing_radio:
+                await ipc_client.send(_radio_config_error(data, "RADIO_CONFIG_FORBIDDEN"))
             return
 
         unavailable_code = "IPC_INIT_FAILED"
@@ -1597,6 +1654,8 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
             response = await method.function(bot, data, send_partial=ipc_client.send)
         elif op == "getMutualGuilds":
             response = await method.function(guild, data)
+        elif editing_radio:
+            response = await method.function(guild, member, data)
         elif isinstance(method, PlayerMethod):
             voice = member.voice
             channel = voice.channel if voice else None
@@ -1620,8 +1679,15 @@ async def process_methods(ipc_client: IPCClient, bot: commands.Bot, data: Dict) 
 
         if response:
             await ipc_client.send(response)
+            if op == "setRadioConfig" and response["error"] is None:
+                await ipc_client.send({
+                    "op": "radioStations", "guildId": str(guild_id), "radioStations": response["radioStations"],
+                })
 
     except Exception as error:
+        if editing_radio:
+            code = "RADIO_CONFIG_FORBIDDEN" if isinstance(error, (Forbidden, NotFound)) else "RADIO_CONFIG_FAILED"
+            return await ipc_client.send(_radio_config_error(data, code))
         if spotify_kind:
             if isinstance(error, SpotifyImportError):
                 code, reason = error.code, spotify_kind

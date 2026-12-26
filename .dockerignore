@@ -40,7 +40,8 @@ src/dashboard/static/vendor/
 !docs/setup.md
 !docs/showcase/
 !docs/showcase/*.jpg
-!docs/showcase/crossfade.gif
+!docs/showcase/*.gif
+!docs/radio.md
 !LICENSE
 !NOTICE.md
 !CHANGELOG.md

@@ -1,7 +1,10 @@
 import os
 import asyncio
+import json
 import runpy
+import tempfile
 import unittest
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
 from uuid import UUID
@@ -244,14 +247,123 @@ class IpcTests(unittest.IsolatedAsyncioTestCase):
             "tracks": [station_track(STATIONS[station])],
         })
 
-    async def test_station_catalogue_never_discloses_custom_streams(self):
-        allowed = {"https://icecast.radiofrance.fr/fip-midfi.mp3", "https://example.invalid/private"}
+    async def test_station_catalogue_omits_private_urls_and_names_public_overrides(self):
+        from voicelink.radio import STATIONS
+
+        kut = STATIONS["kut"]
+        allowed = {
+            kut["url"],
+            "https://icecast.radiofrance.fr/fip-midfi.mp3",
+            "https://example.invalid/private",
+            "https://audio.broadcaster.org/live?signature=secret-marker",
+            "https://live.broadcaster.org/mount",
+        }
         with patch.object(Config(), "radio_urls", allowed):
             await process_methods(self.ipc, self.bot, {"op": "initBot", "userId": str(MEMBER_ID)})
         catalogue = self.ipc.send.await_args.args[0]["radioStations"]
-        self.assertEqual([station["id"] for station in catalogue], ["fip"])
-        self.assertEqual(set(catalogue[0]), {"id", "name", "genre", "logo", "trackId"})
-        self.assertEqual(Track.decode(catalogue[0]["trackId"])["title"], "FIP")
+        fip, built_in_us, manual = catalogue
+        self.assertEqual(fip["id"], "fip")
+        self.assertEqual(set(fip), {"id", "name", "genre", "logo", "trackId", "custom", "country"})
+        self.assertEqual(Track.decode(fip["trackId"])["title"], "FIP")
+        self.assertEqual((fip["custom"], fip["country"]), (False, "FR"))
+        self.assertEqual((built_in_us["id"], built_in_us["custom"], built_in_us["country"]), ("kut", False, "US"))
+        self.assertEqual(Track.decode(built_in_us["trackId"])["uri"], kut["url"])
+        self.assertIn("?aw_0_1st.playerid=", kut["url"])
+        self.assertEqual((manual["name"], manual["logo"], manual["custom"]), ("live.broadcaster.org", "", True))
+        self.assertEqual(Track.decode(manual["trackId"])["uri"], "https://live.broadcaster.org/mount")
+
+    async def test_import_only_appends_with_defaults_and_can_queue_an_approved_stream(self):
+        from voicelink.radio import STATIONS, station_track
+
+        station = "https://audio.broadcaster.org/live"
+        blocked = "https://other.broadcaster.org/other.mp3"
+        fip = STATIONS["fip"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "radio.json"
+            path.write_text(json.dumps([
+                {"name": "First", "url": station, "country": "ca"},
+                {"name": "Second", "url": blocked},
+                {"name": "Duplicate", "url": fip["url"]},
+            ]), encoding="utf-8")
+            env = {"VOCARD_RADIO_DEFAULTS": "1", "VOCARD_RADIO_URLS": fip["url"]}
+            channel, _, _ = self.private_channel()
+            player = self.guild.voice_client = SimpleNamespace(
+                channel=channel, is_playing=True, add_track=AsyncMock(), do_next=AsyncMock(),
+            )
+            with patch.object(Config, "_instance", None), patch("voicelink.config.IMPORT_FILE", path):
+                with patch.dict(os.environ, env):
+                    config = Config({"client_id": 1})
+                    self.assertEqual(config.radio_urls, {fip["url"], station, blocked})
+                    await process_methods(self.ipc, self.bot, {"op": "initBot", "userId": str(MEMBER_ID)})
+                    rows = self.ipc.send.await_args.args[0]["radioStations"]
+                    original, imported, _ = rows
+                    self.assertEqual(original["trackId"], station_track(fip))
+                    self.assertEqual((imported["name"], imported["country"], imported["custom"]), ("First", "CA", True))
+                with patch.dict(os.environ, {"VOCARD_RADIO_DEFAULTS": "0", "VOCARD_RADIO_URLS": station}):
+                    self.assertEqual(Config({"client_id": 1}).radio_urls, {station})
+                    await process_methods(self.ipc, self.bot, {"op": "initBot", "userId": str(MEMBER_ID)})
+                    self.assertEqual(self.ipc.send.await_args.args[0]["radioStations"], [imported])
+                    for row in (imported, original):
+                        await process_methods(self.ipc, self.bot, {
+                            "op": "addTracks", "userId": str(MEMBER_ID), "type": "addToQueue", "tracks": [row["trackId"]],
+                        })
+            player.add_track.assert_awaited_once()
+            self.assertEqual(player.add_track.await_args.args[0][0].uri, station)
+            self.assertIn("AUDIO_SOURCE_NOT_ALLOWED", self.ipc.send.await_args.args[0]["msg"])
+
+    async def test_radio_settings_require_discord_administrator_or_owner(self):
+        self.user.guild_permissions = discord.Permissions(manage_guild=True)
+        request = {"op": "getRadioConfig", "userId": str(MEMBER_ID), "requestId": "read"}
+        await process_methods(self.ipc, self.bot, request)
+        error = self.ipc.send.await_args.args[0]
+        self.assertEqual((error["op"], error["requestId"], error["error"]["code"]),
+                         ("radioConfig", "read", "RADIO_CONFIG_FORBIDDEN"))
+        self.assertNotIn("stations", error)
+
+        self.guild.owner_id = MEMBER_ID
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "radio.json"
+            with (
+                patch.object(Config, "_instance", None), patch("voicelink.config.IMPORT_FILE", path),
+                patch.dict(os.environ, {"VOCARD_RADIO_DEFAULTS": "0", "VOCARD_RADIO_URLS": ""}),
+            ):
+                await process_methods(self.ipc, self.bot, request)
+                read = self.ipc.send.await_args.args[0]
+                self.assertEqual((read["error"], read["editable"], read["override"]), (None, False, True))
+                await process_methods(self.ipc, self.bot, {**request, "op": "setRadioConfig",
+                                                           "revision": read["revision"], "stations": []})
+                self.assertEqual(self.ipc.send.await_args.args[0]["error"]["code"], "RADIO_CONFIG_OVERRIDE")
+            self.assertFalse(path.exists())
+
+    async def test_radio_settings_apply_and_broadcast_atomic_changes_while_running(self):
+        self.user.guild_permissions = discord.Permissions(administrator=True)
+        station = {"url": "https://radio.broadcaster.org/live", "name": "New station", "country": "pl"}
+        request = {"userId": str(MEMBER_ID), "requestId": "read"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "radio.json"
+            with (
+                patch.object(Config, "_instance", None), patch("voicelink.config.IMPORT_FILE", path),
+                patch.dict(os.environ, {"VOCARD_RADIO_DEFAULTS": "1", "VOCARD_RADIO_URLS": ""}),
+            ):
+                await process_methods(self.ipc, self.bot, {**request, "op": "getRadioConfig"})
+                read = self.ipc.send.await_args.args[0]
+                self.assertEqual((read["error"], read["editable"], read["override"]), (None, True, False))
+                save = {**request, "op": "setRadioConfig", "revision": read["revision"], "stations": [station]}
+                await process_methods(self.ipc, self.bot, save)
+                reply, event = [args.args[0] for args in self.ipc.send.await_args_list[-2:]]
+                self.assertEqual((reply["op"], reply["error"]), ("radioConfig", None))
+                self.assertNotEqual(reply["revision"], read["revision"])
+                self.assertEqual((event["op"], event["guildId"]), ("radioStations", str(GUILD_ID)))
+                self.assertEqual(event["radioStations"], reply["radioStations"])
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), reply["stations"])
+                self.assertIn(station["url"], Config().radio_urls)
+
+                await process_methods(self.ipc, self.bot, {**save, "stations": []})
+                self.assertEqual(self.ipc.send.await_args.args[0]["error"]["code"], "RADIO_CONFIG_CONFLICT")
+                self.assertIn(station["url"], Config().radio_urls)
+                await process_methods(self.ipc, self.bot, {**save, "revision": reply["revision"], "stations": []})
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), [])
+                self.assertNotIn(station["url"], Config().radio_urls)
 
     async def test_disabled_station_cannot_be_queued_from_a_stale_card(self):
         channel, _, _ = self.private_channel()

@@ -162,6 +162,21 @@ class RadioDisplayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(state["radioRecent"], [state["radioNow"]])
             self.assertIsNone(self.player._radio_display.task)
 
+    async def test_custom_stream_is_identified_without_fetching_metadata(self):
+        from voicelink.radio import station_for_url
+
+        url = "https://audio.broadcaster.org/live"
+        with patch.object(Config(), "radio_urls", {url}):
+            station = station_for_url(url)
+            encoded = station_track(station)
+            track = Track(track_id=encoded, info=Track.decode(encoded), requester=self.member)
+            self.player._set_playback(track, "custom", 0, 0)
+            await self.player._send_track_update()
+            event = await self.next_event()
+            self.assertEqual(event["radioStationId"], station["id"])
+            self.assertEqual(event["trackId"], encoded)
+            self.assertIsNone(self.player._radio_display.task)
+
     async def test_unapproved_or_non_radio_tracks_never_probe(self):
         with patch.object(Config(), "radio_urls", set()):
             self.start()

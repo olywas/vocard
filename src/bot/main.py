@@ -32,6 +32,7 @@ import function as func
 from discord.ext import commands
 from logging.handlers import TimedRotatingFileHandler
 from voicelink import Config, LangHandler, MongoDBHandler, IPCClient, VoicelinkException
+from voicelink.radio_relay import relay as radio_relay
 from voicelink.utils import dispatch_message
 
 class Translator(discord.app_commands.Translator):
@@ -135,7 +136,10 @@ class Vocard(commands.Bot):
     async def close(self) -> None:
         if ipc_client := getattr(self, "ipc_client", None):
             await ipc_client.disconnect()
-        await super().close()
+        try:
+            await super().close()
+        finally:
+            await radio_relay.close()
 
     async def on_ready(self):
         func.logger.info("------------------")

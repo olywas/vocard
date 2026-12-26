@@ -677,6 +677,44 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await asyncio.wait_for(bot.receive_json(), timeout=1))["op"], "initUser")
                 self.assertEqual((await asyncio.wait_for(bot.receive_json(), timeout=1))["op"], "initPlayer")
 
+    async def test_radio_editor_is_private_and_bound_to_the_current_request(self):
+        self.guilds[0]["permissions"] = "8"
+        await self.login()
+        headers = {"Authorization": BOT_PASSWORD, "User-Id": BOT_ID, "Client-Version": "v2.7.2"}
+        async with self.client.websocket("/ws_bot", headers=headers) as bot:
+            async with asyncio.timeout(2):
+                while not bot.accepted:
+                    await asyncio.sleep(.001)
+                async with self.client.websocket("/ws_user", headers={"Origin": ORIGIN}) as browser:
+                    await bot.receive_json()
+                    await bot.send_json({"op": "initBot", "userId": USER_ID, "botId": BOT_ID})
+                    await browser.receive_json()
+                    await bot.receive_json()
+                    await bot.receive_json()
+                    user = UserPool.get(user_id=USER_ID)
+                    user.allowed_guild["permissions"] = "32"
+                    self.assertTrue(user.can_manage_guild)
+                    self.assertFalse(user.can_manage_radio)
+                    await user.send_to_bot({"op": "getRadioConfig", "requestId": 2})
+                    self.assertIsNone(user.radio_request)
+                    user.allowed_guild["permissions"] = "8"
+                    await browser.send_json({"op": "setRadioConfig", "userId": OTHER_GUILD, "requestId": 5,
+                                             "stations": [], "revision": "abc", "extra": True})
+                    edit = await bot.receive_json()
+                    token = edit.pop("requestId")
+                    self.assertRegex(token, "^[0-9a-f]{32}$")
+                    self.assertEqual(edit, {"op": "setRadioConfig", "userId": USER_ID, "guildId": GUILD_ID,
+                                            "stations": [], "revision": "abc"})
+                    private = {"op": "radioConfig", "stations": [], "requestId": token}
+                    await bot.send_json({**private, "guildId": GUILD_ID})
+                    await bot.send_json({**private, "userId": USER_ID, "requestId": "stale"})
+                    await bot.send_json({**private, "userId": USER_ID})
+                    self.assertEqual(await browser.receive_json(), {**private, "userId": USER_ID, "requestId": 5})
+                    await bot.send_json({**private, "userId": USER_ID})
+                    await bot.send_json({"op": "radioStations", "guildId": GUILD_ID,
+                                         "radioStations": [], "stations": [{"name": "private"}]})
+                    self.assertEqual(await browser.receive_json(), {"op": "radioStations", "radioStations": []})
+
     async def test_valid_bot_and_browser_exchange_normal_ipc_messages(self):
         await self.login()
         bot_headers = {"Authorization": BOT_PASSWORD, "User-Id": BOT_ID, "Client-Version": "v2.7.2"}

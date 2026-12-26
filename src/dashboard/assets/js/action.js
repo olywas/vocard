@@ -256,12 +256,17 @@ function buildTrackRowHtml(index, track, selectable = false) {
 }
 
 function buildTrackCardHtml(track) {
+    const fallback = track.fallbackArtwork
+    const metadata = fallback && track.author ? ` aria-description="${escapeHtml(track.author)}"` : ""
     const action = track.playOnClick
-        ? ` data-play-on-click role="button" tabindex="0" aria-label="${escapeHtml(localeTexts.context.addToQueue)} · ${escapeHtml(track.title)}"`
+        ? ` data-play-on-click role="button" tabindex="0" aria-label="${escapeHtml(localeTexts.context.addToQueue)} · ${escapeHtml(track.title)}"${metadata}`
         : ""
+
+    const artwork = imageUrl(track.artworkUrl, fallback ? "" : "/static/img/notFound.png")
     return `<div class="card" data-id="${escapeHtml(track.trackId)}" data-type="track"${action}>
         <div class="thumbnail">
-            <img src="${escapeHtml(imageUrl(track.artworkUrl, "/static/img/notFound.png"))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+            ${artwork ? `<img src="${escapeHtml(artwork)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}
+            ${fallback ? `<div class="radio-cover" data-palette="${fallback.palette}" aria-hidden="true">${escapeHtml(fallback.letters)}</div>` : ""}
             <span class="material-symbols-outlined filled">play_circle</span>
         </div>
         <div class="track-info">
@@ -395,7 +400,7 @@ function buildSettingPageHtml(guildId, data) {
 
         switch (fieldData.inputType) {
             case "text":
-                sectionHtml = `<input data-id="${key}" class="text-input" type="text" placeholder="${fieldData?.placeholder}" value="${escapeHtml(fieldData.default)}" maxlength="${
+                sectionHtml = `<input data-id="${key}" class="text-input" type="text" placeholder="${escapeHtml(fieldData.placeholder ?? "")}" value="${escapeHtml(fieldData.default ?? "")}" maxlength="${
                     fieldData.maxLength
                 }">`
                 break
@@ -467,6 +472,7 @@ function buildSettingPageHtml(guildId, data) {
                     </div>`
             }
 
+            ${data.radioSettings ? buildRadioSettingsShortcut() : ""}
             <div class="changes-bar">
                 <div class="left">
                     <span class="material-symbols-outlined filled">error</span>
@@ -479,6 +485,18 @@ function buildSettingPageHtml(guildId, data) {
             </div>
         </div>
     `
+}
+
+function buildRadioSettingsShortcut() {
+    return `<div class="section radio-settings-shortcut">
+        <div class="header radio-header">
+            <div class="sub-title"><h2>${escapeHtml(localeTexts.radio.title)}</h2></div>
+            <button type="button" class="radio-button radio-settings-link" aria-haspopup="dialog" aria-controls="radio-import">
+                <span class="material-symbols-outlined" aria-hidden="true">radio</span>
+                ${escapeHtml(localeTexts.radio.import.manage)}
+            </button>
+        </div>
+    </div>`
 }
 
 function buildModalHtml(data) {
@@ -633,6 +651,7 @@ function buildShortcutsModalHtml() {
 $(document).ready(function () {
     const player = new Player()
     player.library = new DashboardLibrary(player)
+    initRadioControls(player.library)
     player.search = new DashboardSearch(player)
     const djPage = document.getElementById("dj-page")
     if (djPage) {
@@ -856,6 +875,11 @@ $(document).ready(function () {
         if (!$target.closest(".select-container").length) {
             $(".select-container .options").hide()
             $(".select-container .material-symbols-outlined").removeClass("rotate")
+        }
+
+        if ($target.closest(".radio-settings-link").length && player.radioImport) {
+            player.radioImport.open()
+            return
         }
 
         const $menuContainer = $target.closest(".menu-container")

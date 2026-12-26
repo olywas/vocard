@@ -48,8 +48,52 @@
                 },
                 addTrack: {{ _('Added {0} into the queue.') | tojson }},
                 radio: {
+                    title: {{ _('Radio') | tojson }},
                     connecting: {{ _('Waiting for the bot to connect…') | tojson }},
                     empty: {{ _('No radio stations are available.') | tojson }},
+                    noMatches: {{ _('No stations match your filters.') | tojson }},
+                    import: {
+                        manage: {{ _('Manage radio stations') | tojson }},
+                        added: {{ _('Added {0} · Duplicates skipped: {1}') | tojson }},
+                        applied: {{ _('Custom stations saved.') | tojson }},
+                        saving: {{ _('Saving radio stations…') | tojson }},
+                        loading: {{ _('Loading saved stations…') | tojson }},
+                        loaded: {{ _('Saved stations loaded.') | tojson }},
+                        reload: {{ _('Reload saved stations') | tojson }},
+                        discard: {{ _('Discard changes and reload') | tojson }},
+                        override: {{ _('Station editing is disabled because VOCARD_RADIO_URLS is set on the audio service.') | tojson }},
+                        readOnly: {{ _('Check /config/radio.json on the audio service before editing stations here.') | tojson }},
+                        configErrors: {
+                            RADIO_CONFIG_FORBIDDEN: {{ _('Only a server administrator can manage radio stations.') | tojson }},
+                            RADIO_CONFIG_CONFLICT: {{ _('The server list changed. Download your draft before reloading the saved stations.') | tojson }},
+                            RADIO_CONFIG_VALIDATION: {{ _('The server rejected the station details. Check the names and stream addresses.') | tojson }},
+                            RADIO_CONFIG_SOURCE_NOT_ALLOWED: {{ _('The server rejected a stream address. Check that it points to a public MP3 stream over HTTPS.') | tojson }},
+                            RADIO_CONFIG_OVERRIDE: {{ _('Station editing is disabled because VOCARD_RADIO_URLS is set on the audio service.') | tojson }},
+                            RADIO_CONFIG_WRITE: {{ _('The audio service could not save the station list. Try again.') | tojson }},
+                            RADIO_CONFIG_READ: {{ _('The audio service could not read the station list. Check the configuration file.') | tojson }},
+                            RADIO_CONFIG_FAILED: {{ _('The radio settings request failed. Try again.') | tojson }},
+                            RADIO_CONFIG_TIMEOUT: {{ _('The audio service did not reply. Reload the saved stations to check the result.') | tojson }},
+                            RADIO_CONFIG_CONNECTION: {{ _('The bot disconnected. Reload the saved stations after it reconnects.') | tojson }},
+                        },
+                        saved: {{ _('radio.json is ready to install on the audio service.') | tojson }},
+                        remove: {{ _('Remove station') | tojson }},
+                        removeStation: {{ _('Remove {0} from the import') | tojson }},
+                        removed: {{ _('Removed {0} from the import.') | tojson }},
+                        rowError: {{ _('Entry {0}. {1}') | tojson }},
+                        errors: {
+                            URL: {{ _('Enter a direct public HTTPS stream for MP3 without credentials, parameters or a custom port.') | tojson }},
+                            NAME: {{ _('Enter a station name of up to 80 characters without angle brackets or control characters.') | tojson }},
+                            GENRE: {{ _('Enter a genre of up to 60 characters without angle brackets or control characters.') | tojson }},
+                            COUNTRY: {{ _('Use a valid two-letter country code such as PL, GB or US.') | tojson }},
+                            SIZE: {{ _('The file or playlist must be at most 64 KiB.') | tojson }},
+                            COUNT: {{ _('The import can contain at most 100 stations.') | tojson }},
+                            JSON: {{ _('Open a radio.json file containing a JSON array of stations.') | tojson }},
+                            M3U: {{ _('Use an extended M3U playlist with an #EXTINF station name before each direct stream address.') | tojson }},
+                            FILE_TYPE: {{ _('Choose a .json, .m3u or .m3u8 file.') | tojson }},
+                            FILE: {{ _('Could not read the file. Check that it is readable UTF-8 text and try again.') | tojson }},
+                            DOWNLOAD: {{ _('Could not download radio.json. Try again.') | tojson }},
+                        },
+                    },
                     metadataFailed: {{ _('Radio song information unavailable. Playback continues. Retrying automatically.') | tojson }},
                 },
                 addMultipleTrack: {{ _('Added {0} songs into the queue.') | tojson }},
@@ -346,6 +390,7 @@
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/utils.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/spotify-import.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/search.min.js', v=asset_version) }}"></script>
+        <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/radio.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/library.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/dj-scratch.min.js', v=asset_version) }}"></script>
         <script nonce="{{ csp_nonce }}" defer src="{{ url_for('static', filename='js/dj-console.min.js', v=asset_version) }}"></script>
@@ -537,18 +582,7 @@
                     </div>
                     {% include "footer.html" %}
                 </div>
-                <div class="sections" id="radio-page">
-                    <div class="section">
-                        <div class="header">
-                            <div class="sub-title">
-                                <h2>{{ _("Radio") }}</h2>
-                            </div>
-                        </div>
-                        <div id="radio-status" class="library-status" role="status" hidden></div>
-                        <div id="radio-stations" class="card-container"></div>
-                    </div>
-                    {% include "footer.html" %}
-                </div>
+                {% include "radio.html" %}
                 {% include "dj-console.html" %}
                 <div class="sections" id="user-settings-page">
                     <div class="section">

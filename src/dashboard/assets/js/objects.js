@@ -208,13 +208,17 @@ function decodeQueueTrack(id, requester, bounds) {
     return track;
 }
 
+function playableRadioStations(stations) {
+    return Array.isArray(stations) ? stations.filter(station =>
+        typeof station?.name === "string" && typeof station.trackId === "string" && station.trackId.length > 0) : [];
+}
+
 class Bot {
     constructor(params) {
         this.avatar = params.botAvatar;
         this.name = params.botName;
         this.id = params.botId.toString();
-        this.radioStations = Array.isArray(params.radioStations) ? params.radioStations.filter(station =>
-            typeof station?.name === "string" && typeof station.trackId === "string" && station.trackId.length > 0) : [];
+        this.radioStations = playableRadioStations(params.radioStations);
     }
 }
 
@@ -376,6 +380,19 @@ const methods = {
             player.search?.resume();
         }
         player.updateSelectedBotView();
+    },
+
+    radioConfig: function (player, data) {
+        player.radioImport?.receive(data);
+    },
+
+    radioStations: function (player, data) {
+        if (!player.selectedBot || !Array.isArray(data.radioStations) ||
+            (player.guildId != null && data.guildId != null && String(data.guildId) !== String(player.guildId)) ||
+            (data.botId != null && String(data.botId) !== player.selectedBot.id)) return;
+        player.selectedBot.radioStations = playableRadioStations(data.radioStations);
+        player.library?.renderRadioStations();
+        player.updateTrackDetails();
     },
 
     initUser: function (player, data) {
@@ -964,6 +981,7 @@ const methods = {
                 </div>
             </div>`;
 
+        if (player.radioImport) html += buildRadioSettingsShortcut();
         html += getFooterHtml();
         $settingsPage.html(html);
     },
@@ -973,6 +991,7 @@ const methods = {
         $(`#server-page-${data.guild.id}`).replaceWith(
             buildSettingPageHtml(data.guild.id, {
                 guild: data.guild,
+                radioSettings: !!player.radioImport,
                 fields: {
                     prefix: {
                         title: localeTexts.settings.prefix.title,
@@ -1195,6 +1214,8 @@ class Player {
             return;
         }
         if (op === "radioMetadata") return methods.radioMetadata(this, data);
+        if (op === "radioConfig") return methods.radioConfig(this, data);
+        if (op === "radioStations") return methods.radioStations(this, data);
         if (op === "trackUpdate" && data.guildId && data.guildId !== this.guildId) return;
         const validMethods = Object.keys(methods);
 
@@ -1313,6 +1334,7 @@ class Player {
         this.updateSelectedBotView();
         this.search?.connectionChanged();
         this.library?.renderRadioStations();
+        this.radioImport?.connectionChanged();
     }
 
     updateSelectedBotView() {

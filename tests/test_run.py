@@ -75,12 +75,23 @@ class RuntimeTest(unittest.TestCase):
         self.assertIn("icecast.radiofrance.fr/fip-midfi.mp3", values["VOCARD_RADIO_URLS"])
 
     def test_default_radio_catalogue_and_private_override(self):
-        defaults = self.runtime.load_settings(self.config, PUBLIC)["VOCARD_RADIO_URLS"].split(",")
+        settings = self.runtime.load_settings(self.config, PUBLIC)
+        self.assertEqual(settings["VOCARD_RADIO_DEFAULTS"], "1")
+        children = self.runtime.child_environments(settings, INTERNAL)
+        self.assertEqual(children["bot"]["VOCARD_RADIO_DEFAULTS"], "1")
+        self.assertTrue(all("VOCARD_RADIO_DEFAULTS" not in env for name, env in children.items() if name != "bot"))
+        defaults = settings["VOCARD_RADIO_URLS"].split(",")
         self.assertGreaterEqual(len(defaults), 15)
         self.assertEqual(len(defaults), len(set(defaults)))
         self.assertIn("https://stream.rcs.revma.com/ypqt40u0x1zuv", defaults)
         custom = "https://radio.example/live"
-        self.assertEqual(self.runtime.load_settings(self.config, PUBLIC | {"VOCARD_RADIO_URLS": custom})["VOCARD_RADIO_URLS"], custom)
+        from_environ = self.runtime.load_settings(self.config, PUBLIC | {"VOCARD_RADIO_URLS": custom})
+        self.assertEqual(from_environ["VOCARD_RADIO_URLS"], custom)
+        self.assertEqual(from_environ["VOCARD_RADIO_DEFAULTS"], "0")
+        (self.config / "vocard.env").write_text(f"VOCARD_RADIO_URLS={custom}", encoding="utf-8")
+        from_file = self.runtime.load_settings(self.config, PUBLIC)
+        self.assertEqual(from_file["VOCARD_RADIO_URLS"], custom)
+        self.assertEqual(from_file["VOCARD_RADIO_DEFAULTS"], "0")
 
     def test_spotify_credentials_are_configured_as_a_pair(self):
         with self.assertRaises(self.runtime.RuntimeFailure) as result:
@@ -126,6 +137,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertNotIn("VOCARD_TOKEN", values)
         self.assertNotIn("SPOTIFY_CLIENT_ID", values)
         self.assertNotIn("VOCARD_RADIO_URLS", values)
+        self.assertNotIn("VOCARD_RADIO_DEFAULTS", values)
         self.assertEqual(values["VOCARD_CLIENT_SECRET"], "oauth-test-secret")
         del environ["VOCARD_CLIENT_SECRET"]
         with self.assertRaises(self.runtime.RuntimeFailure) as result:

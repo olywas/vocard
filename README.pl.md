@@ -11,7 +11,7 @@ Polski panel WWW, wspólna kolejka i bot dla jednego serwera Discord. Użytkowni
 | YouTube i YouTube Music | Wpisz tytuł, wykonawcę lub link. W podstawowej konfiguracji nie potrzebujesz klucza YouTube Data API. |
 | Spotify | Po dodaniu kluczy panel automatycznie przeszukuje też Spotify. Możesz wkleić link. Bot pobiera metadane i szuka nagrania na YouTube. |
 | SoundCloud | Wpisz tytuł lub wklej publiczny link do utworu lub playlisty. Bot pobiera dźwięk z SoundCloud. Nie musisz dodawać klucza. |
-| Radio internetowe | W zakładce **Radio** wybierz jedną z 16 polskich stacji lub FIP. Możesz też wkleić dopuszczony adres strumienia. |
+| Radio internetowe | Wybierz jedną z 38 stacji i kanałów. Filtry obejmują Polskę, USA i pozostałe kraje. Możesz też dodawać własne stacje. |
 
 ## Co teraz gra
 
@@ -148,15 +148,16 @@ Dołącz do kanału głosowego z botem i otwórz **Konsola DJ**. Sterowanie wyma
   Po minucie bez ludzi bot opuszcza kanał, nawet gdy gra muzyka lub radio. Powrót słuchacza w ciągu minuty anuluje odliczanie. Inne boty nie liczą się jako słuchacze. Tryb 24/7 pozwala zostać na kanale podczas ciszy, dopóki jest tam ktoś z ludzi.
 - **Dostęp do ustawień serwera** wynika z uprawnień konta na Discordzie. Ma go właściciel, administrator oraz osoba z uprawnieniem **Zarządzanie serwerem**. Nie zakładasz osobnego konta administratora Vocarda. Sama rola DJ-a nie daje tych uprawnień.
 
-Panel nie ma formularza do wprowadzania danych Discorda, kluczy Spotify ani listy dozwolonych stacji. Te wartości aplikacja odczytuje przy starcie z Apps lub `vocard.env`.
+Dane Discorda, klucze Spotify i opcjonalną listę dozwolonych adresów konfiguruje administrator instalacji. Te wartości aplikacja odczytuje przy starcie z Apps lub `vocard.env`.
 
 ## Opcjonalne integracje
 
 - **Spotify** — w [panelu dewelopera Spotify](https://developer.spotify.com/dashboard) wybierz aplikację Web API. W [Settings](https://developer.spotify.com/personal/documentation/web-api/tutorials/getting-started) skopiuj **Client ID** do `SPOTIFY_CLIENT_ID` oraz **View client secret** do `SPOTIFY_CLIENT_SECRET`. Wpisz obie wartości w `vocard.env` lub uzupełnij oba pola w prywatnym YAML-u. Możesz zostawić oba puste i uzupełnić je później.
 - **YouTube i YouTube Music** — w tej konfiguracji nie trzeba tworzyć klucza Google ani wpisywać danych konta. Wyszukiwanie i odtwarzanie zależą od dostępności usług i konkretnego nagrania.
+- **Radio → Importuj stacje** lub **Serwer → wybrany serwer → Zarządzaj stacjami radiowymi** otwiera edytor dla właściciela i administratora serwera Discord. Dodaj publiczny strumień MP3 przez HTTPS, wczytaj JSON lub M3U albo wklej listę M3U. Kliknij **Zapisz stacje**. Pojawią się w zakładce **Własne** bez restartu. [Przykłady importu i ograniczenia (EN)](docs/radio.md).
 - **Radio** działa od razu. Dołącz do kanału głosowego, otwórz **Radio** i wybierz stację. Jeśli coś już gra, stacja trafia na koniec kolejki. DJ lub administrator może użyć **Odtwórz teraz**. Radio nadaje bez końca, więc użyj **Pomiń**, aby przejść do następnego utworu.
 - [Katalog stacji](src/bot/voicelink/stations.json) zawiera między innymi RMF FM, Radio ZET, ESKĘ, VOX FM, TOK FM, Radio 357 i Radio Nowy Świat. Panel pobiera loga z [MyRadioOnline](https://myradioonline.pl/) i [Radio France](https://charte.radiofrance.fr/fip.php). Jeśli logo się nie załaduje, zobaczysz domyślną okładkę. Stacje mogą zmieniać adresy lub ograniczać dostęp regionalnie.
-- Opcjonalne `VOCARD_RADIO_URLS` **zastępuje** listę domyślną. Podaj zaufane pełne adresy oddzielone przecinkiem. W zakładce widać stacje z katalogu, których adres jest na Twojej liście. Inny dopuszczony adres wklej do wyszukiwarki. Używaj publicznych strumieni bez prywatnych tokenów.
+- Opcjonalne `VOCARD_RADIO_URLS` **zastępuje** listę domyślną. Podaj zaufane pełne adresy oddzielone przecinkiem. Przy ustawionej liście zapis z panelu jest zablokowany. Zostaw to pole puste, aby używać standardowego katalogu i edytora. Używaj publicznych strumieni bez prywatnych tokenów.
 
 Po edycji `vocard.env` uruchom aplikację ponownie. Nie udostępniaj jej katalogu przez WWW. Ogranicz ruch kontenera do sieci administracyjnej i usług LAN. W wariancie pojedynczym wszystkie procesy współdzielą zasoby i uprawnienia do katalogu danych.
 
@@ -171,6 +172,8 @@ Od wersji 1.3.0 na Linuksie osobny proces `vocard-udp` wysyła przygotowane prze
 Od wersji 1.1.4 testujemy [kolejkę wysyłki UDP](https://github.com/lavalink-devs/Lavalink/blob/4.3.0/LavalinkServer/src/main/java/lavalink/server/config/KoeConfiguration.kt) o długości 600 ms zamiast 400 ms. Pozwala ona dłużej wysyłać dźwięk podczas krótkiego zastoju producenta ramek. Po pauzie lub zatrzymaniu możesz jeszcze usłyszeć około 0,6 s dźwięku. Dane źródłowe są nadal buforowane do 8 s. Opóźnienia już wysłanych pakietów koryguje odbiornik.
 
 Od 1.3.1 przełączenie efektu działa na kolejnych ramkach również w radiu. Zmiana nadal musi przejść przez kolejkę wysyłki i bufor słuchacza. Starszy węzeł audio może przy zmianie efektu przewinąć utwór do bieżącej pozycji. Jeśli to się nie uda, w raporcie pojawi się `AUDIO_FILTER_REFRESH_FAILED`.
+
+Jeśli słyszysz przerwy albo zmiany tempa, [zgłoś problem na GitHubie](https://github.com/olywas/vocard/issues/new?template=audio.yml). Podaj wersję, źródło, godzinę i strefę czasową oraz wybrane pomiary z diagnostyki audio. Zgłoszenie jest publiczne. Nie dołączaj pełnego raportu ani konfiguracji.
 
 Od wersji 1.1.7 w ostatnich 12 sekundach nagrania bot może przygotować w RAM do około 8 sekund następnego utworu. Gdy kolejka jest pusta i działa autoodtwarzanie, bot zaczyna od sprawdzenia rekomendacji w ostatnich 20 sekundach. Zmiana utworu lub ustawień może unieważnić przygotowany dźwięk. Wtedy nagranie startuje zwykłą drogą. Przy aktywnych efektach i powtarzaniu przygotowanie jest wyłączone. Podczas słuchania radia HTTP bot próbuje przygotować pierwszy utwór dodany do pustej kolejki. Przy ręcznym pominięciu stacji może wykorzystać gotowe ramki przez maksymalnie 2,5 s od zatrzymania radia i do 20 s od rozpoczęcia przygotowania. Przycisk Stop anuluje przygotowanie. Pozostałe transmisje na żywo nie korzystają z tej funkcji. Bot nie zapisuje plików z piosenkami na dysku.
 

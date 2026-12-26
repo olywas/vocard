@@ -9,6 +9,8 @@ One installation serves **one Discord server**. Use a Linux x86-64 Docker host w
 | [Separate dashboard and audio](../deploy/docker/compose.truenas.split.yaml) | Restart the web service independently. One shared image, two containers and one host mount each. |
 | [Single container](../deploy/docker/compose.truenas.latest.yaml) | Run all processes together. Restarting the container interrupts playback. |
 
+**Radio** works without extra keys. After setup, [add your stations or import an M3U or JSON list](radio.md). Leave `VOCARD_RADIO_URLS` empty to enable the editor.
+
 ## 1. Connect your Discord server
 
 1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications). Keep the **Application ID**, OAuth2 **Client Secret** and bot **Token** private.

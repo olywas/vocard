@@ -32,10 +32,11 @@ ROLE_SECRETS = {
 }
 AUDIO_ROLES = ("audio", "audio-compact")
 WEB_ROLES = ("web", "web-compact")
-RELEASE = "1.4.3"
+RELEASE = "1.5.0"
 PRIVATE_MODES = (0o600, 0o700)
 SPOTIFY = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
 RADIO = "VOCARD_RADIO_URLS"
+RADIO_DEFAULTS = "VOCARD_RADIO_DEFAULTS"
 STATIONS_FILE = Path(__file__).resolve().parents[1] / "bot" / "voicelink" / "stations.json"
 if not STATIONS_FILE.is_file():  # Source checkout
     STATIONS_FILE = Path(__file__).resolve().parents[1] / "src" / "bot" / "voicelink" / "stations.json"
@@ -127,6 +128,7 @@ def load_settings(config, environ):
         if len(value) > 4096 or any(not 33 <= ord(char) <= 126 for char in value):
             invalid.append(key)
     if not web:
+        values[RADIO_DEFAULTS] = "0" if values[RADIO] else "1"
         radio_urls = [url.strip() for url in (values[RADIO] or DEFAULT_RADIO).split(",")]
         if not all(valid_radio_url(url) for url in radio_urls):
             invalid.append(RADIO)
@@ -393,6 +395,7 @@ def child_environments(values, passwords):
             "TOKEN": values["VOCARD_TOKEN"],
             "VOCARD_DOMAIN": values["VOCARD_DOMAIN"],
             RADIO: values[RADIO],
+            RADIO_DEFAULTS: values[RADIO_DEFAULTS],
             "VOCARD_AUDIO": passwords["audio"],
             "VOCARD_IPC": passwords["ipc"],
             "HAS_SPOTIFY_ID": "1" if values[SPOTIFY[0]] else "",

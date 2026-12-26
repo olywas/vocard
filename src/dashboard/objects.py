@@ -10,6 +10,7 @@ USER_OPERATIONS = frozenset({
     "addTracks", "backTo", "clearQueue", "getLyrics", "getMutualGuilds",
     "getPlaylist", "getRecommendation", "getSettings", "getTracks", "initPlayer", "initUser",
     "moveTrack", "removeTrack", "repeatTrack", "searchAndPlay", "shuffleTrack", "skipTo",
+    "getRadioConfig", "setRadioConfig",
     "toggleAutoplay", "updateFilter", "updatePause", "updatePlaylist", "updatePosition",
     "updateSelectedBot", "updateSettings", "updateVolume", "updateScratch",
 })
@@ -69,17 +70,25 @@ class User:
         self.guild = None
         self.init_deadline = None
         self.profile_request = None
+        self.radio_request = None
         self.startup_reference = None
 
     @property
     def can_manage_guild(self):
+        return self._has_permission(ADMINISTRATOR | MANAGE_GUILD)
+
+    @property
+    def can_manage_radio(self):
+        return self._has_permission(ADMINISTRATOR)
+
+    def _has_permission(self, mask):
         if self.allowed_guild.get("owner") is True:
             return True
         try:
             permissions = int(self.allowed_guild.get("permissions", 0))
         except (TypeError, ValueError):
             return False
-        return permissions >= 0 and bool(permissions & (ADMINISTRATOR | MANAGE_GUILD))
+        return permissions >= 0 and bool(permissions & mask)
 
     async def discover_bot(self):
         if self.bot is None and self.is_connected:
@@ -95,6 +104,7 @@ class User:
         if self.bot:
             self.bot.users.pop(self.id, None)
         self.bot = bot
+        self.radio_request = None
         bot.users[self.id] = self
         self.profile_request = "boot_" + secrets.token_hex(16)
         await bot.send({"op": "initUser", "userId": self.id, "requestId": self.profile_request})
@@ -123,6 +133,22 @@ class User:
             return
 
         payload["userId"] = self.id
+        if method in {"getRadioConfig", "setRadioConfig"}:
+            request_id = payload.get("requestId")
+            if not self.can_manage_radio or type(request_id) is not int or not 0 < request_id < 1 << 53:
+                return
+            # A new tab can reuse a numeric request ID. Only the current request
+            # on this connection may receive the private station editor payload.
+            nonce = secrets.token_hex(16)
+            outbound = {"op": method, "userId": self.id, "guildId": guild_id, "requestId": nonce}
+            if method == "setRadioConfig":
+                stations, revision = payload.get("stations"), payload.get("revision")
+                if (not isinstance(stations, list) or len(stations) > 100 or
+                        not isinstance(revision, str) or not 1 <= len(revision) <= 128):
+                    return
+                outbound.update(stations=stations, revision=revision)
+            self.radio_request = (nonce, request_id)
+            return await self.bot.send(outbound)
         if method == "initUser":
             # A history retry can only target the authenticated profile.
             request_id = payload.get("requestId")
@@ -199,6 +225,7 @@ class User:
             await self._disconnect()
 
     async def _disconnect(self, close_code=1000):
+        self.radio_request = None
         socket, self._websocket = self._websocket, None
         if self.bot:
             self.bot.users.pop(self.id, None)
@@ -273,6 +300,25 @@ class Bot:
             method = data["op"]
             guild_id = data.get("guildId")
             if "guildId" in data and guild_id != self.guild.id:
+                continue
+
+            if method == "radioConfig":
+                target = data.get("userId")
+                user = self.users.get(target) if is_snowflake(target) else None
+                if (user and user.bot is self and user.can_manage_radio and user.radio_request
+                        and monotonic() < user.membership_expires_at
+                        and user.radio_request[0] == data.get("requestId")):
+                    data["requestId"] = user.radio_request[1]
+                    user.radio_request = None
+                    await user.send(data)
+                continue
+            if method == "radioStations":
+                # The catalogue is visible even to people outside the voice channel.
+                if guild_id and isinstance(data.get("radioStations"), list):
+                    public = {"op": method, "radioStations": data["radioStations"]}
+                    for user in list(self.users.values()):
+                        if user.bot is self and monotonic() < user.membership_expires_at:
+                            await user.send(public)
                 continue
 
             if guild_id:

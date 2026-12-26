@@ -1991,3 +1991,180 @@ msgstr "Skróć czas nakładania albo dodaj dłuższy utwór do kolejki."
 
 msgid "Queue a track that starts from the beginning."
 msgstr "Dodaj do kolejki utwór odtwarzany od początku."
+
+msgid "All"
+msgstr "Wszystkie"
+
+msgid "Poland"
+msgstr "Polska"
+
+msgid "International"
+msgstr "Zagraniczne"
+
+msgid "USA"
+msgstr "USA"
+
+msgid "Custom stations"
+msgstr "Własne"
+
+msgid "Filter radio stations"
+msgstr "Filtruj stacje radiowe"
+
+msgid "Search stations"
+msgstr "Szukaj stacji"
+
+msgid "Search stations by name, genre or country"
+msgstr "Szukaj stacji po nazwie, gatunku lub kraju"
+
+msgid "No stations match your filters."
+msgstr "Brak stacji pasujących do filtrów."
+
+msgid "Import stations"
+msgstr "Importuj stacje"
+
+msgid "Station name"
+msgstr "Nazwa stacji"
+
+msgid "MP3 stream URL"
+msgstr "Adres strumienia MP3"
+
+msgid "Country code (optional)"
+msgstr "Kod kraju (opcjonalnie)"
+
+msgid "Genre (optional)"
+msgstr "Gatunek (opcjonalnie)"
+
+msgid "Add station"
+msgstr "Dodaj stację"
+
+msgid "Load radio.json or an M3U playlist"
+msgstr "Wczytaj radio.json lub playlistę M3U"
+
+msgid "Or paste an M3U playlist"
+msgstr "Lub wklej playlistę M3U"
+
+msgid "Add pasted stations"
+msgstr "Dodaj wklejone stacje"
+
+msgid "Download radio.json"
+msgstr "Pobierz radio.json"
+
+msgid "Added {0} · Duplicates skipped: {1}"
+msgstr "Dodano {0} · Pominięte duplikaty: {1}"
+
+msgid "radio.json is ready to install on the audio service."
+msgstr "Plik radio.json jest gotowy do wgrania w usłudze audio."
+
+msgid "Remove station"
+msgstr "Usuń stację"
+
+msgid "Remove {0} from the import"
+msgstr "Usuń {0} z importu"
+
+msgid "Removed {0} from the import."
+msgstr "Usunięto z importu: {0}."
+
+msgid "Entry {0}. {1}"
+msgstr "Pozycja {0}. {1}"
+
+msgid "Enter a direct public HTTPS stream for MP3 without credentials, parameters or a custom port."
+msgstr "Podaj bezpośredni, publiczny strumień MP3 przez HTTPS bez danych logowania, parametrów i niestandardowego portu."
+
+msgid "Enter a station name of up to 80 characters without angle brackets or control characters."
+msgstr "Podaj nazwę stacji do 80 znaków, bez nawiasów ostrych i znaków sterujących."
+
+msgid "Enter a genre of up to 60 characters without angle brackets or control characters."
+msgstr "Podaj gatunek do 60 znaków, bez nawiasów ostrych i znaków sterujących."
+
+msgid "Use a valid two-letter country code such as PL, GB or US."
+msgstr "Użyj poprawnego dwuliterowego kodu kraju, np. PL, GB lub US."
+
+msgid "The file or playlist must be at most 64 KiB."
+msgstr "Plik lub playlista może mieć najwyżej 64 KiB."
+
+msgid "The import can contain at most 100 stations."
+msgstr "Import może zawierać do 100 stacji."
+
+msgid "Open a radio.json file containing a JSON array of stations."
+msgstr "Otwórz plik radio.json zawierający tablicę stacji w formacie JSON."
+
+msgid "Use an extended M3U playlist with an #EXTINF station name before each direct stream address."
+msgstr "Użyj rozszerzonej playlisty M3U z nazwą stacji w #EXTINF przed każdym bezpośrednim adresem strumienia."
+
+msgid "Choose a .json, .m3u or .m3u8 file."
+msgstr "Wybierz plik .json, .m3u lub .m3u8."
+
+msgid "Could not read the file. Check that it is readable UTF-8 text and try again."
+msgstr "Nie udało się odczytać pliku. Sprawdź, czy zawiera tekst w kodowaniu UTF-8, i spróbuj ponownie."
+
+msgid "Could not download radio.json. Try again."
+msgstr "Nie udało się pobrać radio.json. Spróbuj ponownie."
+
+msgid "Manage radio stations"
+msgstr "Zarządzaj stacjami radiowymi"
+
+msgid "Add direct public MP3 streams over HTTPS. Save changes to update the custom stations for this server."
+msgstr "Dodaj bezpośrednie, publiczne strumienie MP3 przez HTTPS. Zapisz zmiany, aby zaktualizować własne stacje na tym serwerze."
+
+msgid "Custom radio stations"
+msgstr "Własne stacje radiowe"
+
+msgid "Save radio stations"
+msgstr "Zapisz stacje"
+
+msgid "Custom stations saved."
+msgstr "Zapisano własne stacje."
+
+msgid "Saving radio stations…"
+msgstr "Zapisywanie stacji radiowych…"
+
+msgid "Loading saved stations…"
+msgstr "Ładowanie zapisanych stacji…"
+
+msgid "Saved stations loaded."
+msgstr "Wczytano zapisane stacje."
+
+msgid "Reload saved stations"
+msgstr "Wczytaj zapisane stacje"
+
+msgid "Discard changes and reload"
+msgstr "Odrzuć zmiany i wczytaj zapisane stacje"
+
+msgid "Station editing is disabled because VOCARD_RADIO_URLS is set on the audio service."
+msgstr "Edycja stacji jest wyłączona, ponieważ w usłudze audio ustawiono VOCARD_RADIO_URLS."
+
+msgid "Only a server administrator can manage radio stations."
+msgstr "Stacjami radiowymi może zarządzać administrator serwera."
+
+msgid "The server list changed. Download your draft before reloading the saved stations."
+msgstr "Lista na serwerze się zmieniła. Pobierz swoje zmiany przed wczytaniem zapisanych stacji."
+
+msgid "The server rejected the station details. Check the names and stream addresses."
+msgstr "Serwer odrzucił dane stacji. Sprawdź nazwy i adresy strumieni."
+
+msgid "The server rejected a stream address. Check that it points to a public MP3 stream over HTTPS."
+msgstr "Serwer odrzucił adres strumienia. Sprawdź, czy prowadzi do publicznego strumienia MP3 przez HTTPS."
+
+msgid "The audio service could not save the station list. Try again."
+msgstr "Usługa audio nie zapisała listy stacji. Spróbuj ponownie."
+
+msgid "The audio service did not reply. Reload the saved stations to check the result."
+msgstr "Usługa audio nie odpowiedziała. Wczytaj zapisane stacje, aby sprawdzić wynik."
+
+msgid "The bot disconnected. Reload the saved stations after it reconnects."
+msgstr "Bot rozłączył się. Po ponownym połączeniu wczytaj zapisane stacje."
+
+msgid "Check /config/radio.json on the audio service before editing stations here."
+msgstr "Sprawdź plik /config/radio.json w usłudze audio, aby móc tu edytować stacje."
+
+msgid "The audio service could not read the station list. Check the configuration file."
+msgstr "Usługa audio nie odczytała listy stacji. Sprawdź plik konfiguracyjny."
+
+msgid "The radio settings request failed. Try again."
+msgstr "Nie udało się wykonać operacji na ustawieniach radia. Spróbuj ponownie."
+
+msgid "Report an audio problem on GitHub"
+msgstr "Zgłoś problem z dźwiękiem na GitHubie"
+
+msgid "Include the time and time zone. Share only redacted measurements. Reports are public."
+msgstr "Podaj godzinę i strefę czasową. Udostępniaj tylko pomiary po usunięciu prywatnych danych. Zgłoszenia są publiczne."
